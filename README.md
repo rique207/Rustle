@@ -1,4 +1,4 @@
-# Rustle · 0.5.2
+# Rustle · 0.6.0
 
 A Windows x64 digital audio workstation written in Rust. This is a development release. Back up important sessions before opening them. Rustle reads earlier projects and automatically saves in the new RUSTLE05 format.
 
@@ -39,6 +39,14 @@ Use the upper clip handles for fades, the middle fade points for shared curvatur
 Click a source channel name. Click the arrow under a destination to toggle a send. Right-click it for exclusive parent routing, a parallel send, sidechain ducking or disconnection. Sidechain drives an internal gain detector. Third-party auxiliary inputs are unsupported. The + under the selected track creates a child. FX toggles effects. Routing loops are rejected. Complex parallel paths may require manual timing adjustments.
 
 Click an empty slot or press F8 to find native Rustle processors or installed stereo VST3 effects. The native processors have a fixed order. Only load plugins from trusted sources. When opening a trusted session, Rustle automatically loads scanned effects from the standard Program Files VST3 directory. Click dimmed slots to reactivate other effects manually. Right-click a slot to move, replace or remove it. Select Parameters and automation and right-click a parameter slider to create an automation curve. Automation uses linear interpolation at block boundaries.
+
+## New in 0.6.0
+
+- Two-row workspace with project menus, view switches, transport, master level and export. Use F6, F7 and F9 to switch between Channel Rack, Piano Roll and Mixer.
+- The full-height Browser includes a Project tab with channels, patterns and effects. Folders and Online retain library access.
+- Adjust track volume and pan in the Playlist. Drag the pan control up or down. Double-click either control to reset. M and S toggle mute and solo.
+- Piano Roll has a dedicated tool panel with velocity, transposition, chord, quantize and octave controls, plus a beat ruler.
+- Mixer channels now have tinted strips, colored labels and level meters with separate signal, warning and peak colors.
 
 ## New in 0.5.2
 

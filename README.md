@@ -1,4 +1,4 @@
-# Rustle · 0.5.0
+# Rustle · 0.5.1
 
 A Windows x64 digital audio workstation written in Rust. This is a development release. Back up important sessions before opening them. Rustle reads earlier projects and automatically saves in the new RUSTLE05 format.
 
@@ -10,7 +10,7 @@ A Windows x64 digital audio workstation written in Rust. This is a development r
 
 Choose New project and pick a folder. Rustle creates an empty project and a Samples folder. Audio is embedded in the project and archived as stereo float WAV. Changes are saved every four seconds outside recording and dragging. The previous save is kept as a .bak file. Recording is held in memory until you stop.
 
-Pin folders with Library → Local → +. The × button forgets the folder without deleting files. Click to preview, then drag onto the desired track and time. Drop below the tracks to create a track. The online tab searches Openverse for Freesound MP3 previews marked CC0. Check each source and license before use. Link downloaded sounds adds a local folder, including samples already downloaded from Splice or Pixabay. There is no direct search of either catalog.
+Pin folders with Library → Local → +. The × button forgets the folder without deleting files. Click to preview, then drag onto the desired track and time. Drop below the tracks to create a track. The online tab searches Openverse for Freesound MP3 previews marked CC0. Scroll to load additional pages within the provider’s limits. Check each source and license before use. Link downloaded sounds adds a local folder, including samples already downloaded from Splice or Pixabay. There is no direct search of either catalog.
 
 Use the + beside Playlist for audio, child, instrument and group tracks. Select an instrument and open the Inspector to choose a Rustle Prism patch. F6 opens the Channel Rack, F7 the Piano Roll, F9 the Mixer and F10 Settings. Drag a panel handle to detach it. The lower editors share a window.
 
@@ -22,7 +22,8 @@ Use the + beside Playlist for audio, child, instrument and group tracks. Select 
 | Ctrl + R | Start or stop recording to the selected track |
 | Right drag | Loop a range and export just that range |
 | Right-click ruler | Clear the range |
-| Ctrl + drag | Select multiple clips |
+| Ctrl + drag | Select multiple clips or piano roll notes |
+| Ctrl + C / X / V | Copy, cut and paste at the mouse position on the grid, or at the playback cursor outside the grid |
 | Ctrl + B / Delete | Duplicate or delete selected clips |
 | Click track name, then Delete | Delete that track with its clips and effects |
 | Right-click track name | Rename, inspect, add a child, duplicate or delete |
@@ -39,13 +40,18 @@ Click a source channel name. Click the arrow under a destination to toggle a sen
 
 Click an empty slot or press F8 to find native Rustle processors or installed stereo VST3 effects. The native processors have a fixed order. Only load plugins from trusted sources. When opening a trusted session, Rustle automatically loads scanned effects from the standard Program Files VST3 directory. Click dimmed slots to reactivate other effects manually. Right-click a slot to move, replace or remove it. Select Parameters and automation and right-click a parameter slider to create an automation curve. Automation uses linear interpolation at block boundaries.
 
+## New in 0.5.1
+
+- Choose an audio clip in the Inspector and open Pitch editor. Press Space or Solo clip to audition the clip without mixer processing or other tracks. Click the ruler to set the starting point. Loop repeats the clip. Switch between Original and Tuned to check pitch changes. Closing the editor stops the preview.
+- Each mixer strip starts with ten slots. Scroll to the bottom of Inserts and press + for one more. Empty extensions are temporary. Occupied slots above ten are saved with the project.
+
 ## New in 0.5.0
 
 - File opens the demo in memory. Changes to the demo are discarded. Saved projects take their display name from the parent folder. Back up your work before upgrading.
 - Click a triangle beside a track name to fold its children. The routing lines follow the selected mixer strip. The Channel Rack adds samples, Prism patches and track effects.
 - In the Inspector, select an audio clip and open Pitch editor. Drag detected segments up or down. This experimental tool is for dry, forward-playing solo vocals. It writes the Pitch automation lane across the track. Overlapping clips are affected.
 - Right-click Rustle dials to create automation in the Automation editor. External controls are accessible through the host parameter list. Automation is not a movable Playlist object. Rustle EQ has seven adjustable bell filters in addition to the tone controls. Pulse in Space applies a rhythmic gate.
-- View → Project notes opens a floating text window. Notes use a .rustle.notes.txt sidecar. View → Video monitor asks for a trusted local ffmpeg.exe and a video. The preview runs at 640 × 360 and 24 fps and may lag while seeking. Full-session WAV export can also write an MKV with the original video stream and the mix as PCM, ending with the shorter stream. Video is not copied into the project. Reopen it for each session.
+- View → Project notes opens a floating text window. Notes use a .rustle.notes.txt sidecar. View → Video monitor asks for a trusted local ffmpeg.exe and a video (including MP4). Uncheck Mute video for reference audio during playback. This sound is excluded from exports. The preview runs at 640 × 360 and 24 fps and may lag while seeking. Full-session WAV export can also write an MKV with the original video stream and the mix as PCM, ending with the shorter stream. Video is not copied into the project. Reopen it for each session.
 - Audio settings can advance a take by a measured number of milliseconds. This trims the start of the recorded take. Leave it at zero until you have measured your own setup.
 - Processing history is carried across compatible live edits. Undo history is limited to 30 changes. The startup notification follows Windows sound settings.
 

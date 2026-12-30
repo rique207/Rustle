@@ -1,4 +1,4 @@
-# Rustle · 0.6.0
+# Rustle · 0.6.1
 
 A Windows x64 digital audio workstation written in Rust. This is a development release. Back up important sessions before opening them. Rustle reads earlier projects and automatically saves in the new RUSTLE05 format.
 
@@ -40,6 +40,12 @@ Click a source channel name. Click the arrow under a destination to toggle a sen
 
 Click an empty slot or press F8 to find native Rustle processors or installed stereo VST3 effects. The native processors have a fixed order. Only load plugins from trusted sources. When opening a trusted session, Rustle automatically loads scanned effects from the standard Program Files VST3 directory. Click dimmed slots to reactivate other effects manually. Right-click a slot to move, replace or remove it. Select Parameters and automation and right-click a parameter slider to create an automation curve. Automation uses linear interpolation at block boundaries.
 
+## New in 0.6.1
+
+- Video monitor uses the source resolution and frame timestamps. Use 1:1 for native pixel sizing. Large videos may skip frames on slower systems.
+- Video export copies the full video stream without recompression, including frames beyond the end of the audio.
+- Audio clips have translucent bodies, colored headers and matching waveforms. The playlist ruler and grid adapt to the zoom level independently of snap.
+
 ## New in 0.6.0
 
 - Two-row workspace with project menus, view switches, transport, master level and export. Use F6, F7 and F9 to switch between Channel Rack, Piano Roll and Mixer.
@@ -65,7 +71,7 @@ Click an empty slot or press F8 to find native Rustle processors or installed st
 - Click a triangle beside a track name to fold its children. The routing lines follow the selected mixer strip. The Channel Rack adds samples, Prism patches and track effects.
 - In the Inspector, select an audio clip and open Pitch editor. Drag detected segments up or down. This experimental tool is for dry, forward-playing solo vocals. It writes the Pitch automation lane across the track. Overlapping clips are affected.
 - Right-click Rustle dials to create automation in the Automation editor. External controls are accessible through the host parameter list. Automation is not a movable Playlist object. Rustle EQ has seven adjustable bell filters in addition to the tone controls. Pulse in Space applies a rhythmic gate.
-- View → Project notes opens a floating text window. Notes use a .rustle.notes.txt sidecar. View → Video monitor opens the video picker directly. Unless already configured, the first video offers a one-time verified FFmpeg download (39 MB, imageio-ffmpeg via PyPI) for offline playback. Uncheck Mute video for reference audio during playback. This sound is excluded from exports. The preview runs at 640 × 360 and 24 fps and may lag while seeking. Full-session WAV export can also write an MKV with the original video stream and the mix as PCM, ending with the shorter stream. Video is not copied into the project. Reopen it for each session.
+- View → Project notes opens a floating text window. Notes use a .rustle.notes.txt sidecar. View → Video monitor opens the video picker directly. Unless already configured, the first video offers a one-time verified FFmpeg download (39 MB, imageio-ffmpeg via PyPI) for offline playback. Uncheck Mute video for reference audio during playback. This sound is excluded from exports. Preview is RGB8 at source dimensions and follows frame timestamps. Full-session WAV export can also write an MKV with the original video stream and the mix as PCM, keeping both streams at full duration. Video is not copied into the project. Reopen it for each session.
 - Audio settings can advance a take by a measured number of milliseconds. This trims the start of the recorded take. Leave it at zero until you have measured your own setup.
 - Processing history is carried across compatible live edits. Undo history is limited to 30 changes. The startup notification follows Windows sound settings.
 

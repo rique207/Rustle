@@ -1,4 +1,4 @@
-# Rustle · 0.4.0
+# Rustle · 0.4.1
 
 A Windows x64 digital audio workstation written in Rust. This is a development release. Back up important sessions before opening them. Rustle reads earlier projects and automatically saves in the new RUSTLE04 format.
 

@@ -694,7 +694,7 @@ fn kind(path: &Path) -> usize {
         _ => 0,
     }
 }
-fn reveal(path: &Path) {
+pub fn reveal(path: &Path) {
     let mut c = std::process::Command::new("explorer.exe");
     if path.is_dir() {
         c.arg(path);

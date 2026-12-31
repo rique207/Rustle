@@ -324,7 +324,7 @@ impl Studio {
                         .any(|n| n.key != key || n.at.fract() != 0. || n.repeat > 1);
                     if melodic {
                         // Melodies are drawn as notes: a row of steps cannot show them.
-                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 4, rgb(28, 32, 39));
+                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 4, crate::looks::deep(ui));
                         let lo = notes.iter().map(|n| n.key).min().unwrap() as f32;
                         let hi = notes.iter().map(|n| n.key).max().unwrap() as f32;
                         for n in notes {

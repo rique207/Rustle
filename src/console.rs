@@ -118,7 +118,7 @@ fn fader(
     automation::ask(&resp, track, "Volume", 0., max, *v);
     let pos = top + h * (1. - (*v / max).sqrt());
     let track = Rect::from_min_max(pos2(mid - 2.5, top), pos2(mid + 2.5, top + h));
-    p.rect_filled(track, 2, rgb(14, 17, 21));
+    p.rect_filled(track, 2, crate::looks::deep(ui));
     p.rect_filled(Rect::from_min_max(pos2(mid - 2.5, pos), track.max), 2, ac);
     for db in [0., -12., -24.] {
         let y = top + h * (1. - (10f32.powf(db / 20.) / max).sqrt());
@@ -140,7 +140,7 @@ fn fader(
         rgb(226, 232, 241),
     );
     let bar = Rect::from_min_size(pos2(mid + 13., top), vec2(7., h));
-    p.rect_filled(bar, 3, rgb(14, 17, 21));
+    p.rect_filled(bar, 3, crate::looks::deep(ui));
     let level = ((20. * peak.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
     for (lo, hi, c) in [
         (0., 0.815, rgb(80, 224, 164)),
@@ -445,7 +445,7 @@ impl Studio {
                                         for (kind, name) in [
                                             (1, "Put inside as a subtrack"),
                                             (2, "Send a copy"),
-                                            (3, "Sidechain • duck volume"),
+                                            (3, "Sidechain to this track"),
                                             (0, "Disconnect"),
                                         ] {
                                             if ui.key_button(name).clicked() {
@@ -672,6 +672,7 @@ impl Studio {
             if kind == 4 {
                 self.add_child(dst);
             } else if self.p.route(shown, dst, kind) {
+                self.wire_sidechain(dst);
                 self.changed = true;
             } else if kind == 1 {
                 self.notice =

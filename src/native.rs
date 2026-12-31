@@ -1245,6 +1245,9 @@ impl Unit {
         let silent = frames.iter().all(|f| *f == [0.; 2]);
         if silent && self.quiet > self.tail {
             slot.scope.level.store(0, Relaxed);
+            if matches!(self.dsp, Dsp::Limiter(_)) {
+                slot.scope.bands[0].store(0, Relaxed);
+            }
             slot.scope.write(frames);
             return;
         }
@@ -1396,6 +1399,11 @@ impl Unit {
             for (to, v) in slot.scope.bands.iter().zip(bank.deltas()) {
                 to.store(v.to_bits(), Relaxed);
             }
+        }
+        if let Dsp::Limiter(_) = &self.dsp {
+            // The editor draws what the other track sends.
+            let key = if keyed { self.key.iter().copied().fold(0., f32::max) } else { 0. };
+            slot.scope.bands[0].store(key.to_bits(), Relaxed);
         }
         if let Dsp::Tune(t) = &self.dsp {
             // The editor shows the sung note, the one that comes out and the target.

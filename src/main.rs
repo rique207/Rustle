@@ -5,6 +5,8 @@ mod roll;
 mod automation;
 mod binds;
 mod clips;
+mod launch;
+mod looks;
 mod catalog;
 mod console;
 mod dialogs;
@@ -42,7 +44,7 @@ use project::*;
 use rfd::FileDialog;
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering::Relaxed, mpsc::*},
     time::{Duration, Instant},
 };
@@ -70,7 +72,10 @@ struct Prefs {
     manual: bool,
     roots: Vec<PathBuf>,
     recent: Vec<PathBuf>,
+    faces: Vec<launch::Face>,
     accent: usize,
+    // Main color of their own choice.
+    tint: [u8; 3],
     // What the record button takes: 0 microphone, 1 MIDI notes, 2 both.
     rec_mode: usize,
     click: bool,
@@ -719,6 +724,7 @@ impl Studio {
             self.prefs.recent.retain(|p| p != path);
             self.prefs.recent.insert(0, path.clone());
             self.prefs.recent.truncate(12);
+            self.note_face();
             if !cfg!(test) {
                 self.persist();
             }

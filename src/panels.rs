@@ -285,7 +285,7 @@ fn picker(ui: &mut Ui, id: impl std::hash::Hash, spec: &Param, v: &mut f32) -> b
 fn canvas(ui: &mut Ui, w: f32, h: f32) -> (Rect, Response, Painter) {
     let (r, b) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 7, rgb(18, 21, 26));
+    p.rect_filled(r, 7, crate::looks::deep(ui));
     (r, b, p)
 }
 fn fill_under(p: &Painter, points: &[Pos2], base: f32, c: Color32) {
@@ -407,7 +407,7 @@ impl View<'_> {
                 let (r, b) = ui.allocate_exact_size(vec2(w, 27.), Sense::click());
                 let t = ui.ctx().animate_bool_with_time(b.id, on, 0.14);
                 let p = ui.painter();
-                p.rect_filled(r, 5, rgb(27, 31, 37));
+                p.rect_filled(r, 5, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { rgb(27, 31, 37) });
                 p.rect_filled(r, 5, self.c.gamma_multiply(t));
                 if b.hovered() && !on {
                     p.rect_filled(r, 5, Color32::from_white_alpha(9));
@@ -784,6 +784,22 @@ impl View<'_> {
                 .collect(),
             (2., rgb(240, 244, 250)),
         ));
+        // The track that drives the sidechain, over the sound that it pushes down.
+        let key = f32::from_bits(self.scope.bands[0].load(Relaxed));
+        if ceiling.is_some() {
+            let id = ui.id().with("key");
+            let mut past = ui.data(|d| d.get_temp::<Vec<f32>>(id)).unwrap_or_default();
+            past.resize(200, 0.);
+            past.rotate_left(1);
+            past[199] = key;
+            if past.iter().any(|v| *v > 0.) {
+                let line = (0..200)
+                    .map(|k| pos2(x(k), r.bottom() - level(past[k]) * (r.height() - 12.)))
+                    .collect();
+                p.add(Shape::line(line, (1.6, PAL[2])));
+            }
+            ui.data_mut(|d| d.insert_temp(id, past));
+        }
         if let Some(db) = ceiling {
             let y = r.bottom() - level(10f32.powf(db / 20.)) * (r.height() - 12.);
             p.extend(Shape::dashed_line(
@@ -1731,6 +1747,43 @@ impl Studio {
         }
         self.changed = true;
     }
+    // Connecting a sidechain is enough: a limiter or compressor there starts to follow it,
+    // and stops when nothing is connected any more.
+    pub fn wire_sidechain(&mut self, i: usize) {
+        if i >= self.p.tracks.len() {
+            return;
+        }
+        let keyed = (self.p.tracks.iter())
+            .any(|t| t.routing.sends.iter().any(|e| e.0 == i && e.2));
+        let slots = &mut self.p.tracks[i].inserts;
+        let listens = |s: &crate::host::Insert| {
+            let kind = s.native()?;
+            Some(kind.values(&s.data)[kind.sidechain()?] > 0.5)
+        };
+        let set = |s: &mut crate::host::Insert, on: bool| {
+            if let Some((kind, p)) = s.native().and_then(|k| Some((k, k.sidechain()?))) {
+                let mut v = kind.values(&s.data);
+                v[p] = on as u8 as f32;
+                s.data = native::encode(&v);
+            }
+        };
+        if !keyed {
+            slots
+                .iter_mut()
+                .filter(|s| listens(s) == Some(true))
+                .for_each(|s| set(s, false));
+        } else if !slots.iter().any(|s| s.enabled && listens(s) == Some(true)) {
+            // The limiter first: it leaves everything but the ducking alone.
+            let limiter = |s: &crate::host::Insert| s.native() == Some(Kind::Limiter);
+            let found = slots
+                .iter()
+                .position(|s| s.enabled && limiter(s))
+                .or_else(|| slots.iter().position(|s| s.enabled && listens(s).is_some()));
+            if let Some(k) = found {
+                set(&mut slots[k], true);
+            }
+        }
+    }
     pub fn native_panels(&mut self, ctx: &Context) {
         let hz = self.a.as_ref().map_or(48000, |a| a.hz) as f32;
 
@@ -1746,7 +1799,7 @@ impl Studio {
                 .tracks
                 .iter()
                 .enumerate()
-                .filter(|(k, t)| *k != i && t.routing.parent != Some(i))
+                .filter(|(k, _)| *k != i)
                 .map(|(k, t)| {
                     let on = t.routing.sends.iter().any(|e| e.0 == i && e.2);
                     (k, t.name.clone(), on)
@@ -1787,7 +1840,7 @@ impl Studio {
                         let (r, b) = ui.allocate_exact_size(vec2(34., 20.), Sense::click());
                         let t = ui.ctx().animate_bool_with_time(b.id, slot.enabled, 0.15);
                         let p = ui.painter();
-                        p.rect_filled(r, 10, rgb(27, 31, 37));
+                        p.rect_filled(r, 10, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { rgb(27, 31, 37) });
                         p.rect_filled(r, 10, tint(kind).gamma_multiply(t));
                         p.circle_filled(
                             pos2(r.left() + 10. + 14. * t, r.center().y),
@@ -1829,11 +1882,14 @@ impl Studio {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(icon::PLUGS_CONNECTED).size(16.).color(view.c));
                             ui.label("Sidechain from")
-                                .on_hover_text("This effect then reacts to that track, for example the kick");
+                                .on_hover_text("This effect then reacts to that track, for example the kick. The track keeps playing. Mute it to use it only as a trigger");
                             ComboBox::from_id_salt("sidechain")
                                 .width(170.)
                                 .truncate()
-                                .selected_text(from.map_or("Off", |s| s.1.as_str()))
+                                .selected_text(from.map_or("Off".into(), |s| {
+                                    let more = sources.iter().filter(|s| s.2).count() - 1;
+                                    if more > 0 { format!("{} + {more}", s.1) } else { s.1.clone() }
+                                }))
                                 .show_ui(ui, |ui| {
                                     if ui.tab_button(from.is_none(), "Off").clicked() {
                                         view.v[k] = 0.;
@@ -1970,8 +2026,11 @@ impl Studio {
                 }
                 18 => self.plugins = true,
                 19 => self.nav.guide = true,
-                20 => self.landing = true,
-                21 => self.inspect = true,
+                20 => self.show_launch(),
+                21 => {
+                    self.landing = false;
+                    self.inspect = true
+                }
                 22 => {
                     self.inspect = false;
                     self.tab = 0
@@ -2050,6 +2109,33 @@ impl Studio {
                     self.sel = 1;
                     self.open_panel(1, k);
                 }
+                49..=52 => {
+                    self.clip_window = false;
+                    self.fx.panels.open.clear();
+                    self.settings = true;
+                    self.config_tab = 4;
+                    self.prefs.wear([4, 10, 12, 6][n - 49]);
+                }
+                53 => {
+                    self.settings = false;
+                    self.prefs.wear(5);
+                    let t = &mut self.p.tracks[0];
+                    t.inserts = vec![Kind::Limiter.insert()];
+                    let kick = self.p.tracks.iter().position(|t| t.sound == Sound::Kick);
+                    self.set_sidechain(0, 0, kick.or(Some(2)));
+                    self.seek(64.);
+                    self.open_panel(0, 0);
+                }
+                54 => {
+                    self.fx.panels.open.clear();
+                    self.prefs.wear(13);
+                    self.show_launch();
+                }
+                55 => {
+                    self.prefs.wear(0);
+                    self.prefs.recent.clear();
+                    self.landing = true;
+                }
                 48 => {
                     self.fx.panels.open.clear();
                     self.sel = 1;
@@ -2087,6 +2173,83 @@ impl Studio {
             }
         }
     }
+}
+
+#[test]
+fn a_sidechain_leaves_the_sound_alone_and_works_muted() {
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.p.tracks = vec![Track::new(Sound::Kick, 0), Track::new(Sound::Keys, 1)];
+    for t in &mut s.p.tracks {
+        t.used = true;
+        t.clips = vec![Clip::new(0., 16., 0)];
+    }
+    s.p.tracks[0].patterns[0] = vec![Note::new(8., 36)];
+    let mut n = Note::new(0., 60);
+    n.len = 16.;
+    s.p.tracks[1].patterns[0] = vec![n];
+    s.p.tracks[1].inserts = vec![Kind::Limiter.insert()];
+    let peaks = |p: &Project| {
+        let mut e = crate::engine::Engine::new(p, 48000);
+        let at = (8.4 * 15. / p.bpm * 48000.) as u64;
+        for f in 0..at {
+            e.frame(f, false);
+        }
+        (e.lane_peak(0), e.lane_peak(1));
+        let mut out = 0f32;
+        for f in at..at + 1500 {
+            out = out.max(e.frame(f, false)[0].abs());
+        }
+        [e.lane_peak(0), e.lane_peak(1), out]
+    };
+    let free = peaks(&s.p);
+    // A copy and a sidechain to the same track live side by side.
+    assert!(s.p.route(0, 1, 2) && s.p.route(0, 1, 3));
+    assert_eq!(s.p.tracks[0].routing.sends, [(1, 0.5, false), (1, 1., true)]);
+    s.p.tracks[0].routing.sends.remove(0);
+    // Connecting in the mixer is enough for the limiter to follow.
+    s.wire_sidechain(1);
+    let on = |s: &Studio| Kind::Limiter.values(&s.p.tracks[1].inserts[0].data)[3] > 0.5;
+    assert!(on(&s));
+    let keyed = peaks(&s.p);
+    assert!((keyed[0] - free[0]).abs() < 1e-4, "the kick still plays {free:?} {keyed:?}");
+    assert!(keyed[1] < free[1] * 0.5, "{free:?} {keyed:?}");
+    // Muted, the kick is only a trigger.
+    s.p.tracks[0].mute = true;
+    let ghost = peaks(&s.p);
+    assert!(ghost[0] == 0. && (ghost[1] - keyed[1]).abs() < 1e-3, "{ghost:?} {keyed:?}");
+    assert!(ghost[2] < free[1] * 0.5, "nothing of the kick is heard {ghost:?}");
+    // The same while the other track is soloed.
+    s.p.tracks[0].mute = false;
+    s.p.tracks[1].solo = true;
+    let solo = peaks(&s.p);
+    assert!(solo[0] == 0. && (solo[1] - keyed[1]).abs() < 1e-3);
+    s.p.tracks[1].solo = false;
+    // Latency elsewhere in the song does not make the ducking late.
+    let mut late = Track::new(Sound::Hat, 2);
+    late.inserts = vec![Kind::Tune.insert(), Kind::Tune.insert(), Kind::Tune.insert()];
+    s.p.tracks.push(late);
+    let first = |p: &Project| {
+        let mut e = crate::engine::Engine::new(p, 48000);
+        let hit = (8. * 15. / p.bpm * 48000.) as u64;
+        // Everything comes out later by the same amount; the ducking has to stay in place.
+        let lag = p.tracks.iter().flat_map(|t| &t.inserts).map(|s| s.lag(48000)).max().unwrap_or(0);
+        let lag = if p.tracks.len() > 2 { lag * 3 } else { lag } as u64;
+        for f in 0..hit + lag - 2400 {
+            e.frame(f, false);
+        }
+        let before = (hit + lag - 2400..hit + lag - 480).map(|f| e.frame(f, false)[0].abs()).fold(0f32, f32::max);
+        let after = (hit + lag - 480..hit + lag + 2400).map(|f| e.frame(f, false)[0].abs()).collect::<Vec<_>>();
+        let tail = after[960..].iter().copied().fold(0f32, f32::max);
+        (before, tail)
+    };
+    s.p.tracks[0].mute = true;
+    let (before, tail) = first(&s.p);
+    assert!(tail < before * 0.5, "{before} {tail}");
+    // Taking the cable away switches the limiter back.
+    s.p.route(0, 1, 0);
+    s.wire_sidechain(1);
+    assert!(!on(&s));
 }
 
 #[test]

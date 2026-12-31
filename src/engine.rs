@@ -24,6 +24,10 @@ struct Lane {
     delay: Vec<Frame>,
     delay_at: usize,
     enabled: bool,
+    // Not heard, but another track is ducked by it.
+    ghost: bool,
+    // Delay that lines the sound up with each track it is sent to.
+    align: Vec<usize>,
     events: Vec<Event>,
     fx: Fx,
     units: Vec<Option<Unit>>,
@@ -42,6 +46,7 @@ pub struct Engine {
     order: Vec<usize>,
     inputs: Vec<[Frame; N]>,
     keys: Vec<[f32; N]>,
+    ghosts: Vec<bool>,
     sr: f64,
     step: f64,
     pub len: u64,
@@ -55,7 +60,8 @@ impl Engine {
         let step = sr * 15. / p.bpm as f64;
         let solo = p.tracks.iter().any(|t| t.solo);
         let lag = |t: &Track| {
-            if t.bypass || t.mute {
+            // A muted track still plays for the ones that it ducks.
+            if t.bypass || t.mute && !t.routing.sends.iter().any(|e| e.2) {
                 0
             } else {
                 t.inserts
@@ -90,6 +96,18 @@ impl Engine {
             }
             latency = latency.max(arrival);
         }
+        // Tracks that are muted, or left out by a solo, still drive the sidechain of one
+        // that is heard, together with everything that feeds them.
+        let mut drives = vec![false; order.len()];
+        for &i in order.iter().rev() {
+            drives[i] = p.tracks[i].routing.edges().any(|(j, _, key)| {
+                if key {
+                    audible[j] && !p.tracks[j].mute
+                } else {
+                    drives[j] && !p.tracks[i].mute
+                }
+            });
+        }
         let mut after = vec![0; order.len()];
         for &i in &order {
             let t = &p.tracks[i];
@@ -97,13 +115,15 @@ impl Engine {
             after[i] = dest.saturating_sub(before[i] + lag(t)).min(3 * hz as usize);
         }
 
-        let lanes = p
+        let lanes: Vec<Lane> = p
             .tracks
             .iter()
             .enumerate()
             .map(|(idx, t)| {
                 let mut events = vec![];
-                if !t.mute && active[idx] {
+                let enabled = !t.mute && audible[idx];
+                let ghost = !enabled && drives[idx];
+                if ghost || !t.mute && active[idx] {
                     for (i, c) in t.clips.iter().enumerate() {
                         for n in &t.patterns[c.pat] {
                             let seed = (n.at.to_bits() ^ c.at.to_bits() ^ n.key as u32)
@@ -147,7 +167,15 @@ impl Engine {
                     duck: 0.,
                     delay: vec![[0.; 2]; after[idx]],
                     delay_at: 0,
-                    enabled: !t.mute && audible[idx],
+                    enabled,
+                    ghost,
+                    align: {
+                        let ready = before[idx] + lag(t);
+                        t.routing
+                            .edges()
+                            .map(|(j, ..)| before[j].saturating_sub(ready).min(after[idx]))
+                            .collect()
+                    },
                     notes: if t.instrument.is_some() {
                         let mut notes = Vec::new();
                         for e in &events {
@@ -213,6 +241,7 @@ impl Engine {
             p: p.clone(),
             inputs: vec![[[0.; 2]; N]; order.len()],
             keys: vec![[0.; N]; order.len()],
+            ghosts: lanes.iter().map(|l| l.ghost).collect(),
             order,
             lanes,
             sr,
@@ -255,7 +284,7 @@ impl Engine {
                 let l = &mut self.lanes[idx];
                 let t = &mut self.p.tracks[idx];
                 l.fx.automate(t, (frame as f64 / self.step) as f32);
-                if !l.enabled {
+                if !l.enabled && !l.ghost {
                     continue;
                 }
                 let mut block = [[0.; 2]; N];
@@ -470,16 +499,30 @@ impl Engine {
                 }
                 let mut peak = 0f32;
                 for (j, (out, mut v)) in self.cache.iter_mut().zip(block).enumerate() {
+                    let (fresh, at) = (v, l.delay_at);
                     if !l.delay.is_empty() {
                         std::mem::swap(&mut v, &mut l.delay[l.delay_at]);
                         l.delay_at = (l.delay_at + 1) % l.delay.len();
                     }
-                    peak = peak.max(v[0].abs()).max(v[1].abs());
-                    if t.routing.parent.is_none() {
+                    if !l.ghost {
+                        peak = peak.max(v[0].abs()).max(v[1].abs());
+                    }
+                    if t.routing.parent.is_none() && !l.ghost {
                         out[0] += v[0];
                         out[1] += v[1];
                     }
-                    for (dst, mix, key) in t.routing.edges() {
+                    for ((dst, mix, key), &late) in t.routing.edges().zip(&l.align) {
+                        // The other track works ahead of the output, so take the sound
+                        // from the point of the delay that matches it.
+                        let size = l.delay.len();
+                        let v = match late {
+                            0 => fresh,
+                            n if n >= size => v,
+                            n => l.delay[(at + size - n) % size],
+                        };
+                        if l.ghost && !key && !self.ghosts[dst] {
+                            continue;
+                        }
                         if key {
                             self.keys[dst][j] += mix * v[0].abs().max(v[1].abs());
                         } else {

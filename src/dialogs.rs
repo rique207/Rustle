@@ -1,4 +1,5 @@
 // Every pop-up shares one window style: icon and title on top, content below, X or Esc to close.
+use crate::looks::{Theme, OWN, PICKED, THEMES};
 use super::*;
 use crate::export::{segments, toggle, wide};
 use crate::ui::{rgb, sub, StudioButton as _, PAL};
@@ -241,6 +242,37 @@ fn pick(ui: &mut Ui, id: &str, value: &mut String, empty: &str, list: &[String])
                 ui.choice(value, d.clone(), d);
             }
         });
+}
+// A small picture of the app in that theme. True when it was clicked.
+fn theme_card(ui: &mut Ui, look: &Theme, on: bool, w: f32, ac: Color32) -> bool {
+    let (r, b) = ui.allocate_exact_size(vec2(w, 88.), Sense::click());
+    let t = ui.ctx().animate_bool_with_time(b.id, on, 0.16);
+    let p = ui.painter();
+    let s = Rect::from_min_size(r.min, vec2(w, 66.)).shrink(2.);
+    p.rect_filled(s, 7, look.panel);
+    let body = Rect::from_min_max(s.min + vec2(s.width() * 0.26, 12.), s.max - vec2(6., 6.));
+    p.rect_filled(body, 4, look.back);
+    p.circle_filled(s.min + vec2(s.width() * 0.13, 17.), 4., look.accent);
+    for k in 0..3 {
+        let at = s.min + vec2(s.width() * 0.07, 28. + k as f32 * 9.);
+        p.rect_filled(Rect::from_min_size(at, vec2(s.width() * 0.12, 3.)), 1, look.button);
+    }
+    for (k, part) in [0.6, 0.82, 0.4].into_iter().enumerate() {
+        let at = body.min + vec2(6. + k as f32 * 4., 6. + k as f32 * 13.);
+        let size = vec2((body.width() - 20.) * part, 8.);
+        let c = if k == 0 { look.accent } else { PAL[k * 3 + 1] };
+        p.rect_filled(Rect::from_min_size(at, size), 2, c);
+    }
+    let edge = if b.hovered() { 0.5_f32.max(t) } else { t };
+    p.rect_stroke(s, 7, (1. + t, ac.gamma_multiply(edge)), StrokeKind::Outside);
+    p.text(
+        r.center_bottom(),
+        Align2::CENTER_BOTTOM,
+        look.name,
+        FontId::proportional(13.),
+        ui.visuals().text_color(),
+    );
+    b.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 impl Studio {
     pub fn dialogs(&mut self, ctx: &Context) {
@@ -727,81 +759,49 @@ impl Studio {
     fn look_page(&mut self, ui: &mut Ui, ac: Color32) {
         let ctx = ui.ctx().clone();
         group(ui, "THEME", |ui| {
-            let w = ((ui.available_width() - 30.) / 4.).min(124.);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.;
-                for (i, (name, back, dark)) in [
-                    ("Graphite", rgb(40, 45, 52), rgb(24, 27, 32)),
-                    ("Charcoal", rgb(23, 23, 23), rgb(10, 10, 10)),
-                    ("Plum", rgb(39, 31, 45), rgb(22, 16, 30)),
-                    ("Light", rgb(240, 241, 243), rgb(214, 217, 223)),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let on = if i == 3 {
-                        self.prefs.light
-                    } else {
-                        !self.prefs.light && self.prefs.theme == i
-                    };
-                    let (r, b) = ui.allocate_exact_size(vec2(w, 92.), Sense::click());
-                    let t = ctx.animate_bool_with_time(b.id, on, 0.16);
-                    let p = ui.painter();
-                    let s = Rect::from_min_size(r.min, vec2(w, 68.)).shrink(2.);
-                    p.rect_filled(s, 7, back);
-                    p.rect_filled(
-                        Rect::from_min_max(s.min + vec2(s.width() * 0.24, 12.), s.max - vec2(7., 7.)),
-                        4,
-                        dark,
-                    );
-                    for (k, part) in [0.38, 0.5, 0.26].into_iter().enumerate() {
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                s.min
-                                    + vec2(
-                                        s.width() * 0.3 + k as f32 * 5.,
-                                        19. + k as f32 * 13.,
-                                    ),
-                                vec2(s.width() * part, 8.),
-                            ),
-                            2,
-                            if k == 0 { ac } else { PAL[k * 3 + 1] },
-                        );
+            let gap = 10.;
+            let w = (ui.available_width() - gap * 4.) / 5.;
+            let now = self.prefs.look();
+            ui.spacing_mut().item_spacing.y = 8.;
+            for row in 0..3 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for i in row * 5..row * 5 + 5 {
+                        if theme_card(ui, &THEMES[i], i == now, w, ac) {
+                            self.prefs.wear(i);
+                        }
                     }
-                    let edge = if b.hovered() { 0.5_f32.max(t) } else { t };
-                    p.rect_stroke(
-                        s,
-                        7,
-                        (1. + t, ac.gamma_multiply(edge)),
-                        StrokeKind::Outside,
-                    );
-                    p.text(
-                        r.center_bottom(),
-                        Align2::CENTER_BOTTOM,
-                        name,
-                        FontId::proportional(13.),
-                        ui.visuals().text_color(),
-                    );
-                    if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.prefs.light = i == 3;
-                        self.prefs.theme = i
-                    }
-                }
-            });
+                });
+            }
         });
         group(ui, "COLOR AND SIZE", |ui| {
             field(ui, "Accent color", "", |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 // Laid out from the right, so go backwards to keep the usual order.
-                for (i, c) in PAL.iter().enumerate().rev() {
+                let mut tint = if self.prefs.accent == PICKED { self.prefs.tint } else {
+                    let c = self.prefs.color();
+                    [c.r(), c.g(), c.b()]
+                };
+                let picker = ui.color_edit_button_srgb(&mut tint).on_hover_text("Any other color");
+                if picker.changed() {
+                    self.prefs.tint = tint;
+                    self.prefs.accent = PICKED;
+                }
+                ui.add_space(6.);
+                let own = THEMES[self.prefs.look()].accent;
+                for (i, c) in PAL.iter().chain([&own]).collect::<Vec<_>>().into_iter().enumerate().rev() {
                     let (r, b) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
-                    let on = self.prefs.accent % 8 == i;
+                    let on = self.prefs.accent == i;
                     let t = ctx.animate_bool_with_time(b.id, on || b.hovered(), 0.14);
                     ui.painter()
                         .circle_filled(r.center(), 8.5 + 1.5 * t, *c);
                     if on {
                         ui.painter()
                             .circle_stroke(r.center(), 10. + 3. * t, (1.8, *c));
+                    }
+                    let b = if i == OWN { b.on_hover_text("Color of the theme") } else { b };
+                    if i == OWN && !on {
+                        ui.painter().circle_stroke(r.center(), 11.5, (1., sub(ui)));
                     }
                     if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.prefs.accent = i

@@ -154,7 +154,7 @@ pub fn meter(ui: &mut Ui, x: f32, w: f32, c: Color32) {
 }
 impl Studio {
     pub fn accent(&self) -> Color32 {
-        PAL[self.prefs.accent % 8]
+        self.prefs.color()
     }
     fn top(&mut self, ui: &mut Ui) {
         let ac = self.accent();
@@ -889,36 +889,7 @@ impl eframe::App for Studio {
             }
         }
         let ac = self.accent();
-        let light = self.prefs.light;
-        let mut vis = if light {
-            Visuals::light()
-        } else {
-            Visuals::dark()
-        };
-        if !light {
-            vis.panel_fill = rgb(40, 45, 52);
-            vis.window_fill = rgb(44, 49, 56);
-            vis.extreme_bg_color = rgb(24, 27, 32);
-            vis.widgets.inactive.bg_fill = rgb(32, 36, 43);
-            vis.widgets.inactive.weak_bg_fill = rgb(32, 36, 43);
-            vis.override_text_color = Some(rgb(224, 230, 242));
-            vis.widgets.noninteractive.bg_stroke = Stroke::new(1f32, rgb(46, 49, 55));
-        }
-        if !light {
-            match self.prefs.theme {
-                1 => {
-                    vis.panel_fill = rgb(23, 23, 23);
-                    vis.extreme_bg_color = rgb(10, 10, 10);
-                    vis.widgets.inactive.weak_bg_fill = rgb(42, 42, 42)
-                }
-                2 => {
-                    vis.panel_fill = rgb(39, 31, 45);
-                    vis.extreme_bg_color = rgb(22, 16, 30);
-                    vis.widgets.inactive.weak_bg_fill = rgb(63, 47, 74)
-                }
-                _ => {}
-            }
-        }
+        let mut vis = self.prefs.visuals();
         vis.window_corner_radius = CornerRadius::same(9);
         vis.window_shadow = epaint::Shadow {
             offset: [0, 8],
@@ -1250,7 +1221,7 @@ pub fn dial(
     let p = ui.painter();
     let center = rect.center() - vec2(0., 2.);
     let angle = 2.32 + 4.78 * (*v - min) / (max - min);
-    p.circle_filled(center, 18., rgb(18, 19, 21));
+    p.circle_filled(center, 18., crate::looks::deep(ui));
     p.circle_stroke(center, 20., (2., rgb(68, 68, 71)));
     p.add(Shape::line(
         (0..=40)

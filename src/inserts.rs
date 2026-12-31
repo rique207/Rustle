@@ -463,6 +463,7 @@ impl Studio {
                     }
                 };
                 self.changed = true;
+                self.wire_sidechain(i);
                 let foreign = self
                     .p
                     .channel_mut(i)
@@ -675,7 +676,7 @@ impl Studio {
                             ));
                             let center = rect.center();
                             let p = ui.painter();
-                            p.circle_filled(center, 12., rgb(18, 19, 21));
+                            p.circle_filled(center, 12., crate::looks::deep(ui));
                             p.circle_stroke(center, 12., (1., sub(ui)));
                             let angle = 2.35 + 4.72 * slot.wet;
                             p.add(Shape::line(
@@ -766,7 +767,7 @@ impl Studio {
                     });
                     let tint = PAL[[0, 3, 1, 4, 6][self.fx.selected_fx]];
                     let (r, _) = ui.allocate_exact_size(vec2(370., 80.), Sense::hover());
-                    ui.painter().rect_filled(r, 5, rgb(17, 18, 21));
+                    ui.painter().rect_filled(r, 5, crate::looks::deep(ui));
                     let level = if i == usize::MAX {
                         self.meter
                     } else {

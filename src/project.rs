@@ -1051,8 +1051,9 @@ impl Project {
         }
         let old = self.tracks[src].routing.clone();
         let r = &mut self.tracks[src].routing;
-        r.sends.retain(|e| e.0 != dst);
-        if r.parent == Some(dst) || dst == usize::MAX {
+        // A sidechain only listens. The sound keeps the way it already had to that track.
+        r.sends.retain(|e| e.0 != dst || kind != 0 && e.2 != (kind == 3));
+        if kind != 3 && (r.parent == Some(dst) || dst == usize::MAX) {
             r.parent = None;
         }
         if dst != usize::MAX {

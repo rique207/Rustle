@@ -569,7 +569,8 @@ fn folders_and_routing() {
     assert!((Engine::new(&p, 48000).frame(100, false)[0] - baseline * 0.5).abs() < 0.00001);
     assert!(p.route(0, 2, 2));
     assert!((Engine::new(&p, 48000).frame(100, false)[0] - baseline).abs() < 0.00001);
-    assert!(p.route(0, 2, 3));
+    // Without the copy, which a sidechain now leaves in place.
+    assert!(p.route(0, 2, 0) && p.route(0, 2, 3));
     assert!(Engine::new(&p, 48000).frame(200, false)[0] < baseline * 0.5);
     p.move_clip(0, 0, 1).unwrap();
     let path = std::env::temp_dir().join(format!("rustle-child-{}.rustle", std::process::id()));

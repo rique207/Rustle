@@ -147,7 +147,7 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 fn wave(ui: &mut Ui, t: &mut Track, j: usize, head: f32, bpm: f32, color: Color32) -> bool {
     let (r, b) = ui.allocate_exact_size(vec2(WIDE, 170.), Sense::click_and_drag());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 7, rgb(18, 21, 26));
+    p.rect_filled(r, 7, crate::looks::deep(ui));
     let src = source(t, j);
     let count = src.audio.len();
     if count == 0 || src.hz == 0 {

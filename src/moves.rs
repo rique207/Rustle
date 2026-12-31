@@ -26,7 +26,7 @@ pub fn ghost(ctx: &Context, text: &str, c: Color32) {
     let text = p.layout_no_wrap(text.to_owned(), FontId::proportional(13.), ink);
     let r = Rect::from_min_size(pos + vec2(14., 10.), text.size() + vec2(20., 12.));
     p.rect_filled(r.translate(vec2(0., 2.)), 6, Color32::from_black_alpha(90));
-    p.rect_filled(r, 6, c);
+    p.rect_filled(r, 2, c);
     p.galley(r.min + vec2(10., 6.), text, ink);
 }
 // Shows where the drop lands: a line between two items, or a frame around the new parent.

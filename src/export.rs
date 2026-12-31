@@ -42,12 +42,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str, c: Color32) -> Response {
     let t = ui.ctx().animate_bool_with_time(b.id, *on, 0.15);
     let p = ui.painter();
     let s = Rect::from_center_size(r.left_center() + vec2(17., 0.), vec2(32., 18.));
-    p.rect_filled(s, 9, ui.visuals().extreme_bg_color);
+    p.rect_filled(s, 2, ui.visuals().extreme_bg_color);
     if !ui.visuals().dark_mode {
         // White on white does not show without this.
-        p.rect_filled(s, 9, ui.visuals().text_color().gamma_multiply(0.3 * (1. - t)));
+        p.rect_filled(s, 2, ui.visuals().text_color().gamma_multiply(0.3 * (1. - t)));
     }
-    p.rect_filled(s, 9, c.gamma_multiply(t));
+    p.rect_filled(s, 2, c.gamma_multiply(t));
     p.circle_filled(
         pos2(s.left() + 9. + 14. * t, s.center().y),
         6.5,
@@ -65,13 +65,14 @@ pub fn segments(ui: &mut Ui, names: &[&str], on: usize, width: f32, c: Color32) 
     let mut hit = None;
     let (all, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
     ui.painter()
-        .rect_filled(all, 7, ui.visuals().extreme_bg_color);
+        .rect_filled(all, 2, ui.visuals().extreme_bg_color);
     let w = width / names.len() as f32;
     let id = ui.id().with(("segments", names[0], names.len()));
     let at = ui.ctx().animate_value_with_time(id, on as f32, 0.16);
     if on < names.len() {
         let r = Rect::from_min_size(all.min + vec2(at * w, 0.), vec2(w, 32.)).shrink(3.);
-        ui.painter().rect_filled(r, 5, c);
+        ui.painter().rect_filled(r, 2, crate::ui::lit(ui));
+        ui.painter().hline(r.x_range().shrink(1.), r.bottom() - 1., (2., c));
     }
     for (i, name) in names.iter().enumerate() {
         let r = Rect::from_min_size(all.min + vec2(i as f32 * w, 0.), vec2(w, 32.));
@@ -83,9 +84,7 @@ pub fn segments(ui: &mut Ui, names: &[&str], on: usize, width: f32, c: Color32) 
             Align2::CENTER_CENTER,
             *name,
             FontId::proportional(13.),
-            if i == on {
-                rgb(22, 24, 28)
-            } else if b.hovered() {
+            if i == on || b.hovered() {
                 ui.visuals().text_color()
             } else {
                 sub(ui)
@@ -104,11 +103,11 @@ fn card(ui: &mut Ui, i: usize, on: bool, size: Vec2, c: Color32) -> bool {
         .ctx()
         .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
     let p = ui.painter();
-    p.rect_filled(r, 8, ui.visuals().extreme_bg_color);
-    p.rect_filled(r, 8, c.gamma_multiply(0.05 * hot + 0.17 * t));
+    p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+    p.rect_filled(r, 2, c.gamma_multiply(0.05 * hot + 0.17 * t));
     p.rect_stroke(
         r,
-        8,
+        2,
         (
             1. + 0.5 * t,
             c.gamma_multiply((0.10 + 0.25 * hot + 0.9 * t).min(1.)),
@@ -151,8 +150,8 @@ pub fn wide(ui: &mut Ui, label: String, width: f32, c: Color32) -> Response {
     let press = b.is_pointer_button_down_on() as u8 as f32;
     let r = r.shrink(press);
     let p = ui.painter();
-    p.rect_filled(r, 8, c);
-    p.rect_filled(r, 8, Color32::from_white_alpha((28. * hot) as u8));
+    p.rect_filled(r, 2, c);
+    p.rect_filled(r, 2, Color32::from_white_alpha((28. * hot) as u8));
     p.text(
         r.center(),
         Align2::CENTER_CENTER,
@@ -368,12 +367,12 @@ impl Studio {
         ui.add_space(18.);
         let (r, b) = ui.allocate_exact_size(vec2(w, 8.), Sense::hover());
         let p = ui.painter_at(r);
-        p.rect_filled(r, 4, ui.visuals().extreme_bg_color);
+        p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
         let time = ui.input(|i| i.time) as f32;
         if mixing {
             let shown = ui.ctx().animate_value_with_time(b.id, u, 0.2);
             let bar = Rect::from_min_size(r.min, vec2(r.width() * shown.max(0.015), 8.));
-            p.rect_filled(bar, 4, ac);
+            p.rect_filled(bar, 2, ac);
             // A soft highlight travels along the finished part.
             let x = bar.left() + (time * 0.7).fract() * (bar.width() + 90.) - 45.;
             for k in 0..30 {
@@ -419,18 +418,12 @@ impl Studio {
         let u = ((now - start) as f32 / 0.45).clamp(0., 1.);
         let back = 1. + 2.7 * (u - 1.).powi(3) + 1.7 * (u - 1.).powi(2);
         let p = ui.painter();
-        p.circle_filled(
-            r.center(),
-            32. * back + 10. * (1. - u),
-            c.gamma_multiply(0.18),
-        );
-        p.circle_filled(r.center(), 24. * back, c);
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
             if ok { icon::CHECK } else { icon::X },
-            FontId::proportional((26. * back).max(1.)),
-            rgb(20, 23, 27),
+            FontId::proportional((30. * back).max(1.)),
+            c,
         );
         if u < 1. {
             ui.ctx().request_repaint();
@@ -439,11 +432,11 @@ impl Studio {
         ui.vertical_centered(|ui| {
             ui.label(
                 RichText::new(if ok {
-                    "Your song is ready"
+                    "Export finished"
                 } else {
                     "Export did not finish"
                 })
-                .size(21.)
+                .size(16.)
                 .strong(),
             );
             match &result {
@@ -483,7 +476,7 @@ impl Studio {
                 again = wide(ui, "Try again".into(), half, ac).clicked();
             }
             close = ui
-                .add_sized([half, 42.], Button::new("Close").corner_radius(8))
+                .add_sized([half, 42.], Button::new("Close").corner_radius(3))
                 .clicked();
         });
         if again || close {

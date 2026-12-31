@@ -164,7 +164,7 @@ impl<'a> Sheet<'a> {
                 .on_hover_cursor(CursorIcon::PointingHand);
             if x.hovered() {
                 ui.painter()
-                    .rect_filled(spot, 6, PAL[7].gamma_multiply(0.85));
+                    .rect_filled(spot, 2, PAL[7].gamma_multiply(0.85));
             }
             ui.painter().text(
                 spot.center(),
@@ -193,12 +193,10 @@ impl<'a> Sheet<'a> {
 pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     if !title.is_empty() {
         ui.add_space(4.);
-        ui.label(RichText::new(title).size(12.).strong().color(sub(ui)));
+        ui.label(RichText::new(crate::ui::calm(title)).size(13.).strong());
     }
     let out = egui::Frame::NONE
-        .fill(ui.visuals().extreme_bg_color.gamma_multiply(0.6))
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin { left: 0, right: 0, top: 3, bottom: 8 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.;
@@ -275,7 +273,7 @@ impl Studio {
                             let hot =
                                 ctx.animate_bool_with_time(b.id.with(1), b.hovered(), 0.12);
                             let p = ui.painter();
-                            p.rect_filled(r, 6, ac.gamma_multiply(0.2 * t + 0.08 * hot));
+                            p.rect_filled(r, 2, ac.gamma_multiply(0.2 * t + 0.08 * hot));
                             p.text(
                                 r.left_center() + vec2(20., 0.),
                                 Align2::CENTER_CENTER,
@@ -875,7 +873,7 @@ impl Studio {
                 let busy = self.up.is_some();
                 let (glyph, c, title, text) = if let Some((v, ..)) = &self.ready {
                     (
-                        icon::SPARKLE,
+                        icon::DOWNLOAD_SIMPLE,
                         ac,
                         format!("Rustle {v} is ready"),
                         "Downloaded and verified. Installing takes a few seconds.".to_owned(),
@@ -902,35 +900,18 @@ impl Studio {
                         self.upmsg.clone(),
                     )
                 };
-                ui.add_space(12.);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(58., 58.), Sense::hover());
-                    let p = ui.painter();
-                    p.circle_filled(r.center(), 29., c.gamma_multiply(0.16));
+                ui.horizontal(|ui| {
                     if busy && self.ready.is_none() {
-                        let t = ui.input(|i| i.time) as f32 * 4.;
-                        p.add(Shape::line(
-                            (0..=30)
-                                .map(|k| r.center() + Vec2::angled(t + k as f32 * 0.14) * 27.)
-                                .collect(),
-                            Stroke::new(2.5f32, c),
-                        ));
-                        ui.ctx().request_repaint();
+                        ui.add(Spinner::new().size(16.).color(c));
+                    } else {
+                        ui.label(RichText::new(glyph).size(18.).color(c));
                     }
-                    p.text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        glyph,
-                        FontId::proportional(28.),
-                        c,
-                    );
-                    ui.add_space(6.);
-                    ui.label(RichText::new(title).size(20.).strong());
-                    ui.weak(text);
+                    ui.label(RichText::new(title).size(16.).strong());
                 });
-                ui.add_space(12.);
+                ui.weak(text);
+                ui.add_space(10.);
                 let Some((v, path, notes)) = self.ready.clone() else {
-                    ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
                         if ui
                             .enabled_button(!busy, Button::new("Check again"))
                             .clicked()

@@ -133,7 +133,7 @@ fn edit(t: &mut Track, j: usize, f: impl FnOnce(&mut Track)) {
 fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(7)
+        .corner_radius(2)
         .inner_margin(10.)
         .show(ui, |ui| {
             ui.vertical(|ui| {
@@ -147,7 +147,7 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 fn wave(ui: &mut Ui, t: &mut Track, j: usize, head: f32, bpm: f32, color: Color32) -> bool {
     let (r, b) = ui.allocate_exact_size(vec2(WIDE, 170.), Sense::click_and_drag());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 7, crate::looks::deep(ui));
+    p.rect_filled(r, 2, crate::looks::deep(ui));
     let src = source(t, j);
     let count = src.audio.len();
     if count == 0 || src.hz == 0 {

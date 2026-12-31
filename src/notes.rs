@@ -425,7 +425,7 @@ impl Book {
             let on = i == self.page;
             let p = ui.painter_at(r);
             if on || b.hovered() {
-                p.rect_filled(r, 5, ac.gamma_multiply(if on { 0.2 } else { 0.08 }));
+                p.rect_filled(r, 2, ac.gamma_multiply(if on { 0.2 } else { 0.08 }));
             }
             p.text(
                 r.left_center() + vec2(15., 0.),
@@ -811,7 +811,7 @@ impl Book {
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let t = ctx.animate_bool_with_time(hit.id, done, 0.12);
                     let p = ui.painter();
-                    p.rect_filled(tick, 4, ac.gamma_multiply(t));
+                    p.rect_filled(tick, 2, ac.gamma_multiply(t));
                     p.rect_stroke(
                         tick,
                         4,
@@ -920,7 +920,7 @@ impl Book {
                             let (r, b) = ui.allocate_exact_size(vec2(210., 27.), Sense::click());
                             let p = ui.painter();
                             if n == self.choice || b.hovered() {
-                                p.rect_filled(r, 4, ac.gamma_multiply(0.22));
+                                p.rect_filled(r, 2, ac.gamma_multiply(0.22));
                             }
                             let (name, glyph, hint) = entry(k);
                             for (x, text, size, align, ink) in [

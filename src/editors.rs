@@ -143,9 +143,9 @@ pub(crate) fn track_menu(head: &Response, recording: bool) -> Option<TrackComman
     });
     result
 }
-fn open_button(c: Color32) -> Button<'static> {
+fn open_button() -> Button<'static> {
     let text = format!("{}  Open instrument", icon::ARROW_SQUARE_OUT);
-    Button::new(RichText::new(text).color(rgb(22, 24, 28))).fill(c)
+    Button::new(text)
 }
 impl Studio {
     pub fn focus_track(&mut self, i: usize) {
@@ -515,11 +515,11 @@ impl Studio {
         let bg = ui.visuals().extreme_bg_color;
         let fg = ui.visuals().text_color();
         let muted = sub(ui);
-        p.rect_filled(r, 5, bg);
+        p.rect_filled(r, 2, bg);
         label(
             &p,
             o + vec2(12., 13.),
-            format!("TRACKS     {:02}", n),
+            format!("{n} tracks"),
             muted,
             11.,
         );
@@ -549,7 +549,7 @@ impl Studio {
             let dense = row < 54.;
             p.rect_filled(header, 0, ui.visuals().panel_fill);
             if self.sel == i {
-                p.rect_filled(header, 0, col.gamma_multiply(0.13));
+                p.rect_filled(header, 0, fg.gamma_multiply(0.09));
             }
             p.rect_filled(boxr(o, left - 6., y, 4., row - 2.), 0, col);
             for (j, on) in [t.mute, t.solo].into_iter().enumerate() {
@@ -561,8 +561,8 @@ impl Studio {
                     (row - 3.) * 0.5,
                 );
                 p.rect_filled(
-                    tile,
-                    0,
+                    tile.shrink(1.),
+                    1,
                     if on {
                         if j == 0 {
                             PAL[7]
@@ -630,13 +630,14 @@ impl Studio {
             let from = x + 44. + indent;
             let to = x + 164.;
             let level = from + (to - from) * (t.level / 2.).clamp(0., 1.).sqrt();
-            p.line_segment([pos2(from, line), pos2(to, line)], (5., bg));
-            p.line_segment([pos2(from, line), pos2(level, line)], (4., col));
-            p.circle_filled(pos2(level, line), 4.7, fg);
+            p.line_segment([pos2(from, line), pos2(to, line)], (3., bg));
+            p.line_segment([pos2(from, line), pos2(level, line)], (3., muted));
+            let cap = Rect::from_center_size(pos2(level, line), vec2(5., 11.));
+            p.rect_filled(cap, 1, fg);
             let knob = pos2(x + 199., line);
             p.circle_filled(knob, if dense { 7. } else { 10. }, bg);
             let a = Vec2::angled(-std::f32::consts::FRAC_PI_2 + t.pan * 2.35);
-            p.line_segment([knob, knob + a * 8.], (2., col));
+            p.line_segment([knob, knob + a * 8.], (2., fg));
             if !dense {
                 label(&p, knob - vec2(18., 0.), "L", muted, 9.);
                 label(&p, knob + vec2(13., 0.), "R", muted, 9.);
@@ -1409,12 +1410,12 @@ impl Studio {
             {
                 self.choose_instrument(Some(self.sel));
             }
-            if flux && ui.add(open_button(ac)).clicked() {
+            if flux && ui.add(open_button()).clicked() {
                 self.open_panel(self.sel, crate::panels::SYNTH);
             }
             if let Some(live) = live {
                 let _ = live;
-                if ui.add(open_button(ac)).clicked() {
+                if ui.add(open_button()).clicked() {
                     // Raises the open window, or restarts a plugin that stopped.
                     self.fx.editing = Some((self.sel, crate::panels::SYNTH));
                     self.fx.original = true;

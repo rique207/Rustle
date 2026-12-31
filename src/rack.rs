@@ -134,7 +134,7 @@ impl Studio {
             .map(|&i| steps(&self.p.tracks[i]))
             .max()
             .unwrap();
-        let h = 40.;
+        let h = 36.;
         let w = ((bounds.width() - 14. - SIDE) / 16.).clamp(20., 74.);
         let mut edit = None;
         let mut job = None;
@@ -146,7 +146,7 @@ impl Studio {
             .id_salt("steps")
             .drag_to_scroll(false)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
+                ui.spacing_mut().item_spacing.y = 1.;
                 for &i in &channels {
                     let t = &self.p.tracks[i];
                     let c = crate::backdrop::hue(t.color);
@@ -164,11 +164,11 @@ impl Studio {
                     let p = ui.painter_at(r);
                     p.rect_filled(
                         r,
-                        5,
+                        0,
                         if on {
-                            c.gamma_multiply(0.1)
+                            fg.gamma_multiply(0.07)
                         } else {
-                            ui.visuals().extreme_bg_color.gamma_multiply(0.5)
+                            Color32::TRANSPARENT
                         },
                     );
 
@@ -236,14 +236,14 @@ impl Studio {
                     name.dnd_set_drag_payload(TrackDrag(i));
                     p.rect_filled(
                         plate,
-                        5,
+                        2,
                         if name.hovered() {
                             ui.visuals().widgets.hovered.bg_fill
                         } else {
                             ui.visuals().widgets.inactive.bg_fill
                         },
                     );
-                    p.rect_filled(boxr(plate.min, 0., 0., 4., plate.height()), 2, c);
+                    p.rect_filled(boxr(plate.min, 0., 0., 4., plate.height()), 0, c);
                     let glyph = if t.instrument.is_none() && t.sound == Sound::Sample {
                         icon::WAVEFORM
                     } else if matches!(t.sound, Sound::Kick | Sound::Clap | Sound::Hat) {
@@ -329,7 +329,7 @@ impl Studio {
                         .any(|n| n.key != key || n.at.fract() != 0. || n.repeat > 1);
                     if melodic {
                         // Melodies are drawn as notes: a row of steps cannot show them.
-                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 4, crate::looks::deep(ui));
+                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 2, crate::looks::deep(ui));
                         let lo = notes.iter().map(|n| n.key).min().unwrap() as f32;
                         let hi = notes.iter().map(|n| n.key).max().unwrap() as f32;
                         for n in notes {
@@ -372,11 +372,11 @@ impl Studio {
                             } else {
                                 rgb(50, 55, 65)
                             };
-                            p.rect_filled(rect, 4, fill);
+                            p.rect_filled(rect, 2, fill);
                             if b.hover_pos().is_some_and(|v| rect.contains(v))
                                 || now.is_some_and(|x| x as usize == k)
                             {
-                                p.rect_stroke(rect, 4, (1.5, fg), StrokeKind::Inside);
+                                p.rect_stroke(rect, 2, (1.5, fg), StrokeKind::Inside);
                             }
                         }
                         if b.clicked() || b.secondary_clicked() {
@@ -400,7 +400,7 @@ impl Studio {
                     let over = ui.rect_contains_pointer(r);
                     hovered |= over;
                     if over && DragAndDrop::has_payload_of_type::<PathBuf>(ui.ctx()) {
-                        p.rect_stroke(r, 5, (2., c), StrokeKind::Inside);
+                        p.rect_stroke(r, 2, (2., c), StrokeKind::Inside);
                     }
                     if over && !dropped.is_empty() {
                         job = Some((i, Job::Replace(dropped.remove(0))));
@@ -420,7 +420,7 @@ impl Studio {
             });
         if area.dnd_hover_payload::<PathBuf>().is_some() && !hovered {
             ui.painter()
-                .rect_stroke(bounds, 6, (2., self.accent()), StrokeKind::Inside);
+                .rect_stroke(bounds, 2, (2., self.accent()), StrokeKind::Inside);
         }
         for path in dropped {
             if crate::preset::is_preset(&path) {

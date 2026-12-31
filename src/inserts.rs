@@ -52,19 +52,16 @@ fn tile(ui: &mut Ui, w: f32, glyph: &str, name: &str, hint: &str, c: Color32) ->
         .ctx()
         .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
     let p = ui.painter_at(r.expand(2.));
-    p.rect_filled(r, 7, ui.visuals().extreme_bg_color);
-    p.rect_filled(r, 7, c.gamma_multiply(0.05 + 0.13 * hot));
-    p.rect_stroke(
-        r,
-        7,
-        (1., c.gamma_multiply(0.18 + 0.6 * hot)),
-        StrokeKind::Inside,
-    );
+    p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+    p.rect_filled(r, 2, ui.visuals().text_color().gamma_multiply(0.09 * hot));
+    // The color of the effect stays on one side, behind its picture.
+    let side = Rect::from_min_size(r.min, vec2(46., r.height()));
+    p.rect_filled(side, 2, c.gamma_multiply(0.14 + 0.08 * hot));
     p.text(
         r.left_center() + vec2(23., 0.),
         Align2::CENTER_CENTER,
         glyph,
-        FontId::proportional(22. + 2. * hot),
+        FontId::proportional(22.),
         c,
     );
     let mut title = text::LayoutJob::simple_singleline(
@@ -87,7 +84,7 @@ fn tile(ui: &mut Ui, w: f32, glyph: &str, name: &str, hint: &str, c: Color32) ->
 }
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(5.);
-    ui.label(RichText::new(text).size(12.).strong().color(sub(ui)));
+    ui.label(RichText::new(crate::ui::calm(text)).size(13.).strong());
 }
 // Folder of the maker, as shown under a plugin's name.
 fn maker(path: &std::path::Path) -> String {
@@ -305,7 +302,7 @@ impl Studio {
                         heading(ui, "MADE FOR RUSTLE");
                         let hint = "Synthesizer with 38 ready sounds";
                         let all: Vec<Generator> =
-                            [(Sound::Keys, 0, "Flux", hint, icon::SPARKLE), (Sound::Keys, 0, "Vault", "21 sampled instruments, or your own samples", icon::VAULT)]
+                            [(Sound::Keys, 0, "Flux", hint, icon::WAVEFORM), (Sound::Keys, 0, "Vault", "21 sampled instruments, or your own samples", icon::VAULT)]
                                 .into_iter()
                                 .chain(GENERATORS)
                                 .filter(|g| {
@@ -549,10 +546,10 @@ impl Studio {
             title.left_center() + vec2(7., 0.),
             Align2::LEFT_CENTER,
             format!(
-                "Effects   /   {}",
-                t.name.chars().take(17).collect::<String>()
+                "Effects on {}",
+                t.name.chars().take(20).collect::<String>()
             ),
-            FontId::proportional(12.),
+            FontId::proportional(13.),
             ui.visuals().text_color(),
         );
         ui.painter().text(
@@ -564,7 +561,7 @@ impl Studio {
                 String::new()
             },
             FontId::monospace(11.),
-            ac,
+            sub(ui),
         );
 
         let row_h = 32.;
@@ -579,19 +576,14 @@ impl Studio {
                     let hover = resp.hovered();
                     let p = ui.painter_at(rect);
                     let t = ui.ctx().animate_bool_with_time(resp.id, hover, 0.13);
-                    p.rect_filled(rect, 5, ac.gamma_multiply(0.05 + 0.12 * t));
-                    p.rect_stroke(
-                        rect,
-                        5,
-                        (1., ac.gamma_multiply(0.18 + 0.5 * t)),
-                        StrokeKind::Inside,
-                    );
+                    let ink = ui.visuals().text_color();
+                    p.rect_filled(rect, 2, ink.gamma_multiply(0.03 + 0.07 * t));
                     p.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "+  Add effect",
+                        rect.left_center() + vec2(12., 0.),
+                        Align2::LEFT_CENTER,
+                        "Add effect",
                         FontId::proportional(13.),
-                        if hover { ac } else { sub(ui) },
+                        if hover { ink } else { sub(ui) },
                     );
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.fx.replace = Some((i, k));

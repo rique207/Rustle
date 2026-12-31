@@ -142,19 +142,17 @@ fn fader(
         }
     }
     let grip = pos2(mid, pos);
-    p.circle_filled(grip + vec2(0., 1.5), 6., Color32::from_black_alpha(85));
-    p.circle_filled(
-        grip,
-        if resp.dragged() { 6.5 } else { 5.5 },
-        rgb(226, 232, 241),
-    );
+    // A flat cap with a line at the level it is set to.
+    let cap = Rect::from_center_size(grip, vec2(16., if resp.dragged() { 11. } else { 9. }));
+    p.rect_filled(cap, 1, rgb(214, 214, 212));
+    p.hline(cap.x_range().shrink(2.), grip.y, (1., rgb(40, 40, 42)));
     let bar = Rect::from_min_size(pos2(mid + 13., top), vec2(7., h));
-    p.rect_filled(bar, 3, crate::looks::deep(ui));
+    p.rect_filled(bar, 0, crate::looks::deep(ui));
     let level = ((20. * peak.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
     for (lo, hi, c) in [
-        (0., 0.815, rgb(80, 224, 164)),
-        (0.815, 0.963, PAL[2]),
-        (0.963, 1., PAL[7]),
+        (0., 0.815, crate::ui::level_color(0.)),
+        (0.815, 0.963, crate::ui::level_color(0.7)),
+        (0.963, 1., crate::ui::level_color(1.)),
     ] {
         if level > lo {
             p.rect_filled(
@@ -244,32 +242,28 @@ impl Studio {
                                     base
                                 },
                             );
-                            p.rect_filled(r, 0, c.gamma_multiply(0.045 + focus * 0.10));
+                            p.rect_filled(r, 0, fg.gamma_multiply(focus * 0.07));
                             p.vline(r.right(), r.y_range(), (1., muted.gamma_multiply(0.16)));
                             let header = Rect::from_min_size(r.min, vec2(r.width(), 29.));
-                            p.rect_filled(
-                                header,
-                                4,
-                                c.gamma_multiply(if selected { 1. } else { 0.78 }),
-                            );
-                            p.rect_filled(Rect::from_min_size(header.min, vec2(3., 29.)), 1, c);
+                            p.rect_filled(header, 0, fg.gamma_multiply(0.04 + focus * 0.08));
+                            p.rect_filled(Rect::from_min_size(header.min, vec2(r.width(), 3.)), 0, c);
                             let title = if master {
-                                "MASTER".into()
+                                "Master".into()
                             } else {
                                 self.p.tracks[i - 1].name.clone()
                             };
                             // Long names end in an ellipsis instead of being cut mid-letter.
                             let mut job = text::LayoutJob::simple_singleline(
                                 title,
-                                FontId::proportional(12.),
-                                rgb(16, 19, 23),
+                                FontId::proportional(12.5),
+                                fg,
                             );
                             job.wrap = text::TextWrapping::truncate_at_width(r.width() - 12.);
                             let name = p.layout_job(job);
                             p.galley(
-                                pos2(x + 1.5, y + 14.5) - name.size() / 2.,
+                                pos2(x, y + 16.) - name.size() / 2.,
                                 name,
-                                Color32::BLACK,
+                                fg,
                             );
                             if master {
                                 let head = ui
@@ -381,14 +375,14 @@ impl Studio {
                                 if track.bypass {
                                     bg
                                 } else {
-                                    c.gamma_multiply(0.12)
+                                    fg.gamma_multiply(0.14)
                                 },
                             );
                             text(
                                 &p,
                                 fxrect.center(),
                                 "FX",
-                                if track.bypass { muted } else { c },
+                                if track.bypass { muted } else { fg },
                                 11.,
                             );
                             if !self.fx.master && shown != dst {
@@ -520,7 +514,7 @@ impl Studio {
                                     ac,
                                     usize::MAX,
                                 );
-                                text(&p, pos2(x, r.bottom() - 39.), "OUT  1/2", muted, 10.);
+                                text(&p, pos2(x, r.bottom() - 39.), "Out 1/2", muted, 11.);
                                 self.p.master
                             } else {
                                 let t = &mut self.p.tracks[i - 1];
@@ -547,8 +541,8 @@ impl Studio {
                                     t.width = 1. - stereo;
                                     self.changed = true;
                                 }
-                                text(&p, pos2(x - 16., y + 69.), "PAN", muted, 9.);
-                                text(&p, pos2(x + 16., y + 69.), "WIDTH", muted, 9.);
+                                text(&p, pos2(x - 16., y + 69.), "Pan", muted, 11.);
+                                text(&p, pos2(x + 16., y + 69.), "Width", muted, 11.);
                                 self.changed |=
                                     fader(ui, fr, id.with(1), &mut t.level, 2., peak, c, i - 1);
                                 for (j, on) in [&mut t.mute, &mut t.solo].into_iter().enumerate() {
@@ -567,7 +561,7 @@ impl Studio {
                                         br,
                                         3,
                                         if *on {
-                                            c
+                                            PAL[if j == 0 { 7 } else { 2 }]
                                         } else if b.hovered() {
                                             muted.gamma_multiply(0.3)
                                         } else {

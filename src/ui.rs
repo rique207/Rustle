@@ -14,36 +14,24 @@ pub const PAL: [Color32; 8] = [
 pub const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
-pub fn wash(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
-    if !r.is_positive() {
-        return;
-    }
-    let mut mesh = Mesh::default();
-    for (pos, c) in [
-        (r.left_top(), top),
-        (r.right_top(), top),
-        (r.right_bottom(), bottom),
-        (r.left_bottom(), bottom),
-    ] {
-        mesh.colored_vertex(pos, c);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(mesh));
-}
+// The line that ends a bar of tools.
 pub fn relief(p: &Painter, r: Rect) {
-    wash(
-        p,
-        r,
-        Color32::from_rgba_premultiplied(3, 3, 3, 3),
-        Color32::from_black_alpha(14),
-    );
-    p.hline(
-        r.x_range(),
-        r.top(),
-        (1., Color32::from_rgba_premultiplied(5, 5, 5, 5)),
-    );
-    p.hline(r.x_range(), r.bottom(), (1., Color32::from_black_alpha(42)));
+    p.hline(r.x_range(), r.bottom(), (1., Color32::from_black_alpha(60)));
+}
+// Fill of something that is switched on. Color is kept for what the eye has to find.
+pub fn lit(ui: &Ui) -> Color32 {
+    ui.visuals().text_color().gamma_multiply(0.15)
+}
+// Headings are written like any other text.
+pub fn calm(s: &str) -> String {
+    if s.len() < 5 || s.chars().any(char::is_lowercase) {
+        return s.into();
+    }
+    if s == "MADE FOR RUSTLE" {
+        return "Made for Rustle".into();
+    }
+    let mut all = s.chars();
+    all.next().map(|c| c.to_string() + &all.as_str().to_lowercase()).unwrap_or_default()
 }
 pub fn sub(ui: &Ui) -> Color32 {
     let c = if ui.visuals().dark_mode {
@@ -54,20 +42,7 @@ pub fn sub(ui: &Ui) -> Color32 {
     crate::backdrop::quiet(c, ui.visuals().text_color())
 }
 pub fn txt(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).strong().color(sub(ui)).size(11.));
-}
-pub fn finish(ui: &Ui, r: Response) -> Response {
-    if ui.is_rect_visible(r.rect) {
-        let a = Color32::from_rgba_premultiplied(4, 4, 4, 4);
-        let b = Color32::from_black_alpha(13);
-        let (t, d) = if r.is_pointer_button_down_on() {
-            (b, a)
-        } else {
-            (a, b)
-        };
-        wash(ui.painter(), r.rect.shrink(1.), t, d);
-    }
-    r
+    ui.label(RichText::new(calm(s)).color(sub(ui)).size(12.));
 }
 pub trait StudioButton {
     fn choice<T: PartialEq>(
@@ -88,60 +63,45 @@ impl StudioButton for Ui {
         new: T,
         label: impl Into<WidgetText>,
     ) -> Response {
-        let r = self.selectable_value(val, new, label);
-        finish(self, r)
+        self.selectable_value(val, new, label)
     }
     fn tab_button(&mut self, on: bool, label: impl Into<WidgetText>) -> Response {
-        let r = self.selectable_label(on, label);
-        finish(self, r)
+        self.selectable_label(on, label)
     }
     fn enabled_button(&mut self, on: bool, button: Button<'_>) -> Response {
-        let r = self.add_enabled(on, button);
-        finish(self, r)
+        self.add_enabled(on, button)
     }
     fn key_button(&mut self, label: impl Into<WidgetText>) -> Response {
-        let r = self.button(label);
-        finish(self, r)
+        self.button(label)
     }
 }
+// A tool. Switched on it is lighter and carries a line in the given color.
 pub fn button(ui: &mut Ui, label: &str, on: bool, c: Color32) -> Response {
     let glyph = label.chars().count() == 1;
-    let (r, response) = ui.allocate_exact_size(
-        vec2(
-            if glyph {
-                30.
-            } else {
-                label.len() as f32 * 7. + 16.
-            },
-            29.,
-        ),
-        Sense::click(),
-    );
+    let font = FontId::proportional(if glyph { 17. } else { 13. });
+    let ink = ui.visuals().text_color();
+    let text = ui.painter().layout_no_wrap(label.into(), font, ink);
+    let w = if glyph { 28. } else { text.size().x + 16. };
+    let (r, response) = ui.allocate_exact_size(vec2(w, 26.), Sense::click());
     let p = ui.painter();
     if on || response.hovered() {
-        p.rect_filled(
-            r,
-            6,
-            if on {
-                c
-            } else {
-                ui.visuals().widgets.inactive.bg_fill
-            },
-        );
-        relief(p, r.shrink(2.));
+        let fill = if on { lit(ui) } else { ink.gamma_multiply(0.07) };
+        p.rect_filled(r, 2, fill);
     }
-    p.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(if glyph { 18. } else { 13. }),
-        if on {
-            rgb(26, 23, 22)
-        } else {
-            ui.visuals().text_color()
-        },
-    );
+    if on {
+        p.hline(r.x_range().shrink(1.), r.bottom() - 1., (2., c));
+    }
+    p.galley(r.center() - text.size() / 2., text, ink);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+pub fn level_color(peak: f32) -> Color32 {
+    if peak >= 1. {
+        rgb(226, 74, 74)
+    } else if peak > 0.5 {
+        rgb(222, 184, 84)
+    } else {
+        rgb(104, 184, 122)
+    }
 }
 pub fn meter(ui: &mut Ui, x: f32, w: f32, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 6.), Sense::hover());
@@ -160,15 +120,16 @@ impl Studio {
     fn top(&mut self, ui: &mut Ui) {
         let ac = self.accent();
         let strip = ui.max_rect().expand2(vec2(9., 3.));
-        ui.painter().rect_filled(strip, 0, ui.visuals().panel_fill);
         relief(ui.painter(), strip);
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         let width = ui.available_width();
-        let small = width < 1150.;
-        let mid = strip.center().x;
-        let y = ui.max_rect().top() + 14.;
-        ui.allocate_ui_with_layout(vec2(width,28.),Layout::left_to_right(Align::Center),|ui|{
-            ui.add_space(10.);
+        let ink = ui.visuals().text_color();
+        ui.allocate_ui_with_layout(vec2(width, 24.), Layout::left_to_right(Align::Center), |ui| {
+            // Menus are words until the pointer is on them.
+            let quiet = &mut ui.visuals_mut().widgets.inactive;
+            quiet.weak_bg_fill = Color32::TRANSPARENT;
+            quiet.bg_stroke = Stroke::NONE;
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.spacing_mut().button_padding.y = 3.;
             ui.menu_button("File", |ui| {
                 if ui.key_button("New project").clicked() {
                     self.create_project(false);
@@ -210,6 +171,16 @@ impl Studio {
                     self.plugins = true;
                     ui.close_menu()
                 }
+            });
+            ui.menu_button("Edit",|ui|{
+              for (index,title) in [("Undo","undo"),("Redo","redo"),("Rename track","rename")].iter().map(|(text,id)|crate::binds::item(&self.prefs.keys,text,id)).collect::<Vec<_>>().iter().enumerate(){
+                 if ui.key_button(title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
+              }
+              ui.separator();
+              if ui.key_button("Ideas…").clicked(){self.open_ideas();ui.close_menu();}
+              for (mode,title) in ["Auto Mix…","Auto Master…"].into_iter().enumerate(){
+                 if ui.key_button(title).clicked(){self.open_auto(mode);ui.close_menu();}
+              }
             });
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.notepad, "Project notes");
@@ -260,37 +231,164 @@ impl Studio {
                     ui.close_menu();
                 }
             });
-            ui.menu_button("Edit",|ui|{
-              for (index,title) in [("Undo","undo"),("Redo","redo"),("Rename track","rename")].iter().map(|(text,id)|crate::binds::item(&self.prefs.keys,text,id)).collect::<Vec<_>>().iter().enumerate(){
-                 if ui.key_button(title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
-              }
-              ui.separator();
-              if ui.key_button("Ideas…").clicked(){self.open_ideas();ui.close_menu();}
-              for (mode,title) in ["Auto Mix…","Auto Master…"].into_iter().enumerate(){
-                 if ui.key_button(title).clicked(){self.open_auto(mode);ui.close_menu();}
-              }
-            });
             if ui.key_button("Settings").clicked(){self.settings=true;self.config_tab=0;}
             if ui.key_button("Help").clicked(){self.nav.guide=true;}
-            let heading=self.p.title.chars().take((width/28.).min(45.) as usize).collect::<String>();
-            if width>860.{ui.painter().text(pos2(mid,y),Align2::CENTER_CENTER,heading,FontId::proportional(15.),ui.visuals().text_color());}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-              ui.add_space(10.);
-              let update=match &self.ready{Some((v,..))=>RichText::new(format!("{}  Update to {v}",icon::DOWNLOAD_SIMPLE)).color(ac).strong(),None=>RichText::new("Updates")};
+              let update=match &self.ready{Some((v,..))=>RichText::new(format!("Update to {v}")).color(ac),None=>RichText::new("Updates")};
               if ui.key_button(update).clicked(){self.open_updates()}
-              if ui.key_button(format!("{}  Notes",icon::NOTE_PENCIL)).clicked(){self.notepad=!self.notepad;}
-              if ui.key_button(format!("{}  Plugins",icon::PLUG)).clicked(){self.plugins=true;}
+              if ui.key_button("Notes").clicked(){self.notepad=!self.notepad;}
+              if ui.key_button("Plug-ins").clicked(){self.plugins=true;}
+              ui.add_space(14.);
+              if width > 760. {
+                let star = if self.dirty { "  (not saved)" } else { "" };
+                let name = RichText::new(format!("{}{star}", self.p.title)).color(sub(ui));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(18.);
+                    ui.add(Label::new(name).truncate());
+                });
+              }
             });
         });
-        let band = Rect::from_min_max(pos2(strip.left(), y + 16.), strip.max);
-        ui.painter()
-            .rect_filled(band, 0, sub(ui).gamma_multiply(0.085));
-        ui.allocate_ui_with_layout(
-            vec2(width, 44.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 3.;
-                ui.add_space(8.);
+        ui.allocate_ui_with_layout(vec2(width, 38.), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                let rec = self.recording();
+                let playing = self.playing();
+                for (j, hint) in [
+                    "Play / Pause • Space",
+                    "Stop • return to start",
+                    "Record • Ctrl + R • Right-click to choose what",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let size = vec2(if j == 0 { 40. } else { 32. }, 30.);
+                    let (r, b) = ui.allocate_exact_size(size, Sense::click());
+                    let p = ui.painter();
+                    let o = r.center();
+                    let on = j == 0 && playing || j == 2 && rec;
+                    let red = rgb(226, 74, 74);
+                    p.rect_filled(r, 2, ui.visuals().widgets.inactive.weak_bg_fill);
+                    if on || b.hovered() {
+                        let fill = if on && j == 2 { red } else { lit(ui) };
+                        p.rect_filled(r, 2, fill);
+                    }
+                    let fg = if on && j == 0 { ac } else { ink };
+                    if j == 1 {
+                        p.rect_filled(Rect::from_center_size(o, Vec2::splat(11.)), 0, fg);
+                    } else if j == 2 {
+                        p.circle_filled(o, 6., if on { Color32::WHITE } else { red });
+                    } else if playing {
+                        for x in [-3.5, 3.5] {
+                            let bar = Rect::from_center_size(o + vec2(x, 0.), vec2(4., 13.));
+                            p.rect_filled(bar, 0, fg);
+                        }
+                    } else {
+                        p.add(Shape::convex_polygon(
+                            vec![o + vec2(-5., -7.), o + vec2(7., 0.), o + vec2(-5., 7.)],
+                            fg,
+                            Stroke::NONE,
+                        ));
+                    }
+                    let b = b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*hint);
+                    if j == 2 && !rec {
+                        b.context_menu(|ui| self.record_menu(ui));
+                    }
+                    if b.clicked() {
+                        match j {
+                            0 => self.play(),
+                            1 => self.stop(),
+                            _ => self.record(),
+                        }
+                    }
+                }
+                ui.add_enabled_ui(!rec, |ui| {
+                    let glyph = [
+                        icon::MICROPHONE.to_owned(),
+                        icon::PIANO_KEYS.to_owned(),
+                        format!("{}{}", icon::MICROPHONE, icon::PIANO_KEYS),
+                    ][self.prefs.rec_mode.min(2)]
+                    .clone();
+                    ui.menu_button(RichText::new(glyph).size(15.), |ui| {
+                        self.record_menu(ui)
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "Records: {}",
+                        crate::dialogs::RECORDS[self.prefs.rec_mode.min(2)]
+                    ));
+                });
+                if let Some(a) = &self.a {
+                    for (label, hint, v) in [
+                        (icon::REPEAT, "Loop", &a.state.looping),
+                        (icon::METRONOME, "Metronome", &a.state.metro),
+                    ] {
+                        if button(ui, label, v.load(Relaxed), ac).on_hover_text(hint).clicked() {
+                            v.fetch_xor(true, Relaxed);
+                        }
+                    }
+                }
+                ui.add_space(10.);
+                for (pattern, name) in [(true, "Pattern"), (false, "Song")] {
+                    let hit = button(ui, name, self.pattern_mode == pattern, ac)
+                        .on_hover_text(if pattern { "Play the open pattern" } else { "Play the Playlist" });
+                    if hit.clicked() && !rec && self.pattern_mode != pattern {
+                        self.pattern_mode = pattern;
+                        self.sync = true;
+                        self.seek(0.)
+                    }
+                }
+                ui.add_space(10.);
+                let ms = (self.head * 15000. / self.p.bpm) as usize;
+                let (r, _) = ui.allocate_exact_size(vec2(196., 30.), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+                let step = self.head as usize;
+                p.text(
+                    r.left_center() + vec2(10., 0.),
+                    Align2::LEFT_CENTER,
+                    format!("{:>3}.{}.{}", step / 16 + 1, step / 4 % 4 + 1, step % 4 + 1),
+                    FontId::monospace(17.),
+                    ink,
+                );
+                p.text(
+                    r.right_center() - vec2(10., 0.),
+                    Align2::RIGHT_CENTER,
+                    format!("{}:{:02}.{:03}", ms / 60000, ms / 1000 % 60, ms % 1000),
+                    FontId::monospace(13.5),
+                    sub(ui),
+                );
+                ui.add_space(4.);
+                ui.scope(|ui| {
+                    ui.style_mut().override_font_id = Some(FontId::monospace(15.));
+                    ui.spacing_mut().interact_size.y = 30.;
+                    let tempo = ui
+                        .add_enabled(
+                            !self.recording(),
+                            DragValue::new(&mut self.p.bpm)
+                                .range(20.0..=400.)
+                                .speed(0.1)
+                                .fixed_decimals(1),
+                        )
+                        .on_hover_text("Tempo");
+                    if tempo.changed() {
+                        self.pause_for_edit();
+                        self.seek(self.head);
+                        self.changed = true;
+                    }
+                });
+                txt(ui, " bpm");
+                if width > 1000. {
+                    ui.add_space(12.);
+                    for (glyph, hint, redo) in [
+                        (icon::ARROW_U_UP_LEFT, "Undo", false),
+                        (icon::ARROW_U_UP_RIGHT, "Redo", true),
+                    ] {
+                        if button(ui, glyph, false, ac).on_hover_text(hint).clicked() {
+                            self.undo(redo)
+                        }
+                    }
+                }
+                ui.add_space(12.);
                 for (j, (glyph, hint)) in [
                     (icon::FOLDER_OPEN, "Browser"),
                     (icon::GRID_FOUR, "Channel Rack • F6"),
@@ -318,197 +416,33 @@ impl Studio {
                         }
                     }
                 }
-                if width > 1050. {
-                    ui.separator();
-                    if button(ui, icon::ARROW_U_UP_LEFT, false, ac)
-                        .on_hover_text("Undo")
-                        .clicked()
-                    {
-                        self.undo(false)
-                    }
-                    if button(ui, icon::ARROW_U_UP_RIGHT, false, ac)
-                        .on_hover_text("Redo")
-                        .clicked()
-                    {
-                        self.undo(true)
-                    }
-                }
-                ui.add_space((mid - 295. - ui.cursor().min.x).max(0.));
-                ui.spacing_mut().item_spacing.x = 2.;
-                let rec = self.recording();
-                if !rec
-                    && button(
-                        ui,
-                        if self.pattern_mode { " PAT " } else { "SONG" },
-                        self.pattern_mode,
-                        ac,
-                    )
-                    .on_hover_text("Toggle pattern or arrangement")
-                    .clicked()
-                {
-                    self.pattern_mode = !self.pattern_mode;
-                    self.sync = true;
-                    self.seek(0.)
-                }
-                let playing = self.playing();
-                for (j, hint) in [
-                    "Stop • return to start",
-                    "Play / Pause • Space",
-                    "Record • Ctrl + R • Right-click to choose what",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let (r, b) = ui.allocate_exact_size(vec2(40., 38.), Sense::click());
-                    let p = ui.painter();
-                    let o = r.center();
-                    let ink = if j == 1 {
-                        rgb(25, 23, 22)
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    p.rect_filled(
-                        r.shrink2(vec2(0., 2.)),
-                        4,
-                        if j == 1 {
-                            ac
-                        } else if b.hovered() {
-                            ui.visuals().widgets.inactive.bg_fill
-                        } else {
-                            ui.visuals().extreme_bg_color
-                        },
-                    );
-                    if j == 0 {
-                        p.rect_filled(Rect::from_center_size(o, Vec2::splat(10.)), 2, ink);
-                    } else if j == 2 {
-                        p.circle_filled(o, if rec { 11. } else { 6. }, PAL[7]);
-                    } else if playing {
-                        for x in [-3.5, 3.5] {
-                            p.rect_filled(
-                                Rect::from_center_size(o + vec2(x, 0.), vec2(4., 14.)),
-                                1,
-                                ink,
-                            );
-                        }
-                    } else {
-                        p.add(Shape::convex_polygon(
-                            vec![o + vec2(-4., -8.), o + vec2(8., 0.), o + vec2(-4., 8.)],
-                            ink,
-                            Stroke::NONE,
-                        ));
-                    }
-                    let b = b
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(*hint);
-                    if j == 2 && !rec {
-                        b.context_menu(|ui| self.record_menu(ui));
-                    }
-                    if b.clicked() {
-                        match j {
-                            0 => self.stop(),
-                            1 => self.play(),
-                            _ => self.record(),
-                        }
-                    }
-                }
-                ui.add_enabled_ui(!rec, |ui| {
-                    let glyph = [
-                        icon::MICROPHONE.to_owned(),
-                        icon::PIANO_KEYS.to_owned(),
-                        format!("{}{}", icon::MICROPHONE, icon::PIANO_KEYS),
-                    ][self.prefs.rec_mode.min(2)]
-                    .clone();
-                    ui.menu_button(RichText::new(glyph).size(15.).color(PAL[7]), |ui| {
-                        self.record_menu(ui)
-                    })
-                    .response
-                    .on_hover_text(format!(
-                        "Records: {}",
-                        crate::dialogs::RECORDS[self.prefs.rec_mode.min(2)]
-                    ));
-                });
-                if let Some(a) = &self.a {
-                    for (label, hint, v) in [
-                        (icon::REPEAT, "Loop", &a.state.looping),
-                        (icon::METRONOME, "Metronome", &a.state.metro),
-                    ] {
-                        if button(ui, label, v.load(Relaxed), ac)
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            v.fetch_xor(true, Relaxed);
-                        }
-                    }
-                }
-                ui.add_space(6.);
-                ui.scope(|ui| {
-                    ui.style_mut().override_font_id = Some(FontId::monospace(17.));
-                    let tempo = ui.add_enabled(
-                        !self.recording(),
-                        DragValue::new(&mut self.p.bpm)
-                            .range(20.0..=400.)
-                            .speed(0.1)
-                            .fixed_decimals(1),
-                    );
-                    if tempo.changed() {
-                        self.pause_for_edit();
-                        self.seek(self.head);
-                        self.changed = true;
-                    }
-                });
-                txt(ui, "BPM");
-                ui.separator();
-                let ms = (self.head * 15000. / self.p.bpm) as usize;
-                let (r, _) = ui.allocate_exact_size(vec2(166., 44.), Sense::hover());
-                let p = ui.painter();
-                let fg = ui.visuals().text_color();
-                p.text(
-                    r.left_center() + vec2(10., -7.),
-                    Align2::LEFT_CENTER,
-                    format!("{:02}:{:02}", ms / 60000, ms / 1000 % 60),
-                    FontId::monospace(25.),
-                    fg,
-                );
-                p.text(
-                    r.left_center() + vec2(86., -6.),
-                    Align2::LEFT_CENTER,
-                    format!(".{:03}", ms % 1000),
-                    FontId::monospace(20.),
-                    fg,
-                );
-                p.text(
-                    r.left_center() + vec2(12., 13.),
-                    Align2::LEFT_CENTER,
-                    format!(
-                        "BAR  {:03}      BEAT  {}      4/4",
-                        self.head as usize / 16 + 1,
-                        self.head as usize / 4 % 4 + 1
-                    ),
-                    FontId::proportional(10.5),
-                    sub(ui),
-                );
-                if !small {
-                    ui.label(RichText::new(icon::SPEAKER_HIGH).size(18.));
-                    ui.spacing_mut().slider_width = 74.;
-                    let r = ui
-                        .add(Slider::new(&mut self.p.master, 0.0..=1.5).show_value(false))
-                        .on_hover_text("Master output");
-                    let n = crate::navigation::turn(&r);
-                    if n != 0. {
-                        self.p.master = (self.p.master + n * 0.03).clamp(0., 1.5);
-                    }
-                    self.changed |= r.changed() || n != 0.;
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(12.);
-                    if button(ui, "  Export  ", true, ac).clicked() {
+                    if ui.key_button("Export").clicked() {
                         self.export = true
                     }
+                    if width > 960. {
+                        ui.add_space(10.);
+                        ui.spacing_mut().slider_width = 92.;
+                        let r = ui
+                            .add(Slider::new(&mut self.p.master, 0.0..=1.5).show_value(false))
+                            .on_hover_text("Master output");
+                        let n = crate::navigation::turn(&r);
+                        if n != 0. {
+                            self.p.master = (self.p.master + n * 0.03).clamp(0., 1.5);
+                        }
+                        self.changed |= r.changed() || n != 0.;
+                        // Level of the master, right below its fader.
+                        let at = r.rect.left_bottom() + vec2(0., 1.);
+                        let bar = Rect::from_min_size(at, vec2(r.rect.width(), 2.));
+                        let level = (20. * self.meter.max(1e-5).log10() + 54.) / 54.;
+                        let mut on = bar;
+                        on.set_width(bar.width() * level.clamp(0., 1.));
+                        ui.painter().rect_filled(bar, 0, ui.visuals().extreme_bg_color);
+                        ui.painter().rect_filled(on, 0, level_color(self.meter));
+                    }
                 });
-            },
-        );
+        });
     }
-    // Microphone and MIDI can be on together, but never both off.
     fn record_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
         ui.weak("What to record");
@@ -642,7 +576,7 @@ impl Studio {
             ui.label(RichText::new("Rustle   /   Prism").color(c).strong());
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, 5, ui.visuals().extreme_bg_color);
+            p.rect_filled(rect, 2, ui.visuals().extreme_bg_color);
             let phase = if self.a.as_ref().is_some_and(|a| a.state.run.load(Relaxed)) {
                 ui.input(|s| s.time) as f32 * 2.
             } else {
@@ -900,29 +834,47 @@ impl eframe::App for Studio {
                 }
             }
         }
-        let ac = self.accent();
+        
         let mut vis = self.prefs.visuals();
-        vis.window_corner_radius = CornerRadius::same(9);
+        let ink = vis.text_color();
+        let tint = |a: f32| ink.gamma_multiply(a);
+        vis.window_corner_radius = CornerRadius::same(4);
+        vis.menu_corner_radius = CornerRadius::same(3);
         vis.window_shadow = epaint::Shadow {
-            offset: [0, 8],
-            blur: 26,
-            spread: 1,
-            color: Color32::from_black_alpha(115),
+            offset: [0, 3],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
         };
-        vis.widgets.inactive.corner_radius = CornerRadius::same(4);
-        vis.widgets.inactive.bg_stroke =
-            Stroke::new(1.0f32, Color32::from_rgba_premultiplied(3, 3, 3, 3));
-        vis.selection.bg_fill = ac.gamma_multiply(0.35);
-        vis.selection.stroke = Stroke::new(1f32, ac);
-        vis.widgets.hovered.bg_fill = ac.gamma_multiply(0.42);
-        vis.widgets.hovered.weak_bg_fill = ac.gamma_multiply(0.3);
-        vis.widgets.active.bg_fill = ac;
+        vis.popup_shadow = vis.window_shadow;
+        for w in [
+            &mut vis.widgets.noninteractive,
+            &mut vis.widgets.inactive,
+            &mut vis.widgets.hovered,
+            &mut vis.widgets.active,
+            &mut vis.widgets.open,
+        ] {
+            w.corner_radius = CornerRadius::same(2);
+            w.expansion = 0.;
+        }
+        vis.widgets.inactive.bg_stroke = Stroke::NONE;
+        vis.widgets.hovered.bg_stroke = Stroke::new(1f32, tint(0.18));
+        vis.widgets.active.bg_stroke = Stroke::new(1f32, tint(0.3));
+        // Chosen and touched things get lighter; the main color marks only a few.
+        vis.selection.bg_fill = tint(0.2);
+        vis.selection.stroke = Stroke::new(1f32, ink);
+        vis.widgets.hovered.bg_fill = tint(0.16);
+        vis.widgets.hovered.weak_bg_fill = tint(0.12);
+        vis.widgets.active.bg_fill = tint(0.26);
+        vis.widgets.active.weak_bg_fill = tint(0.2);
+        vis.slider_trailing_fill = true;
+        vis.handle_shape = style::HandleShape::Rect { aspect_ratio: 0.45 };
         ctx.set_visuals(vis);
         ctx.style_mut(|s| {
             s.interaction.selectable_labels = false;
             s.spacing.item_spacing = vec2(5., 5.);
-            s.spacing.button_padding = vec2(8., 5.);
-            s.spacing.interact_size.y = 25.;
+            s.spacing.button_padding = vec2(8., 4.);
+            s.spacing.interact_size.y = 24.;
         });
         self.dress(ctx);
         if self.landing {
@@ -968,12 +920,12 @@ impl eframe::App for Studio {
         // A translated shortcut must not change how the mouse behaves in this frame.
         ctx.input_mut(|i| i.modifiers = held);
         TopBottomPanel::top("top")
-            .exact_height(89.)
+            .exact_height(70.)
             .show(ctx, |ui| self.top(ui));
         if self.job.is_some() && !self.export {
             // The window was closed while exporting: keep a small, clickable reminder.
             Area::new(Id::new("rendering"))
-                .anchor(Align2::CENTER_TOP, [0., 96.])
+                .anchor(Align2::CENTER_TOP, [0., 78.])
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         let text = format!("Exporting   {:.0}%", render::done() * 100.);
@@ -1243,20 +1195,15 @@ pub fn dial(
     let p = ui.painter();
     let center = rect.center() - vec2(0., 2.);
     let angle = 2.32 + 4.78 * (*v - min) / (max - min);
-    p.circle_filled(center, 18., crate::looks::deep(ui));
-    p.circle_stroke(center, 20., (2., rgb(68, 68, 71)));
-    p.add(Shape::line(
-        (0..=40)
-            .map(|k| center + Vec2::angled(2.32 + (angle - 2.32) * k as f32 / 40.) * 20.)
-            .collect(),
-        (2.5, c),
-    ));
+    let sweep = |to: f32| -> Vec<Pos2> {
+        (0..=32).map(|k| center + Vec2::angled(2.32 + (to - 2.32) * k as f32 / 32.) * 19.).collect()
+    };
+    p.add(Shape::line(sweep(7.1), Stroke::new(2f32, sub(ui).gamma_multiply(0.4))));
+    p.add(Shape::line(sweep(angle), Stroke::new(2f32, c)));
+    p.circle_filled(center, 15., ui.visuals().widgets.inactive.weak_bg_fill);
     p.line_segment(
-        [
-            center + Vec2::angled(angle) * 7.,
-            center + Vec2::angled(angle) * 15.,
-        ],
-        (2., Color32::WHITE),
+        [center + Vec2::angled(angle) * 5., center + Vec2::angled(angle) * 14.],
+        (2., ui.visuals().text_color()),
     );
     p.text(
         rect.center_top(),
@@ -1270,7 +1217,7 @@ pub fn dial(
         Align2::CENTER_BOTTOM,
         format!("{:.2}", v),
         FontId::monospace(11.),
-        c,
+        sub(ui),
     );
     r.on_hover_cursor(CursorIcon::ResizeVertical)
         .on_hover_text("Drag • Shift for fine adjustment • Double-click to reset");

@@ -189,20 +189,20 @@ impl Browser {
 }
 fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Response {
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(40.), 28.),
+        vec2(ui.available_width().max(40.), 24.),
         Sense::click_and_drag(),
     );
     if ui.is_rect_visible(r) {
         let p = ui.painter_at(r);
         p.rect_filled(
             r,
-            4,
+            0,
             if selected {
-                ac.gamma_multiply(0.23)
+                ui::lit(ui)
             } else if res.hovered() {
-                ui.visuals().widgets.hovered.weak_bg_fill
+                ui::lit(ui).gamma_multiply(0.5)
             } else {
-                ui.visuals().extreme_bg_color
+                Color32::TRANSPARENT
             },
         );
         let icon = match kind(path) {
@@ -216,11 +216,11 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
             r.left_center() + vec2(9., 0.),
             Align2::LEFT_CENTER,
             icon,
-            FontId::proportional(17.),
-            ac,
+            FontId::proportional(15.),
+            if selected { ac } else { ui::sub(ui) },
         );
         p.text(
-            r.left_center() + vec2(34., 0.),
+            r.left_center() + vec2(32., 0.),
             Align2::LEFT_CENTER,
             title,
             FontId::proportional(13.),
@@ -235,7 +235,7 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
                     .ctx()
                     .layer_painter(LayerId::new(Order::Tooltip, Id::new("sample-drag")));
                 let r = Rect::from_min_size(pos + vec2(14., 12.), vec2(174., 32.));
-                p.rect_filled(r, 5, ac);
+                p.rect_filled(r, 2, ac);
                 p.text(
                     r.left_center() + vec2(8., 0.),
                     Align2::LEFT_CENTER,
@@ -259,7 +259,7 @@ impl Studio {
                 let selected = (key == 1) == self.browser.online;
                 let b = ui.add(
                     Button::new(RichText::new(title).color(if selected {
-                        ac
+                        ui.visuals().text_color()
                     } else {
                         ui::sub(ui)
                     }))
@@ -283,7 +283,7 @@ impl Studio {
             TextEdit::singleline(&mut self.query)
                 .desired_width(f32::INFINITY)
                 .margin(vec2(9., 7.))
-                .hint_text("Search sounds…"),
+                .hint_text("Search"),
         );
         if self.browser.online {
             if self.browser.term.is_empty() && self.browser.request.is_none() {
@@ -472,7 +472,7 @@ impl Studio {
                         .allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
                     let p = ui.painter_at(r);
                     if on || b.hovered() {
-                        p.rect_filled(r, 4, ac.gamma_multiply(if on { 0.18 } else { 0.07 }));
+                        p.rect_filled(r, 2, ac.gamma_multiply(if on { 0.18 } else { 0.07 }));
                     }
                     p.text(
                         r.left_center() + vec2(8., 0.),

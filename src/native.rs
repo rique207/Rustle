@@ -1391,6 +1391,14 @@ impl Unit {
         if let Dsp::Flux(s) = &mut self.dsp {
             s.queue.clear();
         }
+        if let Dsp::Tune(t) = &self.dsp {
+            // The editor shows the detected note instead of a gain.
+            level = if t.hz > 0. {
+                69. + 12. * (t.hz / 440.).log2()
+            } else {
+                0.
+            };
+        }
         let busy = matches!(&self.dsp, Dsp::Flux(s) if !s.voices.is_empty());
         self.quiet = if silent && !busy && loudest < 1e-6 {
             self.quiet + N

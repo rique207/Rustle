@@ -1,12 +1,35 @@
 use crate::{engine::Engine, project::*};
 use std::path::Path;
 // Position of the render in progress, for the interface. One export runs at a time.
-static PROGRESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-pub fn progress(v: f32) {
-    PROGRESS.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+static PROGRESS: AtomicU32 = AtomicU32::new(0);
+static PART: AtomicU32 = AtomicU32::new(0);
+static PARTS: AtomicU32 = AtomicU32::new(1);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+// Call once before an export that renders `parts` files.
+pub fn begin(parts: usize) {
+    CANCEL.store(false, Relaxed);
+    PART.store(0, Relaxed);
+    PARTS.store(parts.max(1) as u32, Relaxed);
+    PROGRESS.store(0, Relaxed);
+}
+pub fn cancel() {
+    CANCEL.store(true, Relaxed);
+}
+fn progress(v: f32) -> Result<()> {
+    if CANCEL.load(Relaxed) {
+        return Err("Export cancelled".into());
+    }
+    let v = (PART.load(Relaxed) as f32 + v) / PARTS.load(Relaxed) as f32;
+    // Exactly 1 means that every file is mixed.
+    PROGRESS.store(v.min(0.999).to_bits(), Relaxed);
+    Ok(())
 }
 pub fn done() -> f32 {
-    f32::from_bits(PROGRESS.load(std::sync::atomic::Ordering::Relaxed)).clamp(0., 1.)
+    if PART.load(Relaxed) >= PARTS.load(Relaxed) {
+        return 1.;
+    }
+    f32::from_bits(PROGRESS.load(Relaxed)).clamp(0., 1.)
 }
 #[cfg(test)]
 pub fn export(
@@ -48,8 +71,10 @@ pub fn section(
         ));
         std::fs::rename(&tmp, &alt)
             .map_err(|other| format!("{e} / {other} · {}", tmp.display()))?;
+        PART.fetch_add(1, Relaxed);
         return Ok(format!("Destination busy. Mix saved to {}", alt.display()));
     }
+    PART.fetch_add(1, Relaxed);
     Ok(format!("{}   {}", path.display(), result?))
 }
 fn write_mix(
@@ -83,7 +108,7 @@ fn write_mix(
         let mut peak = 0f32;
         for i in offset..len + offset {
             if i % 8192 == 0 {
-                progress((i - offset) as f32 / total as f32);
+                progress((i - offset) as f32 / total as f32)?;
             }
             let a = output_frame(e.frame(i, false), mono)?;
             if keep {
@@ -125,7 +150,7 @@ fn write_mix(
             Some(a) => *a,
             None => {
                 if i % 8192 == 0 {
-                    progress((i - offset + len * (passes - 1)) as f32 / total as f32);
+                    progress((i - offset + len * (passes - 1)) as f32 / total as f32)?;
                 }
                 output_frame(e.frame(i, false), mono)?
             }

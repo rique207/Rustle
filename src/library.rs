@@ -287,6 +287,7 @@ impl Studio {
         let input = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(f32::INFINITY)
+                .margin(vec2(9., 7.))
                 .hint_text("Search sounds…"),
         );
         if self.browser.online {

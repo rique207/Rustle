@@ -1,4 +1,4 @@
-# Rustle 0.7.0
+# Rustle 0.8.0
 
 [Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
 
@@ -6,6 +6,11 @@
 
 A Windows x64 digital audio workstation written in Rust. This is the regular release channel. Back up important sessions before opening them. Projects with VST3 instruments use RUSTLE06 and cannot be opened in 0.6.2.
 
+- Built-in effects: Parametric EQ, Compressor, Limiter, Soft Clip, Glow, Voice Tune, Echo Delay, Reverb and Chorus. No plugins to install.
+- Flux, a preset synthesizer with keys, bass, lead, pad, pluck and more. Every sound can be edited.
+- Export window with format cards, a size estimate, real progress and cancel.
+- Faster playback, saving and export, and animated windows, menus and panels.
+- Projects that use the built-in effects or Flux need 0.8.0 or later to sound the same.
 - Fixed waveform jitter, staged backup writes and session recovery.
 - Audio backends: WASAPI, DirectSound, WaveOut, and silent Dummy Audio. ASIO requires an optional compatible ASIO-enabled PortAudio library that is not bundled. Capture with the new drivers has not been validated against physical inputs.
 - Redesigned Settings, export dialog, mixer, automation clips, Piano Roll, Channel Rack, sample replacement, timeline and online sound suggestions.
@@ -22,4 +27,4 @@ cargo test --release --locked -- --test-threads=1
 
 For tests, set LOCALAPPDATA to an isolated disposable profile, never to a live profile. Some tests require optional local drivers, plugins and FFmpeg and are ignored by default.
 
-For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=0.7.0 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
+For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=0.8.0 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.

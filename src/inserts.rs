@@ -5,7 +5,7 @@ use host::Insert;
 use ui::*;
 #[derive(Default)]
 pub struct Rack {
-    extra: std::collections::HashMap<usize, usize>,
+    pub panels: crate::panels::Panels,
     params: Vec<(u32, String, f64)>,
     params_for: Option<(usize, usize, usize)>,
     pub master: bool,
@@ -30,6 +30,45 @@ pub struct Rack {
     pub catalog: Vec<PathBuf>,
     pub refreshed: Option<Instant>,
 }
+fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
+    let (r, b) = ui.allocate_exact_size(vec2(w, 58.), Sense::click());
+    let hot = ui
+        .ctx()
+        .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
+    let c = crate::panels::tint(kind);
+    let p = ui.painter_at(r.expand(2.));
+    p.rect_filled(r, 7, ui.visuals().extreme_bg_color);
+    p.rect_filled(r, 7, c.gamma_multiply(0.05 + 0.13 * hot));
+    p.rect_stroke(
+        r,
+        7,
+        (1., c.gamma_multiply(0.18 + 0.6 * hot)),
+        StrokeKind::Inside,
+    );
+    p.text(
+        r.left_center() + vec2(23., 0.),
+        Align2::CENTER_CENTER,
+        crate::panels::icon_of(kind),
+        FontId::proportional(22. + 2. * hot),
+        c,
+    );
+    p.text(
+        r.left_top() + vec2(44., 12.),
+        Align2::LEFT_TOP,
+        kind.info().1,
+        FontId::proportional(13.5),
+        ui.visuals().text_color(),
+    );
+    let hint = p.layout(
+        kind.info().2.into(),
+        FontId::proportional(10.5),
+        sub(ui),
+        w - 50.,
+    );
+    p.with_clip_rect(r.shrink(3.))
+        .galley(r.left_top() + vec2(44., 30.), hint, sub(ui));
+    b.on_hover_cursor(CursorIcon::PointingHand)
+}
 impl Studio {
     pub fn rename_track(&mut self) {
         self.fx.rename = true;
@@ -43,6 +82,7 @@ impl Studio {
         if j != i {
             self.pitch_editor = None;
             self.nav.folded.clear();
+            self.fx.panels.open.clear();
             self.p.tracks.swap(i, j);
             for t in &mut self.p.tracks {
                 t.routing.remap(|k| {
@@ -80,7 +120,11 @@ impl Studio {
         let hz = self.a.as_ref().map_or(self.hz, |a| a.hz);
         let (tx, rx) = channel();
         self.fx.loading = Some((i, t.name.clone(), j, rx));
-        self.status = "Opening VST3 in a separate process…".into();
+        self.status = if crate::native::Kind::of(&path).is_some() {
+            "Adding effect…".into()
+        } else {
+            "Opening VST3 in a separate process…".into()
+        };
         std::thread::spawn(move || {
             let _ = tx.send(Insert::load(&path, hz, &data));
         });
@@ -95,7 +139,11 @@ impl Studio {
                     self.status = "Track changed while loading".into();
                     return;
                 };
-                self.status = format!("{}  /  {}  /  {} samples", fx.vendor, fx.name, fx.latency);
+                self.status = if fx.native().is_some() {
+                    format!("{} added to {}", fx.name, t.name)
+                } else {
+                    format!("{}  /  {}  /  {} samples", fx.vendor, fx.name, fx.latency)
+                };
                 let k = if let Some(k) = j {
                     if k >= t.inserts.len() {
                         t.inserts.resize_with(k + 1, Insert::default);
@@ -154,16 +202,19 @@ impl Studio {
             .iter()
             .filter(|s| !s.path.as_os_str().is_empty())
             .count();
-        let capacity = 10
-            .max(t.inserts.len())
-            .max(self.fx.extra.get(&i).copied().unwrap_or_default());
+        // One free row after the last effect is always enough to add the next one.
+        let capacity = t
+            .inserts
+            .iter()
+            .rposition(|s| !s.path.as_os_str().is_empty())
+            .map_or(1, |k| k + 2);
         let (title, _) = ui.allocate_exact_size(vec2(w - 20., 26.), Sense::hover());
         relief(ui.painter(), title);
         ui.painter().text(
             title.left_center() + vec2(7., 0.),
             Align2::LEFT_CENTER,
             format!(
-                "Inserts   /   {}",
+                "Effects   /   {}",
                 t.name.chars().take(17).collect::<String>()
             ),
             FontId::proportional(12.),
@@ -172,12 +223,16 @@ impl Studio {
         ui.painter().text(
             title.right_center() - vec2(7., 0.),
             Align2::RIGHT_CENTER,
-            format!("{count}/{capacity}"),
+            if count > 0 {
+                count.to_string()
+            } else {
+                String::new()
+            },
             FontId::monospace(11.),
             ac,
         );
 
-        let row_h = ((ui.available_height() - 32.) / 10. - 2.).clamp(20., 32.);
+        let row_h = 32.;
         ScrollArea::vertical().id_salt("slots").show(ui, |ui| {
             for k in 0..capacity {
                 let Some(slot) = t
@@ -188,29 +243,20 @@ impl Studio {
                     let (rect, resp) = ui.allocate_exact_size(vec2(w - 20., row_h), Sense::click());
                     let hover = resp.hovered();
                     let p = ui.painter_at(rect);
-                    p.rect_filled(
+                    let t = ui.ctx().animate_bool_with_time(resp.id, hover, 0.13);
+                    p.rect_filled(rect, 5, ac.gamma_multiply(0.05 + 0.12 * t));
+                    p.rect_stroke(
                         rect,
-                        1,
-                        if hover {
-                            ac.gamma_multiply(0.13)
-                        } else {
-                            sub(ui).gamma_multiply(0.035)
-                        },
+                        5,
+                        (1., ac.gamma_multiply(0.18 + 0.5 * t)),
+                        StrokeKind::Inside,
                     );
-                    wash(
-                        &p,
-                        rect.shrink(1.),
-                        Color32::from_rgba_premultiplied(4, 4, 4, 4),
-                        Color32::from_black_alpha(13),
-                    );
-                    let ink = if hover { ac } else { sub(ui) };
-
                     p.text(
-                        rect.right_center() - vec2(12., 0.),
-                        Align2::RIGHT_CENTER,
-                        if hover { "Insert effect" } else { "+" },
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "+  Add effect",
                         FontId::proportional(13.),
-                        ink,
+                        if hover { ac } else { sub(ui) },
                     );
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.fx.replace = Some((i, k));
@@ -219,7 +265,8 @@ impl Studio {
                     continue;
                 };
                 let j = k;
-                let offline = slot.live.is_none() || slot.offline.load(Relaxed);
+                let offline = !slot.loaded() || slot.offline.load(Relaxed);
+                let native = slot.native();
                 ui.push_id(j, |ui| {
                     let r = ui
                         .horizontal(|ui| {
@@ -232,7 +279,9 @@ impl Studio {
                             p.text(
                                 slot_rect.left_center() + vec2(8., 0.),
                                 Align2::LEFT_CENTER,
-                                if offline {
+                                if let Some(kind) = native {
+                                    format!("{}  {}", crate::panels::icon_of(kind), slot.name)
+                                } else if offline {
                                     format!("↻  {}", slot.name)
                                 } else {
                                     slot.name.clone()
@@ -259,7 +308,9 @@ impl Studio {
                                         }
                                     }
                                 });
-                                if ui.key_button("Reload from last snapshot").clicked() {
+                                if native.is_none()
+                                    && ui.key_button("Reload from last snapshot").clicked()
+                                {
                                     load = Some((slot.path.clone(), Some(j)));
                                     ui.close_menu();
                                 }
@@ -268,7 +319,9 @@ impl Studio {
                                     self.plugins = true;
                                     ui.close_menu();
                                 }
-                                if ui.key_button("Parameters and automation").clicked() {
+                                if native.is_none()
+                                    && ui.key_button("Parameters and automation").clicked()
+                                {
                                     self.fx.editing = Some((i, j));
                                     self.fx.original = false;
                                     self.fx.search.clear();
@@ -346,16 +399,6 @@ impl Studio {
                         }
                     }
                 });
-            }
-            let plus = ui
-                .add_sized(
-                    [w - 20., 25.],
-                    Button::new(RichText::new("+").size(17.).color(ac)),
-                )
-                .on_hover_text("Add one insert slot");
-            if ui::finish(ui, plus).clicked() {
-                self.fx.extra.insert(i, capacity + 1);
-                ui.scroll_to_cursor(Some(Align::BOTTOM));
             }
         });
         if self.fx.native {
@@ -519,6 +562,7 @@ impl Studio {
             self.fx.native = open;
         }
         if let Some((j, dest)) = transfer {
+            self.fx.panels.open.clear();
             let fx = std::mem::take(&mut t.inserts[j]);
             let dest = &mut self.p.channel_mut(dest).unwrap().inserts;
             if let Some(empty) = dest.iter_mut().find(|x| x.path.as_os_str().is_empty()) {
@@ -546,6 +590,7 @@ impl Studio {
             }
             if k < t.inserts.len() {
                 t.inserts.swap(j, k);
+                self.fx.panels.open.clear();
                 self.changed = true;
                 self.fx.editing = None
             }
@@ -563,6 +608,7 @@ impl Studio {
     }
     pub fn fx_dialogs(&mut self, ctx: &Context) {
         self.collect_insert();
+        self.native_panels(ctx);
         if self.p.tracks.is_empty() {
             self.fx.master = true;
             self.fx.rename = false;
@@ -619,7 +665,9 @@ impl Studio {
             ))
             .id(Id::new("picker"))
             .open(&mut open)
-            .default_width(485.)
+            .default_width(560.)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
@@ -647,7 +695,6 @@ impl Studio {
                         catalog::launch()
                     }
                 });
-                ui.small("Local VST3 files • Only open effects you trust.");
                 if self.fx.loading.is_some() {
                     ui.spinner();
                 }
@@ -656,8 +703,28 @@ impl Studio {
                     .max_height(380.)
                     .id_salt("catalog")
                     .show(ui, |ui| {
-                        CollapsingHeader::new("Rustle    ·    Built-in")
-                            .default_open(true)
+                        let filter = self.fx.filter.to_lowercase();
+                        let cards: Vec<_> = crate::native::EFFECTS
+                            .into_iter()
+                            .filter(|k| {
+                                format!("rustle {} {}", k.info().1, k.info().2)
+                                    .to_lowercase()
+                                    .contains(&filter)
+                            })
+                            .collect();
+                        let w = ((ui.available_width() - 24.) / 3.).max(150.);
+                        for row in cards.chunks(3) {
+                            ui.horizontal(|ui| {
+                                for &kind in row {
+                                    if card(ui, kind, w).clicked() {
+                                        choice = Some(kind.insert().path);
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(4.);
+                        CollapsingHeader::new("Channel strip")
+                            .default_open(false)
                             .show(ui, |ui| {
                                 for (j, name) in
                                     ["Equalizer", "Voice", "Dynamics", "Space", "Stereo"]
@@ -742,6 +809,12 @@ impl Studio {
                 self.fx.editing = None;
                 return;
             };
+            if slot.native().is_some() {
+                self.fx.editing = None;
+                self.fx.original = false;
+                self.open_panel(i, j);
+                return;
+            }
             let Some(live) = slot.live.clone() else {
                 self.fx.editing = None;
                 return;

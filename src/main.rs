@@ -13,6 +13,8 @@ mod legacy;
 mod library;
 mod midi;
 mod native;
+mod export;
+mod panels;
 mod navigation;
 mod pitch;
 mod project;
@@ -85,6 +87,8 @@ struct Studio {
     config_tab: usize,
     audio_draft: (usize, String, String, u32),
     notice: Option<String>,
+    outcome: Option<Result<String>>,
+    export_path: PathBuf,
     landing: bool,
     p: Project,
     path: Option<PathBuf>,
@@ -217,6 +221,8 @@ impl Studio {
                 prefs.buf,
             ),
             notice: None,
+            outcome: None,
+            export_path: PathBuf::new(),
             prev: p.clone(),
             p,
             path,
@@ -822,8 +828,14 @@ impl Studio {
             .filter(|v| v.mux && zone.is_none())
             .map(|v| (self.prefs.ffmpeg.clone(), v.file.clone()));
         self.job = Some(rx);
-        self.status = "Rendering…".into();
-        self.export = false;
+        self.outcome = None;
+        self.export_path = path.clone();
+        self.status = "Exporting…".into();
+        render::begin(if kind == 0 && stems {
+            p.tracks.len() + 1
+        } else {
+            1
+        });
         std::thread::spawn(move || {
             let _ = tx.send((|| {
                 if kind != 0 {
@@ -1111,9 +1123,15 @@ impl Studio {
             Err(TryRecvError::Disconnected) => Some(Err("Export interrupted".into())),
             _ => None,
         }) {
-            self.status = r.unwrap_or_else(|e| format!("Export failed · {e}"));
-            self.notice = Some(self.status.clone());
-            self.job = None
+            self.status = match &r {
+                Ok(text) => text.clone(),
+                Err(e) if e == "Export cancelled" => e.clone(),
+                Err(e) => format!("Export failed · {e}"),
+            };
+            self.job = None;
+            // Going back to the options is the useful answer to a cancelled export.
+            self.outcome = Some(r).filter(|_| self.status != "Export cancelled");
+            self.export = true;
         }
         if let Some(r) = self.up.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.up = None;

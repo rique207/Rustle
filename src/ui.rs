@@ -205,7 +205,7 @@ impl Studio {
                 if ui.key_button("Export mix…    Ctrl E").clicked(){self.export=true;ui.close_menu()}
                 ui.separator();
                 if ui.key_button("Settings…").clicked(){self.settings=true;ui.close_menu()}
-                if ui.key_button("Insert VST3 effect    F8").clicked() {
+                if ui.key_button("Insert effect    F8").clicked() {
                     self.plugins = true;
                     ui.close_menu()
                 }
@@ -569,7 +569,13 @@ impl Studio {
             change |= dial(ui, "Pitch", &mut t.pitch, -24., 24., 0., c);
         });
         slide!("Swing", &mut t.swing, 0., 0.45);
-        if t.sound == Sound::Keys {
+        let mut open_synth = false;
+        if let Some(slot) = &t.instrument {
+            ui.separator();
+            ui.label(RichText::new(&slot.name).color(c).strong());
+            open_synth =
+                slot.native().is_some() && ui.key_button("Open sounds and controls").clicked();
+        } else if t.sound == Sound::Keys {
             ui.separator();
             ui.label(RichText::new("Rustle   /   Prism").color(c).strong());
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
@@ -650,6 +656,9 @@ impl Studio {
             self.fx.master = false;
         }
         self.changed |= change;
+        if open_synth {
+            self.open_panel(i, crate::panels::SYNTH);
+        }
     }
 
     pub fn dialogs(&mut self, ctx: &Context) {
@@ -657,6 +666,9 @@ impl Studio {
         Window::new("Settings")
             .open(&mut open)
             .resizable(false)
+            .collapsible(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
                 let width=(ctx.screen_rect().width()-64.).clamp(500.,760.);
                 let height=(ctx.screen_rect().height()-110.).clamp(300.,530.);
@@ -664,13 +676,22 @@ impl Studio {
                 ui.horizontal_top(|ui|{
                     ui.vertical(|ui|{
                         ui.set_width(138.);
-                        ui.add_space(12.);
-                        ui.weak("STUDIO");
-                        for (i,name) in [(0,"Audio"),(3,"MIDI"),(4,"Plug-ins"),(5,"Files & video"),(1,"Appearance"),(2,"Updates")]{
-                            ui.add_space(4.);
-                            if ui.add_sized([134.,32.],Button::new(name).selected(self.config_tab==i)).clicked(){self.config_tab=i}
+                        ui.add_space(8.);
+                        let ac=PAL[self.prefs.accent%8];
+                        use egui_phosphor::regular as icon;
+                        for (i,glyph,name) in [(0,icon::SPEAKER_HIGH,"Audio"),(3,icon::PIANO_KEYS,"MIDI"),(5,icon::FOLDER,"Files & plug-ins"),(1,icon::PALETTE,"Appearance"),(2,icon::ARROWS_CLOCKWISE,"Updates")]{
+                            let (r,b)=ui.allocate_exact_size(vec2(134.,34.),Sense::click());
+                            let t=ctx.animate_bool_with_time(b.id,self.config_tab==i,0.15);
+                            let hot=ctx.animate_bool_with_time(b.id.with(1),b.hovered(),0.12);
+                            let p=ui.painter();
+                            p.rect_filled(r,6,ac.gamma_multiply(0.18*t+0.07*hot));
+                            p.rect_filled(Rect::from_center_size(r.left_center()+vec2(2.,0.),vec2(3.,18.*t)),2,ac);
+                            let ink=ui.visuals().text_color();
+                            p.text(r.left_center()+vec2(21.,0.),Align2::CENTER_CENTER,glyph,FontId::proportional(16.),if t>0.5{ac}else{sub(ui)});
+                            p.text(r.left_center()+vec2(37.,0.),Align2::LEFT_CENTER,name,FontId::proportional(13.),ink);
+                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.config_tab=i}
                         }
-                        ui.add_space(26.);
+                        ui.add_space(20.);
                         ui.weak(format!("Rustle {}",update::VERSION));
                     });
                     ui.separator();
@@ -679,23 +700,18 @@ impl Studio {
                         ScrollArea::vertical().id_salt(("settings",self.config_tab)).max_height(height).show(ui,|ui|{
                         ui.add_space(10.);
                         ui.spacing_mut().item_spacing.y=9.;
-                        if self.config_tab==4{
-                            ui.heading("Plug-ins");
-                            ui.weak("Manage VST3 discovery and review available devices.");
+                        if matches!(self.config_tab,4|5){
+                            ui.heading("Files & plug-ins");
+                            ui.label("Effects and VST3 plug-ins");
+                            if ui.key_button("Browse and scan plug-ins").clicked(){self.plugins=true;}
                             ui.separator();
-                            if ui.key_button("Open plug-in manager").clicked(){self.plugins=true;}
-                            return;
-                        }
-                        if self.config_tab==5{
-                            ui.heading("Files & video");
-                            ui.weak("Sample browser folder");
+                            ui.label("Sample folder");
                             ui.label(self.prefs.folder.display().to_string());
                             if ui.key_button("Choose folder").clicked(){
                                 if let Some(dir)=FileDialog::new().pick_folder(){self.prefs.folder=dir;self.refresh();}
                             }
                             ui.separator();
-                            ui.label("FFmpeg");
-                            ui.weak("Used for compressed audio and video. WAV works without it.");
+                            ui.label("Converter for MP3 and video (FFmpeg)");
                             if self.prefs.ffmpeg.is_file(){ui.label(self.prefs.ffmpeg.display().to_string());}
                             else if video::backend().is_file(){ui.label("Managed FFmpeg installed");}
                             else{ui.weak("Downloaded and verified on first use.");}
@@ -722,11 +738,6 @@ impl Studio {
                 }
                 if self.config_tab == 0 {
                     ui.heading("Audio interface");
-                    ui.add(
-                        Slider::new(&mut self.prefs.compensation, 0.0..=250.)
-                            .suffix(" ms")
-                            .text("Advance recording"),
-                    );
                     ui.horizontal(|ui|{
                         let prev=self.audio_draft.0;
                         ComboBox::from_id_salt("driver")
@@ -793,6 +804,8 @@ impl Studio {
                                 );
                             }
                         });
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Recording").size(15.).strong());
                     ui.checkbox(&mut self.prefs.stereo, "Record stereo");
                     if ui
                         .checkbox(
@@ -810,6 +823,12 @@ impl Studio {
                         "Monitor through selected track effects",
                     );
                     ui.checkbox(&mut self.prefs.print, "Print track effects while recording");
+                    ui.add(
+                        Slider::new(&mut self.prefs.compensation, 0.0..=250.)
+                            .suffix(" ms")
+                            .text("Advance recording"),
+                    )
+                    .on_hover_text("Raise this if recordings land late");
                     if ui
                         .enabled_button(!self.recording(), Button::new("Apply audio settings"))
                         .clicked()
@@ -840,39 +859,89 @@ impl Studio {
                     ui.separator();
                 } else if self.config_tab == 1 {
                     ui.heading("Appearance");
+                    ui.add_space(4.);
                     ui.horizontal(|ui| {
-                        for (i, name) in
-                            ["Graphite", "Charcoal", "Plum", "Light"].iter().enumerate()
+                        for (i, (name, back, dark)) in [
+                            ("Graphite", rgb(40, 45, 52), rgb(24, 27, 32)),
+                            ("Charcoal", rgb(23, 23, 23), rgb(10, 10, 10)),
+                            ("Plum", rgb(39, 31, 45), rgb(22, 16, 30)),
+                            ("Light", rgb(240, 241, 243), rgb(214, 217, 223)),
+                        ]
+                        .into_iter()
+                        .enumerate()
                         {
-                            if ui
-                                .selectable_label(
-                                    if i == 3 {
-                                        self.prefs.light
-                                    } else {
-                                        !self.prefs.light && self.prefs.theme == i
-                                    },
-                                    *name,
-                                )
-                                .clicked()
-                            {
+                            let on = if i == 3 {
+                                self.prefs.light
+                            } else {
+                                !self.prefs.light && self.prefs.theme == i
+                            };
+                            let (r, b) = ui.allocate_exact_size(vec2(124., 96.), Sense::click());
+                            let t = ctx.animate_bool_with_time(b.id, on, 0.16);
+                            let ac = PAL[self.prefs.accent % 8];
+                            let p = ui.painter();
+                            let s = Rect::from_min_size(r.min, vec2(124., 72.));
+                            p.rect_filled(s, 8, back);
+                            p.rect_filled(
+                                Rect::from_min_max(s.min + vec2(30., 14.), s.max - vec2(8., 8.)),
+                                4,
+                                dark,
+                            );
+                            for (k, w) in [48., 66., 34.].into_iter().enumerate() {
+                                p.rect_filled(
+                                    Rect::from_min_size(
+                                        s.min + vec2(36. + k as f32 * 5., 21. + k as f32 * 13.),
+                                        vec2(w, 9.),
+                                    ),
+                                    2,
+                                    if k == 0 { ac } else { PAL[k * 3 + 1] },
+                                );
+                            }
+                            p.rect_stroke(
+                                s,
+                                8,
+                                (
+                                    1. + t,
+                                    ac.gamma_multiply(if b.hovered() { 0.5_f32.max(t) } else { t }),
+                                ),
+                                StrokeKind::Outside,
+                            );
+                            p.text(
+                                r.center_bottom(),
+                                Align2::CENTER_BOTTOM,
+                                name,
+                                FontId::proportional(13.),
+                                ui.visuals().text_color(),
+                            );
+                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.prefs.light = i == 3;
                                 self.prefs.theme = i
                             }
                         }
                     });
+                    ui.add_space(8.);
+                    ui.label("Accent color");
                     ui.horizontal(|ui| {
                         for (i, c) in PAL.iter().enumerate() {
-                            if ui.add(Button::new("  ").fill(*c)).clicked() {
+                            let (r, b) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
+                            let on = self.prefs.accent % 8 == i;
+                            let t = ctx.animate_bool_with_time(b.id, on || b.hovered(), 0.14);
+                            ui.painter().circle_filled(r.center(), 9.5 + 1.5 * t, *c);
+                            if on {
+                                ui.painter()
+                                    .circle_stroke(r.center(), 11. + 3. * t, (1.8, *c));
+                            }
+                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.prefs.accent = i
                             }
                         }
                     });
+                    ui.add_space(8.);
                     let mut zoom = ctx.zoom_factor() / 0.9;
                     if ui
                         .add(
                             Slider::new(&mut zoom, 0.84..=1.66)
                                 .fixed_decimals(2)
-                                .text("Scale"),
+                                .text("Interface size"),
                         )
                         .changed()
                     {
@@ -897,154 +966,118 @@ impl Studio {
         }
         self.settings = open;
         self.fx_dialogs(ctx);
-        Window::new("Shortcuts   /   Rustle")
+        Window::new("Keyboard shortcuts")
             .open(&mut self.nav.guide)
-            .show(ctx, |ui| {
-                for (a, b) in [
-                    ("Track name + Del", "Remove track with clips and effects"),
-                    ("Middle mouse drag", "Pan Playlist"),
-                    ("Ctrl + wheel", "Zoom at cursor"),
-                    ("Ctrl + drag", "Select clips across tracks"),
-                    ("Right drag", "Loop and export the selected range"),
-                    ("Right-click ruler", "Clear loop range"),
-                    ("Mixer arrow", "Send • Right-click for routing or sidechain"),
-                    (
-                        "Shift + wheel",
-                        "Scroll horizontally or reorder track headers",
-                    ),
-                    ("Alt + drag", "Move without snapping"),
-                    ("Top clip corners", "Fade in and fade out"),
-                    ("Bottom clip handle", "Gain in dB"),
-                    ("P   B   C   D", "Draw, paint, slice, delete"),
-                    ("E   S   T   Z   Y", "Select, slip, mute, zoom, play"),
-                    (
-                        "Ctrl B   /   Insert",
-                        "Duplicate selection or split at cursor",
-                    ),
-                    ("F2   /   Alt + arrows", "Rename and color or reorder"),
-                    (
-                        "F5   F6   F7   F8   F9",
-                        "Playlist, Rack, Piano, effects, Mixer",
-                    ),
-                    ("Ctrl R   L   Space", "Record, PAT/SONG, play or stop"),
-                    ("Ctrl E", "Export mix"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([158., 22.], Label::new(a));
-                        ui.label(b);
-                    });
-                }
-            });
-
-        let mut open = self.export;
-        Window::new("Export mix")
-            .open(&mut open)
             .resizable(false)
+            .collapsible(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
-                if self.format == 10 && (self.zone.is_some() || self.video.is_none()) {
-                    self.format = 0;
-                }
-                ui.set_min_width(490.);
-                ui.heading(&self.p.title);
-                let seconds = self
-                    .zone
-                    .map_or(self.p.bars as f32 * 240. / self.p.bpm, |(a, b)| {
-                        (b - a) * 15. / self.p.bpm
-                    });
-                ui.weak(format!(
-                    "{}    /    {:.1} seconds    /    {} tracks",
-                    if self.zone.is_some() {
-                        "Selection"
-                    } else {
-                        "Full project"
-                    },
-                    seconds,
-                    self.p.tracks.len()
-                ));
-                ui.add_space(10.);
-                ui.separator();
-                ui.spacing_mut().item_spacing.y = 9.;
-                ComboBox::from_label("Format")
-                    .width(210.)
-                    .selected_text(video::FORMATS[self.format].0)
-                    .show_ui(ui, |ui| {
-                        for (i, (name, _, _)) in video::FORMATS.iter().enumerate() {
-                            if i == 10 && (self.zone.is_some() || self.video.is_none()) {
-                                continue;
-                            }
-                            ui.choice(&mut self.format, i, *name);
+                ui.set_max_width(700.);
+                let half = [
+                    [
+                        (
+                            "Playback",
+                            &[
+                                ("Space", "Play or stop"),
+                                ("Ctrl R", "Record"),
+                                ("Ctrl L", "Pattern or song"),
+                            ][..],
+                        ),
+                        (
+                            "Windows",
+                            &[
+                                ("F5", "Playlist only"),
+                                ("F6", "Channel Rack"),
+                                ("F7", "Piano Roll"),
+                                ("F8", "Add effect"),
+                                ("F9", "Mixer"),
+                                ("Ctrl E", "Export"),
+                            ],
+                        ),
+                        (
+                            "Tools",
+                            &[
+                                ("P  B", "Draw, paint"),
+                                ("C  D", "Slice, delete"),
+                                ("E  S", "Select, slip"),
+                                ("T  Z  Y", "Mute, zoom, play"),
+                            ],
+                        ),
+                    ],
+                    [
+                        (
+                            "Moving around",
+                            &[
+                                ("Ctrl + wheel", "Zoom"),
+                                ("Shift + wheel", "Scroll sideways, reorder tracks"),
+                                ("Middle drag", "Move the view"),
+                                ("Right drag", "Mark a range to loop or export"),
+                                ("Right-click ruler", "Clear the range"),
+                            ],
+                        ),
+                        (
+                            "Clips",
+                            &[
+                                ("Ctrl + drag", "Select several"),
+                                ("Ctrl B", "Duplicate"),
+                                ("Insert", "Split at cursor"),
+                                ("Alt + drag", "Move freely"),
+                                ("Top corners", "Fade in and out"),
+                                ("Bottom handle", "Clip volume"),
+                            ],
+                        ),
+                        (
+                            "Tracks",
+                            &[
+                                ("F2", "Name and color"),
+                                ("Alt + arrows", "Reorder"),
+                                ("Del", "Remove selected track"),
+                                ("Mixer arrow", "Send, right-click for more"),
+                            ],
+                        ),
+                    ],
+                ];
+                let tall = (ctx.screen_rect().height() - 130.).max(260.);
+                ScrollArea::vertical()
+                    .max_height(tall)
+                    .min_scrolled_height(tall)
+                    .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        for side in half {
+                            ui.vertical(|ui| {
+                                ui.set_width(335.);
+                                for (title, rows) in side {
+                                    ui.add_space(8.);
+                                    ui.label(RichText::new(title).size(15.).strong());
+                                    for (key, text) in rows {
+                                        ui.horizontal(|ui| {
+                                            let (r, _) = ui
+                                                .allocate_exact_size(vec2(122., 23.), Sense::hover());
+                                            ui.painter().rect_filled(
+                                                r,
+                                                5,
+                                                ui.visuals().extreme_bg_color,
+                                            );
+                                            ui.painter().text(
+                                                r.center(),
+                                                Align2::CENTER_CENTER,
+                                                *key,
+                                                FontId::proportional(12.),
+                                                ui.visuals().text_color(),
+                                            );
+                                            ui.label(*text);
+                                        });
+                                    }
+                                }
+                            });
                         }
                     });
-                let pcm = matches!(self.format, 0 | 3 | 7 | 8 | 9);
-                ui.horizontal(|ui| {
-                    for (q, name) in ["Low", "Medium", "High", "Best"].iter().enumerate() {
-                        if ui.selectable_label(self.quality == q, *name).clicked() {
-                            self.quality = q;
-                            self.hz = [32000, 44100, 48000, 96000][q];
-                            self.bits = [16, 16, 24, 32][q];
-                        }
-                    }
+                    ui.add_space(8.);
                 });
-                if !pcm {
-                    let q = self.quality;
-                    let desc = match self.format {
-                        2 => format!("Vorbis quality {}", [1, 4, 7, 10][q]),
-                        6 => format!("{} kbps", [64, 112, 160, 256][q]),
-                        _ => format!("{} kbps", [96, 160, 256, 320][q]),
-                    };
-                    ui.weak(format!("{desc}    /    48 kHz"));
-                    if self.format == 10 {
-                        ui.weak("H.264 + AAC. Keeps the full video duration.");
-                    }
-                } else {
-                    txt(ui, "SAMPLE RATE");
-                    ui.horizontal(|ui| {
-                        for hz in [32000, 44100, 48000, 88200, 96000, 192000] {
-                            ui.choice(&mut self.hz, hz, format!("{hz} Hz"));
-                        }
-                    });
-                    if self.format == 0 {
-                        ui.horizontal(|ui| {
-                            for (b, label) in [(16, "PCM 16"), (24, "PCM 24"), (32, "Float 32")] {
-                                ui.choice(&mut self.bits, b, label);
-                            }
-                        });
-                    }
-                }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.choice(&mut self.mono, false, "Stereo");
-                    ui.choice(&mut self.mono, true, "Mono");
-                });
-                ui.checkbox(&mut self.norm, "Normalize mix");
-                if self.zone.is_none() {
-                    ui.checkbox(&mut self.tail, "Add 3 s tail");
-                }
-                if self.format == 0 {
-                    ui.checkbox(&mut self.stems, "Also export individual WAV tracks");
-                    if let Some(v) = &mut self.video {
-                        if self.zone.is_none() {
-                            ui.checkbox(&mut v.mux, "Also save MKV with original video and PCM");
-                        }
-                    }
-                }
-                ui.add_space(8.);
-                if ui
-                    .add_enabled(
-                        self.job.is_none(),
-                        Button::new(
-                            RichText::new(format!("Export {}…", video::FORMATS[self.format].0))
-                                .color(Color32::BLACK),
-                        )
-                        .fill(self.accent()),
-                    )
-                    .clicked()
-                {
-                    self.render()
-                }
             });
-        self.export &= open;
+
+        self.export_window(ctx);
         if let Some((v, x)) = self.ready.clone() {
             let safe = self.saving.is_none()
                 && !self.dirty
@@ -1214,6 +1247,11 @@ impl eframe::App for Studio {
                 self.seek(63.);
                 self.play()
             }
+            if std::env::var_os("RUSTLE_TOUR").is_some() {
+                self.tour(ctx, i as usize);
+                crate::panels::pop(ctx);
+                ctx.request_repaint();
+            }
             if i == 47 && std::env::var_os("RUSTLE_GRID_PREVIEW").is_some() {
                 self.zoom = 32.;
             }
@@ -1221,15 +1259,18 @@ impl eframe::App for Studio {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             if (compare && matches!(i, 26 | 40 | 55 | 72))
-                || (!compare && matches!(i, 6 | 40 | 55 | 72))
+                || (!compare
+                    && std::env::var_os("RUSTLE_TOUR").is_none()
+                    && matches!(i, 6 | 40 | 55 | 72))
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             for e in ctx.input(|i| i.events.clone()) {
                 if let egui::Event::Screenshot { image, .. } = e {
+                    let tour = std::env::var_os("RUSTLE_TOUR").is_some();
                     let file = std::fs::File::create(format!(
                         "view{}.png",
-                        if compare {
+                        if compare || tour {
                             i as usize
                         } else if self.pitch_editor.is_some() {
                             4
@@ -1253,6 +1294,9 @@ impl eframe::App for Studio {
                                 .collect::<Vec<_>>(),
                         )
                         .unwrap();
+                    if tour {
+                        continue;
+                    }
                     if compare {
                         println!("frame {i} head {} running {}", self.head, self.playing());
                         continue;
@@ -1330,6 +1374,7 @@ impl eframe::App for Studio {
         });
         if self.landing {
             self.welcome(ctx);
+            crate::panels::pop(ctx);
             ctx.request_repaint_after(Duration::from_millis(250));
             return;
         }
@@ -1366,17 +1411,19 @@ impl eframe::App for Studio {
         TopBottomPanel::top("top")
             .exact_height(89.)
             .show(ctx, |ui| self.top(ui));
-        if self.job.is_some() {
+        if self.job.is_some() && !self.export {
+            // The window was closed while exporting: keep a small, clickable reminder.
             Area::new(Id::new("rendering"))
-                .anchor(Align2::CENTER_TOP, [0., 55.])
+                .anchor(Align2::CENTER_TOP, [0., 96.])
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Exporting audio…");
-                        });
+                        let text = format!("Exporting   {:.0}%", render::done() * 100.);
+                        if ui.key_button(text).clicked() {
+                            self.export = true;
+                        }
                     });
                 });
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         if let Some(message) = self.notice.clone() {
             Window::new("Rustle Studio")
@@ -1385,16 +1432,23 @@ impl eframe::App for Studio {
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, [0., 0.])
                 .show(ctx, |ui| {
-                    ui.set_max_width(490.);
-                    ui.label(message);
-                    if ui.key_button("OK").clicked() {
-                        self.notice = None;
-                    }
+                    ui.set_max_width(420.);
+                    ui.add_space(8.);
+                    ui.label(RichText::new(message).size(14.));
+                    ui.add_space(12.);
+                    ui.vertical_centered(|ui| {
+                        if crate::export::wide(ui, "OK".into(), 130., self.accent()).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter))
+                        {
+                            self.notice = None;
+                        }
+                    });
                 });
         }
         let f = self.prefs.floating;
         let w = ctx.available_rect().width();
-        if self.library && !f[0] && w > 830. {
+        {
+            let shown = self.library && !f[0] && w > 830.;
             (if self.prefs.reverse {
                 SidePanel::right("library")
             } else {
@@ -1402,9 +1456,10 @@ impl eframe::App for Studio {
             })
             .default_width(226.)
             .width_range(210.0..=520.)
-            .show(ctx, |ui| self.library(ui));
+            .show_animated(ctx, shown, |ui| self.library(ui));
         }
-        if !self.expanded && !self.p.tracks.is_empty() && !f[2] && !f[3] {
+        if !self.p.tracks.is_empty() && !f[2] && !f[3] {
+            let shown = !self.expanded;
             let h = ctx.available_rect().height();
             (if self.prefs.above {
                 TopBottomPanel::top("lower05")
@@ -1414,9 +1469,10 @@ impl eframe::App for Studio {
             .resizable(true)
             .default_height((h * 0.425).max(245.))
             .height_range(245.0..=(h * 0.58).max(245.))
-            .show(ctx, |ui| self.lower(ui));
+            .show_animated(ctx, shown, |ui| self.lower(ui));
         }
-        if self.inspect && !f[1] {
+        {
+            let shown = self.inspect && !f[1];
             (if self.prefs.reverse {
                 SidePanel::left("inspect")
             } else {
@@ -1424,7 +1480,7 @@ impl eframe::App for Studio {
             })
             .default_width(228.)
             .width_range(238.0..=470.)
-            .show(ctx, |ui| {
+            .show_animated(ctx, shown, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
             });
         }
@@ -1635,6 +1691,7 @@ impl eframe::App for Studio {
                 150
             },
         ));
+        crate::panels::pop(ctx);
     }
 }
 

@@ -454,7 +454,10 @@ impl Studio {
                 let mut t = self.p.tracks[i].clone();
                 t.name.push_str(" copy");
                 for slot in &mut t.inserts {
-                    slot.live = None
+                    slot.live = None;
+                    if let Some(kind) = slot.native() {
+                        slot.scope = kind.insert().scope;
+                    }
                 }
                 self.push(t)
             }
@@ -478,6 +481,18 @@ impl Studio {
     }
     fn choose_generator(&mut self, ui: &mut Ui, dst: Option<usize>) {
         let mut preset = None;
+        ui.set_min_width(190.);
+        if ui
+            .key_button(format!("{}   Flux synthesizer", icon::PIANO_KEYS))
+            .on_hover_text("Ready-made sounds with quick controls")
+            .clicked()
+        {
+            let mut slot = crate::native::Kind::Flux.insert();
+            slot.data = crate::native::encode(&crate::native::preset(0));
+            preset = Some((Sound::Keys, 0, "Flux".to_string(), Some(slot)));
+            ui.close_menu();
+        }
+        ui.separator();
         for (i, label) in [
             "Prism Keys",
             "Prism FM",
@@ -534,12 +549,16 @@ impl Studio {
             let t = &mut self.p.tracks[i];
             t.sound = sound;
             t.patch = patch;
+            let flux = slot.as_ref().is_some_and(|s| s.native().is_some());
             t.instrument = slot;
             if dst.is_none() {
                 t.name = name;
             }
             if t.clips.is_empty() {
                 t.clips.push(Clip::new(0., t.size, 0));
+            }
+            if flux {
+                self.open_panel(i, crate::panels::SYNTH);
             }
             self.tab = 1;
             self.expanded = false;
@@ -1620,7 +1639,16 @@ impl Studio {
             let current = t
                 .instrument
                 .as_ref()
-                .map(|s| s.name.clone())
+                .map(|s| match s.native() {
+                    Some(kind) => {
+                        let v = kind.values(&s.data);
+                        let i = v.last().map_or(0, |v| *v as usize);
+                        crate::native::PRESETS
+                            .get(i)
+                            .map_or(s.name.clone(), |p| p.name.into())
+                    }
+                    None => s.name.clone(),
+                })
                 .unwrap_or_else(|| {
                     if t.sound == Sound::Keys {
                         ["Keys", "FM", "Pad", "Organ"][t.patch.min(3) as usize].to_string()
@@ -1629,9 +1657,13 @@ impl Studio {
                     }
                 });
             let live = t.instrument.as_ref().and_then(|s| s.live.clone());
+            let flux = t.instrument.as_ref().is_some_and(|s| s.native().is_some());
             ui.menu_button(format!("{current} {}",icon::CARET_DOWN), |ui| {
                 self.choose_generator(ui, Some(self.sel))
             });
+            if flux && ui.key_button("Open").clicked() {
+                self.open_panel(self.sel, crate::panels::SYNTH);
+            }
             if let Some(live) = live {
                 if ui.key_button("Open").clicked() {
                     self.fx.window = None;

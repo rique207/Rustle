@@ -1010,3 +1010,57 @@ fn perf_files() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn native_panels_fit_small_windows() {
+    use crate::native::Kind;
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    let at = s.p.tracks.len() - 1;
+    for kind in crate::native::EFFECTS {
+        s.p.tracks[at].inserts.push(kind.insert());
+    }
+    s.p.tracks[at].instrument = Some(Kind::Flux.insert());
+    let count = s.p.tracks[at].inserts.len();
+    for slot in (0..count).chain([crate::panels::SYNTH]) {
+        let ctx = Context::default();
+        s.fx.panels.open = vec![(at, slot)];
+        // The smallest window that the app allows, at its default zoom.
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(888., 600.));
+        for _ in 0..4 {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| s.native_panels(ctx),
+            );
+        }
+        let id = Id::new(("native", at, slot));
+        let r = ctx.memory(|m| m.area_rect(id)).unwrap();
+        assert!(screen.contains_rect(r), "{slot} {r:?}");
+    }
+    // Removing the track closes its editor instead of touching another one.
+    s.p.tracks.truncate(at);
+    s.native_panels(&Context::default());
+    assert!(s.fx.panels.open.is_empty());
+}
+
+#[test]
+#[ignore = "Uses the process-wide export state. Run it alone"]
+fn export_reports_progress_and_cancels() {
+    let p = Project::demo();
+    let path = std::env::temp_dir().join(format!("rustle-cancel-{}.wav", std::process::id()));
+    crate::render::begin(1);
+    crate::render::section(&p, &path, 48000, 16, false, true, false, None).unwrap();
+    assert_eq!(crate::render::done(), 1.);
+    std::fs::remove_file(&path).unwrap();
+    crate::render::begin(1);
+    crate::render::cancel();
+    let e = crate::render::section(&p, &path, 48000, 16, false, true, false, None);
+    assert_eq!(e.unwrap_err(), "Export cancelled");
+    assert!(!path.exists());
+    let part = path.with_extension(format!("{}.wav.part", std::process::id()));
+    assert!(!part.exists());
+}

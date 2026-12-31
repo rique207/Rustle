@@ -1,6 +1,6 @@
 [package]
 name="rustle"
-version="0.7.0"
+version="0.8.0"
 edition="2021"
 [dependencies]
 libloading="0.8"

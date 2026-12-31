@@ -147,7 +147,7 @@ impl Studio {
         let total = ui.available_width();
         let fxw = if total > 1140. { 273. } else { 244. };
         let busw = total - fxw - 12.;
-        let w = ((busw - 66.) / (self.p.tracks.len() + 1) as f32).clamp(68., 74.);
+        let w = ((busw - 66.) / (self.p.tracks.len() + 1) as f32).clamp(68., 96.);
         let mut pick = None;
         let mut rename = false;
         let mut reorder = None;
@@ -211,17 +211,21 @@ impl Studio {
                             let title = if master {
                                 "MASTER".into()
                             } else {
-                                format!(
-                                    "{:02}  {}",
-                                    i,
-                                    self.p.tracks[i - 1]
-                                        .name
-                                        .chars()
-                                        .take(6)
-                                        .collect::<String>()
-                                )
+                                self.p.tracks[i - 1].name.clone()
                             };
-                            text(&p, pos2(x, y + 14.), title, rgb(16, 19, 23), 11.5);
+                            // Long names end in an ellipsis instead of being cut mid-letter.
+                            let mut job = text::LayoutJob::simple_singleline(
+                                title,
+                                FontId::proportional(12.),
+                                rgb(16, 19, 23),
+                            );
+                            job.wrap = text::TextWrapping::truncate_at_width(r.width() - 12.);
+                            let name = p.layout_job(job);
+                            p.galley(
+                                pos2(x + 1.5, y + 14.5) - name.size() / 2.,
+                                name,
+                                Color32::BLACK,
+                            );
                             if master
                                 && ui
                                     .interact(

@@ -7,6 +7,7 @@ OutFile "..\Rustle-Setup-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\Rustle"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+!define ICON "Rustle-crab-2.ico"
 !define MUI_ICON "rustle.ico"
 !define MUI_UNICON "rustle.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Rustle.exe"
@@ -16,6 +17,9 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!macro Redraw PATH
+ System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "${PATH}", p 0)'
+!macroend
 Section
  SetOutPath "$INSTDIR"
  ${GetParameters} $0
@@ -25,7 +29,10 @@ Section
  Sleep 2200
  ${EndIf}
  File /oname=Rustle.exe "..\Rustle.exe"
+ ; Older shortcuts still point at the first name.
  File /oname=RustleCrab.ico "rustle.ico"
+ ; Windows keeps the picture of a path it already knows, so a new icon needs a new name.
+ File "/oname=${ICON}" "rustle.ico"
  File "Paper Lanterns.rustle"
  File "README.md"
  File "Licenses.txt"
@@ -39,16 +46,27 @@ Section
  FileClose $2
  Goto done
  ${EndIf}
- CreateShortcut "$SMPROGRAMS\Rustle.lnk" "$INSTDIR\Rustle.exe" "" "$INSTDIR\RustleCrab.ico" 0
- CreateShortcut "$DESKTOP\Rustle.lnk" "$INSTDIR\Rustle.exe" "" "$INSTDIR\RustleCrab.ico" 0
+ CreateShortcut "$SMPROGRAMS\Rustle.lnk" "$INSTDIR\Rustle.exe" "" "$INSTDIR\${ICON}" 0
+ CreateShortcut "$DESKTOP\Rustle.lnk" "$INSTDIR\Rustle.exe" "" "$INSTDIR\${ICON}" 0
+ ; Pinned to the taskbar: only a pin that is already there.
+ IfFileExists "$QUICKLAUNCH\User Pinned\TaskBar\Rustle.lnk" 0 +2
+ CreateShortcut "$QUICKLAUNCH\User Pinned\TaskBar\Rustle.lnk" "$INSTDIR\Rustle.exe" "" "$INSTDIR\${ICON}" 0
  WriteRegStr HKCU "Software\Classes\.rustle" "" "Rustle.Project"
  WriteRegStr HKCU "Software\Classes\Rustle.Project" "" "Rustle Project"
- WriteRegStr HKCU "Software\Classes\Rustle.Project\DefaultIcon" "" "$INSTDIR\Rustle.exe,0"
+ WriteRegStr HKCU "Software\Classes\Rustle.Project\DefaultIcon" "" "$INSTDIR\${ICON}"
  WriteRegStr HKCU "Software\Classes\Rustle.Project\shell\open\command" "" '"$INSTDIR\Rustle.exe" "%1"'
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle" "DisplayName" "Rustle"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle" "DisplayVersion" "${VERSION}"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle" "DisplayIcon" "$INSTDIR\Rustle.exe"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle" "DisplayIcon" "$INSTDIR\${ICON}"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+ ; Everything that shows the icon draws it again: the program, its shortcuts, project files.
+ !insertmacro Redraw "$INSTDIR\Rustle.exe"
+ !insertmacro Redraw "$SMPROGRAMS\Rustle.lnk"
+ !insertmacro Redraw "$DESKTOP\Rustle.lnk"
+ !insertmacro Redraw "$QUICKLAUNCH\User Pinned\TaskBar\Rustle.lnk"
+ System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+ nsExec::Exec '"$WINDIR\Sysnative\ie4uinit.exe" -show'
+ Pop $1
  ClearErrors
  ${GetOptions} $0 "/UPDATE" $1
  ${IfNot} ${Errors}
@@ -59,6 +77,7 @@ SectionEnd
 Section "Uninstall"
  Delete "$INSTDIR\Rustle.exe"
  Delete "$INSTDIR\RustleCrab.ico"
+ Delete "$INSTDIR\${ICON}"
  Delete "$INSTDIR\Neon.rustle"
  Delete "$INSTDIR\Paper Lanterns.rustle"
  Delete "$INSTDIR\README.md"

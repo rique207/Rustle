@@ -1954,13 +1954,14 @@ impl View<'_> {
             ui.vertical(|ui| {
                 ui.set_width(196.);
                 let mut groups: Vec<&str> = PRESETS.iter().map(|p| p.group).collect();
-                groups.dedup();
+                let mut known = std::collections::HashSet::new();
+                groups.retain(|g| known.insert(*g));
                 ComboBox::from_id_salt("group")
                     .width(188.)
                     .selected_text(if group.is_empty() { "All sounds" } else { group.as_str() })
                     .show_ui(ui, |ui| {
                         ui.choice(group, String::new(), "All sounds");
-                        for g in groups {
+                        for &g in &groups {
                             ui.choice(group, g.to_string(), g);
                         }
                     });
@@ -1971,7 +1972,10 @@ impl View<'_> {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.;
                         let mut last = "";
-                        for (i, preset) in PRESETS.iter().enumerate() {
+                        let place = |g: &str| groups.iter().position(|x| *x == g);
+                        let mut list: Vec<_> = PRESETS.iter().enumerate().collect();
+                        list.sort_by_key(|(_, p)| place(p.group));
+                        for (i, preset) in list {
                             if !group.is_empty() && preset.group != group.as_str() {
                                 continue;
                             }

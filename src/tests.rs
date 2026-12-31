@@ -1244,3 +1244,70 @@ fn realtime_insert_chain() {
     }
     p.capture().unwrap();
 }
+// What each effect costs, and how long the window takes to draw while nothing changes.
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_effects() {
+    use crate::native::{starts, EFFECTS};
+    let sound = perf_audio(4);
+    for kind in EFFECTS {
+        let mut v = kind.values(&[]);
+        if let Some(s) = starts(kind).get(1) {
+            crate::native::apply(kind, &mut v, s.1);
+        }
+        let mut slot = kind.insert();
+        slot.data = kind.pack(&v, &[]);
+        let mut unit = crate::native::Unit::new(&slot, 48000., 120.).unwrap();
+        let start = std::time::Instant::now();
+        let mut buf = [[0f32; 2]; crate::host::N];
+        for block in sound.chunks_exact(crate::host::N) {
+            buf.copy_from_slice(block);
+            unit.process(&slot, &mut buf, 0.);
+        }
+        let share = start.elapsed().as_secs_f64() / 4.;
+        println!("{:20} {:.2}% of one core", kind.info().1, share * 100.);
+    }
+}
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_window() {
+    let ctx = eframe::egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut s = super::Studio::new(None);
+    s.landing = false;
+    s.p = crate::demo::song();
+    for (tab, name) in ["Channel Rack", "Piano Roll", "Mixer"].into_iter().enumerate() {
+        s.tab = tab;
+        let mut spent = [std::time::Duration::ZERO; 2];
+        let mut shapes = 0;
+        for i in 0..240 {
+            let input = eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(1920., 1040.))),
+                time: Some((tab * 240 + i) as f64 / 60.),
+                ..Default::default()
+            };
+            let start = std::time::Instant::now();
+            let out = ctx.run(input, |ctx| eframe::App::update(&mut s, ctx, &mut frame));
+            let laid = start.elapsed();
+            shapes = out.shapes.len();
+            if i == 0 && std::env::var("SHAPES").is_ok() {
+                let mut kinds = std::collections::BTreeMap::<String, (usize, std::time::Duration)>::new();
+                for s in &out.shapes {
+                    let name = format!("{:?}", s.shape);
+                    let name = name.split(['(', ' ']).next().unwrap().to_string();
+                    let start = std::time::Instant::now();
+                    let _ = ctx.tessellate(vec![s.clone()], 1.);
+                    let k = kinds.entry(name).or_default();
+                    (k.0, k.1) = (k.0 + 1, k.1 + start.elapsed());
+                }
+                println!("{kinds:?}");
+            }
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            if i > 60 {
+                spent[0] += laid;
+                spent[1] += start.elapsed() - laid;
+            }
+        }
+        println!("{name:14} layout {:.2?}  triangles {:.2?}  {shapes} shapes", spent[0] / 179, spent[1] / 179);
+    }
+}

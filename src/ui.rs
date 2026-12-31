@@ -1004,7 +1004,10 @@ impl eframe::App for Studio {
             }
         }
         ctx.request_repaint_after(Duration::from_millis(
-            if self.playing() || !self.midi.names.is_empty() || self.opening.is_some() {
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                // Nobody sees it, and the sound runs by itself.
+                120
+            } else if self.playing() || !self.midi.names.is_empty() || self.opening.is_some() {
                 16
             } else {
                 150

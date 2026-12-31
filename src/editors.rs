@@ -774,8 +774,21 @@ impl Studio {
                     let notes = &t.patterns[c.pat];
                     let low = notes.iter().map(|n| n.key).min().unwrap_or(0);
                     let high = notes.iter().map(|n| n.key).max().unwrap_or(0);
+                    // One mesh for all notes: a song shows thousands of them.
+                    let ppp = ui.ctx().pixels_per_point();
+                    let pixel = |x: f32| (x * ppp).round() / ppp;
+                    let mut mesh = Mesh::default();
+                    let mut put = |x: f32, y: f32, w: f32, h: f32| {
+                        let (x, y) = (pixel(x), pixel(y));
+                        let size = vec2(pixel(w).max(1. / ppp), pixel(h).max(1. / ppp));
+                        mesh.add_colored_rect(Rect::from_min_size(pos2(x, y), size), color);
+                    };
+                    let sight = pc.clip_rect();
                     for n in notes {
                         let xx = o.x + x + (n.at - c.offset) * step;
+                        if xx > sight.right() || xx + (n.len * step).max(12.) < sight.left() {
+                            continue;
+                        }
                         let yy = if high == low {
                             mid
                         } else {
@@ -785,19 +798,13 @@ impl Studio {
                             let amp = h * 0.46 * n.vel;
                             for a in 0..5 {
                                 let d = amp * (1. - a as f32 / 5.);
-                                pc.vline(xx + 3. + a as f32 * 1.6, yy - d..=yy + d, (1.2, color));
+                                put(xx + 2.4 + a as f32 * 1.6, yy - d, 1., 2. * d);
                             }
                         } else {
-                            pc.rect_filled(
-                                Rect::from_min_size(
-                                    pos2(xx + 2., yy - 1.6),
-                                    vec2((n.len * step - 2.).max(2.), 3.2),
-                                ),
-                                1,
-                                color,
-                            );
+                            put(xx + 2., yy - 1.5, (n.len * step - 2.).max(2.), 3.);
                         }
                     }
+                    pc.add(Shape::mesh(mesh));
                 }
                 if c.fade > 0. || c.out > 0. {
                     let mut pts = vec![];

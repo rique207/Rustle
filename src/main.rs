@@ -64,6 +64,8 @@ struct Prefs {
     scale: f32,
     floating: [bool; 4],
     reverse: bool,
+    // The Piano Roll does not show what the other channels play.
+    lonely: bool,
     above: bool,
     input: String,
     output: String,

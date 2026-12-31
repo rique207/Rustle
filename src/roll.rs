@@ -5,6 +5,8 @@ use crate::ui::{rgb, sub, txt, StudioButton as _};
 use egui::*;
 use egui_phosphor::regular as icon;
 
+mod tools;
+
 const KEYS: f32 = 66.;
 const RULER: f32 = 22.;
 const LANE: f32 = 62.;
@@ -108,6 +110,7 @@ impl Studio {
         let ids = self.chosen();
         let picked = !self.nav.note_ids.is_empty() || self.note.is_some();
         let (sel, pat) = (self.sel, self.pat);
+        let mut wide = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             let t = &mut self.p.tracks[sel];
@@ -197,6 +200,39 @@ impl Studio {
                 .response
                 .on_hover_text("Build a chord on the selected notes");
             });
+            ui.menu_button(format!("Tools {}", icon::CARET_DOWN), |ui| {
+                for (k, (group, list)) in tools::TOOLS.into_iter().enumerate() {
+                    if k > 0 {
+                        ui.separator();
+                    }
+                    ui.label(RichText::new(group).size(11.).color(sub(ui)));
+                    for &(tool, name, about) in list {
+                        let on = !ids.is_empty();
+                        let b = ui.add_enabled(on, Button::new(name).min_size(vec2(170., 0.)));
+                        if b.on_hover_text(format!("{about}  ·  {scope}")).clicked() {
+                            let old: Vec<Note> = ids.iter().map(|&j| notes[j]).collect();
+                            let seed = ui.input(|i| (i.time * 1000.) as u32);
+                            let new = tools::work(tool, &old, self.grid, seed);
+                            let mut keep = 0..;
+                            notes.retain(|_| !ids.contains(&keep.next().unwrap()));
+                            self.nav.note_ids.clear();
+                            self.note = None;
+                            if picked {
+                                self.nav.note_ids = (notes.len()..notes.len() + new.len()).collect();
+                            }
+                            notes.extend(new);
+                            wide = true;
+                            self.changed = true;
+                            ui.close_menu();
+                        }
+                    }
+                }
+                ui.separator();
+                let mut ghosts = !self.prefs.lonely;
+                if crate::ui::check(ui, &mut ghosts, "Show other channels").clicked() {
+                    self.prefs.lonely = !ghosts;
+                }
+            });
             ui.separator();
             for d in [-12, -1, 1, 12] {
                 if ui
@@ -237,6 +273,9 @@ impl Studio {
                 });
             }
         });
+        if wide {
+            self.grow_pattern();
+        }
     }
     pub fn piano(&mut self, ui: &mut Ui) {
         if self.p.tracks[self.sel].is_audio() {
@@ -723,6 +762,22 @@ impl Studio {
             if !down {
                 self.nav.note_box = None;
             }
+        }
+        if !self.prefs.lonely {
+            // What the other channels play in this pattern, to write along with it.
+            let mut mesh = Mesh::default();
+            for (i, t) in self.p.tracks.iter().enumerate() {
+                if i == sel || t.mute || t.is_audio() {
+                    continue;
+                }
+                let c = crate::backdrop::hue(t.color).gamma_multiply(0.2);
+                for q in t.patterns.get(pat).into_iter().flatten().map(&rect) {
+                    if q.intersects(grid) {
+                        mesh.add_colored_rect(q.shrink2(vec2(0., 1.)), c);
+                    }
+                }
+            }
+            p.add(Shape::mesh(mesh));
         }
         for (j, n) in notes.iter().enumerate() {
             let q = rect(n);

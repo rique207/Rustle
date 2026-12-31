@@ -2728,7 +2728,13 @@ impl Studio {
                     self.opening_name = "Paper Lanterns".into();
                     self.status = "3/5   ·   FabFilter Pro-Q 3".into();
                 }
-                136 => self.status = "Ready".into(),
+                136 => {
+                    self.status = "Ready".into();
+                    self.landing = false;
+                    self.p = crate::demo::song();
+                    self.select(8);
+                    self.tab = 1;
+                }
                 110 => {
                     self.landing = false;
                     self.open_ideas();

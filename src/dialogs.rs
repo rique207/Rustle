@@ -242,7 +242,7 @@ fn pick(ui: &mut Ui, id: &str, value: &mut String, empty: &str, list: &[String])
 }
 impl Studio {
     pub fn dialogs(&mut self, ctx: &Context) {
-        self.clip_window(ctx);
+        self.inspector(ctx);
         self.settings_window(ctx);
         self.fx_dialogs(ctx);
         self.shortcuts_window(ctx);

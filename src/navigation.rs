@@ -678,7 +678,7 @@ impl Studio {
                     let t = &self.p.tracks[i];
                     let src = t.clips[j].source.as_deref().unwrap_or(t);
                     if src.sound == Sound::Sample {
-                        self.open_clip()
+                        self.inspect = true
                     } else {
                         self.tab = 1
                     }

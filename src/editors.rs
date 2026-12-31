@@ -161,7 +161,7 @@ impl Studio {
         self.focus_track(i);
         match cmd {
             Rename => self.rename_track(),
-            Inspect => self.inspect = true,
+            Inspect => self.inspect_track(self.sel),
             Duplicate => {
                 let mut t = self.p.tracks[i].clone();
                 t.name.push_str(" copy");
@@ -959,7 +959,7 @@ impl Studio {
                             self.nav.folded.insert(i);
                         }
                     } else if head.double_clicked() {
-                        self.rename_track()
+                        self.inspect_track(i)
                     }
                 }
             }

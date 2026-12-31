@@ -1,124 +1,253 @@
-// The window of an audio clip. Double-clicking audio in the Playlist opens it.
+// The Inspector: a window with everything about the selected clip and its track.
+// Double-clicking audio in the Playlist, or the name of a track, opens it.
 use super::*;
 use crate::dialogs::Sheet;
-use crate::ui::{dial, rgb, txt, StudioButton};
+use crate::ui::{dial, rgb, sub, txt, StudioButton, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 
-const WIDE: f32 = 620.;
+const WIDE: f32 = 660.;
+const ID: &str = "inspector";
+
+#[derive(Default)]
+struct Asked {
+    change: bool,
+    listen: bool,
+    tune: bool,
+    swap: bool,
+    effects: bool,
+    synth: bool,
+    roll: bool,
+}
 
 impl Studio {
-    pub fn open_clip(&mut self) {
-        self.clip_window = true;
-    }
     // It always shows the selected clip, so another one can be picked while it is open.
-    pub fn clip_window(&mut self, ctx: &Context) {
-        if !self.clip_window && !Sheet::closing(ctx, "clip-window") {
+    pub fn inspector(&mut self, ctx: &Context) {
+        if !self.inspect && !Sheet::closing(ctx, ID) {
             return;
         }
         let i = self.sel;
-        let found = self.clip.and_then(|j| {
-            let t = self.p.tracks.get(i)?;
-            let c = t.clips.get(j)?;
-            (c.source.as_deref().unwrap_or(t).sound == Sound::Sample).then_some(j)
-        });
-        let Some(j) = found else {
-            // Nothing to show: let it go without closing animation.
-            self.clip_window = false;
+        if i >= self.p.tracks.len() {
+            self.inspect = false;
             return;
-        };
-        let mut open = self.clip_window;
+        }
+        let mut open = self.inspect;
         let locked = self.recording();
+        let (head, bpm) = (self.head, self.p.bpm);
+        let peak = self.peaks.get(i).copied().unwrap_or(0.);
         let t = &mut self.p.tracks[i];
+        let clip = self.clip.filter(|j| *j < t.clips.len());
+        let heard = clip.filter(|j| source(t, *j).sound == Sound::Sample);
         let color = crate::backdrop::hue(t.color);
-        let title = {
-            let c = &t.clips[j];
-            c.source.as_deref().unwrap_or(t).name.clone()
+        let (glyph, title, note) = match heard {
+            Some(j) => (icon::WAVEFORM, source(t, j).name.clone(), t.name.clone()),
+            None => (icon::SLIDERS, t.name.clone(), format!("Track {:02}", i + 1)),
         };
-        let head = self.head;
-        let bpm = self.p.bpm;
-        let mut change = false;
-        let (mut listen, mut tune, mut swap, mut effects) = (false, false, false, false);
-        Sheet::new("clip-window", icon::WAVEFORM, title)
-            .note(&t.name)
-            .width(WIDE)
+        let mut ask = Asked::default();
+        let (pat, note_at) = (self.pat, self.note);
+        Sheet::new(ID, glyph, title)
+            .note(if note == t.name && heard.is_none() { String::new() } else { note })
+            .width(if clip.is_some() { WIDE } else { 440. })
             .show(ctx, color, &mut open, |ui| {
                 ui.add_enabled_ui(!locked, |ui| {
-                    change |= wave(ui, t, j, head, bpm, color);
-                    ui.add_space(8.);
-                    ui.horizontal(|ui| {
-                        listen = ui.key_button(format!("{}  Listen", icon::PLAY)).clicked();
-                        tune = ui
-                            .key_button(format!("{}  Pitch editor", icon::MICROPHONE_STAGE))
-                            .on_hover_text("See and tune the notes of a voice")
-                            .clicked();
-                        // A clip with a sound of its own is not touched by the one of the track.
-                        if t.clips[j].source.is_none() {
-                            swap = ui.key_button(format!("{}  Replace…", icon::FOLDER)).clicked();
-                        }
-                        effects = ui
-                            .key_button(format!("{}  Track effects", icon::FADERS))
-                            .clicked();
-                        let mut back = source(t, j).rev;
-                        if ui.checkbox(&mut back, "Reverse").changed() {
-                            edit(t, j, |s| s.rev = back);
-                            change = true;
-                        }
-                        let c = &mut t.clips[j];
-                        change |= ui.checkbox(&mut c.muted, "Mute").changed();
-                    });
+                    if let Some(j) = heard {
+                        ask.change |= wave(ui, t, j, head, bpm, color);
+                        ui.add_space(8.);
+                        clip_tools(ui, t, j, &mut ask);
+                        ui.add_space(10.);
+                    }
+                    ask.change |= name_row(ui, t, clip.is_some(), peak, color);
                     ui.add_space(10.);
                     ui.horizontal_top(|ui| {
-                        group(ui, "THIS CLIP", |ui| {
-                            let c = &mut t.clips[j];
-                            change |= dial(ui, "Volume", &mut c.gain, 0., 4., 1., color);
-                            let len = c.len;
-                            change |= dial(ui, "Fade in", &mut c.fade, 0., len, 0., color);
-                            change |= dial(ui, "Fade out", &mut c.out, 0., len, 0., color);
-                            change |= dial(ui, "Curve", &mut c.curve, 0.2, 4., 1., color);
-                        });
-                        ui.add_space(8.);
+                        if let Some(j) = clip {
+                            group(ui, "THIS CLIP", |ui| {
+                                let c = &mut t.clips[j];
+                                ask.change |= dial(ui, "Volume", &mut c.gain, 0., 4., 1., color);
+                                let len = c.len;
+                                ask.change |= dial(ui, "Fade in", &mut c.fade, 0., len, 0., color);
+                                ask.change |= dial(ui, "Fade out", &mut c.out, 0., len, 0., color);
+                                ask.change |= dial(ui, "Curve", &mut c.curve, 0.2, 4., 1., color);
+                            });
+                            ui.add_space(8.);
+                        }
                         group(ui, "WHOLE TRACK", |ui| {
-                            change |= dial(ui, "Volume", &mut t.level, 0., 2., 0.75, color);
-                            change |= dial(ui, "Pan", &mut t.pan, -1., 1., 0., color);
-                            change |= dial(ui, "Pitch", &mut t.pitch, -24., 24., 0., color);
+                            ask.change |= dial(ui, "Volume", &mut t.level, 0., 2., 0.75, color);
+                            ask.change |= dial(ui, "Pan", &mut t.pan, -1., 1., 0., color);
+                            ask.change |= dial(ui, "Pitch", &mut t.pitch, -24., 24., 0., color);
+                            ask.change |= dial(ui, "Swing", &mut t.swing, 0., 0.45, 0., color);
                         });
                     });
+                    if heard.is_none() {
+                        ui.add_space(8.);
+                        let size = t.size;
+                        let picked = t.patterns.get_mut(pat).zip(note_at);
+                        if let Some(n) = picked.and_then(|(notes, k)| notes.get_mut(k)) {
+                            group(ui, "SELECTED NOTE", |ui| {
+                                ask.change |= dial(ui, "Velocity", &mut n.vel, 0., 1., 0.8, color);
+                                ask.change |= dial(ui, "Pan", &mut n.pan, -1., 1., 0., color);
+                                ask.change |= dial(ui, "Length", &mut n.len, 0.125, size, 1., color);
+                                ask.change |= dial(ui, "Chance", &mut n.chance, 0., 1., 1., color);
+                                ui.vertical(|ui| {
+                                    ui.add_space(14.);
+                                    txt(ui, "Repeat");
+                                    ask.change |= ui
+                                        .add(DragValue::new(&mut n.repeat).range(1..=8).suffix(" x"))
+                                        .changed();
+                                });
+                            });
+                            ui.add_space(8.);
+                        }
+                        sound(ui, t, &mut ask, color);
+                    }
                 });
             });
-        self.clip_window = open;
-        self.changed |= change;
-        if listen {
-            let t = &self.p.tracks[i];
-            let mut clip = t.clips[j].clone();
-            let mut only = source(t, j).clone();
-            only.patterns = vec![t.patterns.get(clip.pat).cloned().unwrap_or_default()];
-            only.level = t.level;
-            only.pan = t.pan;
-            only.pitch = t.pitch;
-            (only.mute, only.solo) = (false, false);
-            only.inserts.clear();
-            only.routing = Default::default();
-            only.native = Default::default();
-            (clip.at, clip.pat, clip.source, clip.muted) = (0., 0, None, false);
-            only.clips = vec![clip];
-            self.audition(only);
+        self.inspect = open;
+        self.changed |= ask.change;
+        if ask.listen {
+            self.listen_clip();
         }
-        if tune {
+        if let (true, Some(j)) = (ask.tune, heard) {
             let t = &self.p.tracks[i];
             self.pitch_editor = Some(crate::pitch::Pitch::new(i, &t.clips[j], source(t, j), bpm));
         }
-        if effects {
-            self.tab = 2;
+        if ask.effects || ask.roll {
+            self.tab = if ask.roll { 1 } else { 2 };
             self.expanded = false;
             self.fx.master = false;
         }
-        if swap {
+        if ask.synth {
+            self.open_panel(i, crate::panels::SYNTH);
+        }
+        if ask.swap {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
                 self.replace_sample(i, path);
             }
         }
     }
+    // Opens on a track. Audio tracks show their first clip, so there is a picture right away.
+    pub fn inspect_track(&mut self, i: usize) {
+        let first = self.p.tracks.get(i).filter(|t| t.sound == Sound::Sample && !t.clips.is_empty());
+        if first.is_some() && self.clip.is_none() {
+            self.clip = Some(0);
+        }
+        self.inspect = true;
+    }
+    fn listen_clip(&mut self) {
+        let Some((t, j)) = self.p.tracks.get(self.sel).zip(self.clip) else {
+            return;
+        };
+        let mut clip = t.clips[j].clone();
+        let mut only = source(t, j).clone();
+        only.patterns = vec![t.patterns.get(clip.pat).cloned().unwrap_or_default()];
+        only.level = t.level;
+        only.pan = t.pan;
+        only.pitch = t.pitch;
+        (only.mute, only.solo) = (false, false);
+        only.inserts.clear();
+        only.routing = Default::default();
+        only.native = Default::default();
+        (clip.at, clip.pat, clip.source, clip.muted) = (0., 0, None, false);
+        only.clips = vec![clip];
+        self.audition(only);
+    }
+}
+fn clip_tools(ui: &mut Ui, t: &mut Track, j: usize, ask: &mut Asked) {
+    ui.horizontal(|ui| {
+        ask.listen = ui.key_button(format!("{}  Listen", icon::PLAY)).clicked();
+        ask.tune = ui
+            .key_button(format!("{}  Pitch editor", icon::MICROPHONE_STAGE))
+            .on_hover_text("See and tune the notes of a voice")
+            .clicked();
+        // A clip with a sound of its own is not touched by the one of the track.
+        if t.clips[j].source.is_none() {
+            ask.swap = ui.key_button(format!("{}  Replace…", icon::FOLDER)).clicked();
+        }
+        if ui
+            .key_button(format!("{}  Normalize", icon::ARROWS_OUT_LINE_VERTICAL))
+            .on_hover_text("Raise or lower this clip until its highest peak just fits")
+            .clicked()
+        {
+            let s = source(t, j);
+            let count = s.audio.len();
+            let a = (s.start * count as f32) as usize;
+            let z = ((s.end * count as f32) as usize).min(count);
+            if a < z {
+                let [lo, hi] = s.range(a, z);
+                let top = hi.abs().max(lo.abs());
+                if top > 1e-4 {
+                    t.clips[j].gain = (1. / top).clamp(0., 4.);
+                    ask.change = true;
+                }
+            }
+        }
+        ask.effects = ui.key_button(format!("{}  Effects", icon::FADERS)).clicked();
+        let mut back = source(t, j).rev;
+        if ui.checkbox(&mut back, "Reverse").changed() {
+            edit(t, j, |s| s.rev = back);
+            ask.change = true;
+        }
+        ask.change |= ui.checkbox(&mut t.clips[j].muted, "Mute").changed();
+    });
+}
+// Name, color and level of the track.
+fn name_row(ui: &mut Ui, t: &mut Track, clip: bool, peak: f32, color: Color32) -> bool {
+    let mut change = false;
+    ui.horizontal(|ui| {
+        change |= ui
+            .add(TextEdit::singleline(&mut t.name).desired_width(if clip { 210. } else { 150. }).margin(vec2(9., 6.)))
+            .on_hover_text("Name of the track")
+            .changed();
+        ui.add_space(6.);
+        for (j, col) in PAL.iter().enumerate() {
+            let (r, b) = ui.allocate_exact_size(vec2(20., 22.), Sense::click());
+            let on = ui.ctx().animate_bool_with_time(b.id, j == t.color, 0.12);
+            let p = ui.painter();
+            p.circle_filled(r.center(), 5.5 + 1.5 * on + b.hovered() as u8 as f32, *col);
+            p.circle_stroke(r.center(), 9.5, (1.5 * on, ui.visuals().text_color().gamma_multiply(on)));
+            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                t.color = j;
+                change = true
+            }
+        }
+        ui.add_space(8.);
+        let w = ui.available_width();
+        crate::ui::meter(ui, peak, w, color);
+    });
+    change
+}
+// What an instrument track plays with.
+fn sound(ui: &mut Ui, t: &mut Track, ask: &mut Asked, color: Color32) {
+    if t.instrument.is_none() && t.sound == Sound::Keys {
+        group(ui, "SOUND", |ui| {
+            for (k, label) in ["Felt", "FM", "Pad", "Organ"].iter().enumerate() {
+                ask.change |= ui.choice(&mut t.patch, k as u8, *label).changed();
+            }
+        });
+        ui.add_space(8.);
+    }
+    if t.sound == Sound::Sample {
+        group(ui, "SAMPLER", |ui| {
+            ask.change |= dial(ui, "Start", &mut t.start, 0., t.end - 0.005, 0., color);
+            ask.change |= dial(ui, "End", &mut t.end, t.start + 0.005, 1., 1., color);
+            ask.change |= ui.checkbox(&mut t.rev, "Reverse").changed();
+        });
+        ui.add_space(8.);
+    }
+    ui.horizontal(|ui| {
+        if let Some(slot) = &t.instrument {
+            if slot.native().is_some() {
+                ask.synth = ui.key_button(format!("{}  {}", icon::PIANO_KEYS, slot.name)).clicked();
+            } else {
+                ui.label(RichText::new(&slot.name).color(sub(ui)));
+            }
+        }
+        if t.sound != Sound::Sample {
+            ask.roll = ui.key_button(format!("{}  Piano Roll", icon::PENCIL_SIMPLE)).clicked();
+        }
+        ask.effects |= ui.key_button(format!("{}  Effects", icon::FADERS)).clicked();
+        ask.change |= ui.checkbox(&mut t.mute, "Mute").changed();
+        ask.change |= ui.checkbox(&mut t.solo, "Solo").changed();
+    });
 }
 fn source(t: &Track, j: usize) -> &Track {
     t.clips[j].source.as_deref().unwrap_or(t)
@@ -133,8 +262,8 @@ fn edit(t: &mut Track, j: usize, f: impl FnOnce(&mut Track)) {
 fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(2)
-        .inner_margin(10.)
+        .corner_radius(8)
+        .inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 10 })
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 txt(ui, title);

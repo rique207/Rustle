@@ -206,14 +206,10 @@ impl Studio {
                 }
                 ui.separator();
                 ui.label("Open in separate window");
-                for (i, name) in ["Library", "Inspector", "Editors and mixer", "Playlist"]
-                    .iter()
-                    .enumerate()
-                {
-                    if ui.checkbox(&mut self.prefs.floating[i], *name).changed() {
+                for (i, name) in [(0, "Library"), (2, "Editors and mixer"), (3, "Playlist")] {
+                    if ui.checkbox(&mut self.prefs.floating[i], name).changed() {
                         match i {
                             0 => self.library = true,
-                            1 => self.inspect = true,
                             2 => self.expanded = false,
                             _ => {}
                         }
@@ -488,148 +484,6 @@ impl Studio {
             if let Ok(mut preview) = a.audition.lock() {
                 *preview = Some((frames, 0));
             }
-        }
-    }
-    fn inspector(&mut self, ui: &mut Ui) {
-        if self.p.tracks.is_empty() {
-            ui.label("Select a track");
-            return;
-        }
-        self.grip(ui, 1, "Inspector");
-        let i = self.sel;
-
-        let mut change = false;
-        let t = &mut self.p.tracks[i];
-        let c = crate::backdrop::hue(t.color);
-        ui.add_space(6.);
-        ui.horizontal(|ui| {
-            txt(ui, &format!("TRACK  {:02}", i + 1));
-            ui.label(RichText::new(format!("{:?}", t.sound)).color(c));
-        });
-        change |= ui.text_edit_singleline(&mut t.name).changed();
-        ui.horizontal(|ui| {
-            for (j, col) in PAL.iter().enumerate() {
-                let (r, b) = ui.allocate_exact_size(vec2(15., 18.), Sense::click());
-                ui.painter()
-                    .circle_filled(r.center(), if j == t.color { 7. } else { 5. }, *col);
-                if b.clicked() {
-                    t.color = j;
-                    change = true
-                }
-            }
-        });
-        ui.add_space(4.);
-        meter(
-            ui,
-            self.peaks.get(i).copied().unwrap_or(0.),
-            ui.available_width(),
-            c,
-        );
-        ui.add_space(6.);
-        ui.spacing_mut().slider_width = 93.;
-        macro_rules! slide {
-            ($name:expr,$v:expr,$a:expr,$b:expr) => {{
-                ui.horizontal(|ui| {
-                    ui.add_sized([57., 20.], Label::new($name));
-                    change |= ui.add(Slider::new($v, $a..=$b).max_decimals(2)).changed()
-                });
-            }};
-        }
-        ui.horizontal(|ui| {
-            change |= dial(ui, "Volume", &mut t.level, 0., 2., 0.75, c);
-            change |= dial(ui, "Pan", &mut t.pan, -1., 1., 0., c);
-            change |= dial(ui, "Pitch", &mut t.pitch, -24., 24., 0., c);
-        });
-        slide!("Swing", &mut t.swing, 0., 0.45);
-        let mut open_synth = false;
-        if let Some(slot) = &t.instrument {
-            ui.separator();
-            ui.label(RichText::new(&slot.name).color(c).strong());
-            open_synth =
-                slot.native().is_some() && ui.key_button("Open sounds and controls").clicked();
-        } else if t.sound == Sound::Keys {
-            ui.separator();
-            ui.label(RichText::new("Rustle   /   Prism").color(c).strong());
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(rect, 8, ui.visuals().extreme_bg_color);
-            let phase = if self.a.as_ref().is_some_and(|a| a.state.run.load(Relaxed)) {
-                ui.input(|s| s.time) as f32 * 2.
-            } else {
-                0.
-            };
-            for j in 0..3 {
-                p.add(Shape::line(
-                    (0..=120)
-                        .map(|k| {
-                            let a = k as f32 / 120.;
-                            let x = phase + 12. * a + j as f32 * 0.15;
-                            let y = match t.patch {
-                                1 => (x + 2.6 * (2. * x).sin()).sin(),
-                                2 => x.sin() * (a * 3.).sin(),
-                                3 => 0.65 * x.sin() + 0.3 * (3. * x).sin(),
-                                _ => (x.sin() + 0.25 * (2. * x).sin()) * 0.85,
-                            };
-                            pos2(rect.left() + rect.width() * a, rect.center().y + y * 23.)
-                        })
-                        .collect(),
-                    (1.5, c.gamma_multiply(1. - 0.3 * j as f32)),
-                ));
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (k, label) in ["Felt", "FM", "Pad", "Organ"].iter().enumerate() {
-                    change |= ui.choice(&mut t.patch, k as u8, *label).changed();
-                }
-            });
-        }
-        if t.sound == Sound::Sample {
-            ui.separator();
-            txt(ui, "SAMPLER");
-            slide!("Start", &mut t.start, 0., t.end);
-            slide!("End", &mut t.end, t.start, 1.);
-            change |= ui.checkbox(&mut t.rev, "Reverse audio").changed();
-        }
-        if let Some(cl) = self.clip.and_then(|j| t.clips.get(j)) {
-            let src = cl.source.as_deref().unwrap_or(t);
-            if src.sound == Sound::Sample
-                && ui
-                    .key_button("Pitch editor…")
-                    .on_hover_text("Analyze a monophonic clip and tune notes")
-                    .clicked()
-            {
-                self.pitch_editor = Some(crate::pitch::Pitch::new(i, cl, src, self.p.bpm));
-            }
-        }
-        if let Some(cl) = self.clip.and_then(|j| t.clips.get_mut(j)) {
-            ui.separator();
-            txt(ui, "CLIP");
-            slide!("Gain", &mut cl.gain, 0., 2.);
-            slide!("Fade in", &mut cl.fade, 0., cl.len);
-            slide!("Fade out", &mut cl.out, 0., cl.len);
-            slide!("Curve", &mut cl.curve, 0.2, 4.);
-            slide!("Steps", &mut cl.len, 0.25, t.size.max(16.));
-        }
-        if let Some(n) = self.note.and_then(|k| t.patterns[self.pat].get_mut(k)) {
-            ui.separator();
-            txt(ui, "NOTE");
-            slide!("Velocity", &mut n.vel, 0., 1.);
-            slide!("Pan", &mut n.pan, -1., 1.);
-            slide!("Length", &mut n.len, 0.125, t.size);
-            slide!("Chance", &mut n.chance, 0., 1.);
-            change |= ui
-                .add(Slider::new(&mut n.repeat, 1..=8).text("Repeat"))
-                .changed();
-        }
-        ui.add_space(8.);
-        ui.separator();
-        if ui.key_button("Track effects").clicked() {
-            self.tab = 2;
-            self.expanded = false;
-            self.fx.master = false;
-        }
-        self.changed |= change;
-        if open_synth {
-            self.open_panel(i, crate::panels::SYNTH);
         }
     }
 }
@@ -939,19 +793,6 @@ impl eframe::App for Studio {
             .height_range(245.0..=(h * 0.58).max(245.))
             .show_animated(ctx, shown, |ui| self.lower(ui));
         }
-        {
-            let shown = self.inspect && !f[1];
-            (if self.prefs.reverse {
-                SidePanel::left("inspect")
-            } else {
-                SidePanel::right("inspect")
-            })
-            .default_width(228.)
-            .width_range(238.0..=470.)
-            .show_animated(ctx, shown, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
-            });
-        }
         CentralPanel::default().show(ctx, |ui| {
             if !f[3] {
                 self.playlist(ui)
@@ -962,11 +803,13 @@ impl eframe::App for Studio {
             }
         });
         let root_rect = ctx.input(|v| v.viewport().outer_rect);
-        for (i, title) in ["Library", "Inspector", "Editors and mixer", "Playlist"]
+        for (i, title) in ["Library", "", "Editors and mixer", "Playlist"]
             .iter()
             .enumerate()
         {
-            if !f[i]
+            // The Inspector is always a window of its own kind.
+            if i == 1
+                || !f[i]
                 || ![
                     self.library,
                     self.inspect,
@@ -1047,9 +890,6 @@ impl eframe::App for Studio {
                         }
                         match i {
                             0 => self.library(ui),
-                            1 => {
-                                ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
-                            }
                             2 => self.lower(ui),
                             _ => self.playlist(ui),
                         }

@@ -1,12 +1,13 @@
 // Editors for the built-in effects and the Flux synthesizer, plus the shared pop animation.
 use super::*;
 use crate::native::{self, Kind, Param, Scale, PRESETS, SCOPE};
-use crate::ui::{rgb, sub, StudioButton as _, PAL};
+use crate::ui::{rgb, sub, txt, StudioButton as _, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2 as PI_2, PI, TAU};
 
+mod motion;
 mod vault;
 // Slot index used for a track's instrument.
 pub use crate::automation::SYNTH;
@@ -19,6 +20,8 @@ pub struct Panels {
     key: Option<u8>,
     shelf: vault::Shelf,
 }
+// A preset of the user: effect, name and settings.
+pub type Saved = (String, String, Vec<f32>);
 enum Act {
     None,
     Changed,
@@ -49,6 +52,15 @@ pub fn icon_of(kind: Kind) -> &'static str {
         Kind::Width => icon::ARROWS_OUT_LINE_HORIZONTAL,
         Kind::Crush => icon::GAME_CONTROLLER,
         Kind::Phaser => icon::SPIRAL,
+        Kind::Flanger => icon::AIRPLANE_TAKEOFF,
+        Kind::Orbit => icon::PLANET,
+        Kind::Filter => icon::FUNNEL,
+        Kind::Sway => icon::METRONOME,
+        Kind::Shift => icon::ARROWS_DOWN_UP,
+        Kind::Multi => icon::CHART_BAR,
+        Kind::Drive => icon::FIRE,
+        Kind::Punch => icon::HAMMER,
+        Kind::Robot => icon::ROBOT,
     }
 }
 pub fn tint(kind: Kind) -> Color32 {
@@ -75,6 +87,15 @@ pub fn tint(kind: Kind) -> Color32 {
         Kind::Crush => 7,
         Kind::Phaser => 3,
         Kind::Warp => 6,
+        Kind::Flanger => 4,
+        Kind::Orbit => 3,
+        Kind::Filter => 2,
+        Kind::Sway => 5,
+        Kind::Shift => 6,
+        Kind::Multi => 0,
+        Kind::Drive => 1,
+        Kind::Punch => 7,
+        Kind::Robot => 5,
     }]
 }
 
@@ -389,7 +410,7 @@ struct View<'a> {
 }
 impl View<'_> {
     fn knobs(&mut self, ui: &mut Ui, list: &[(usize, &str)], size: f32) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             for &(i, title) in list {
                 self.knob(ui, i, title, size);
@@ -447,6 +468,94 @@ impl View<'_> {
         });
     }
 
+    // Name of the preset between two arrows, and the list behind it. True when the presets
+    // of the user changed.
+    fn presets(&mut self, ui: &mut Ui, kind: Kind, own: &mut Vec<Saved>) -> bool {
+        let starts = native::starts(kind);
+        let id = kind.info().0;
+        let mine: Vec<usize> = (0..own.len()).filter(|k| own[*k].0 == id).collect();
+        let total = starts.len() + mine.len();
+        let is = |v: &[f32], k: usize| match k.checked_sub(starts.len()) {
+            None => native::wears(kind, v, starts[k].1),
+            Some(m) => {
+                let mut want = v.to_vec();
+                native::recall(kind, &mut want, &own[mine[m]].2);
+                want.iter().zip(v).all(|(a, b)| (a - b).abs() < 1e-4 * a.abs().max(1.))
+            }
+        };
+        let now = (0..total).find(|k| is(self.v, *k));
+        let name = match now {
+            Some(k) if k < starts.len() => starts[k].0,
+            Some(k) => own[mine[k - starts.len()]].1.as_str(),
+            None => "Presets",
+        };
+        let name = format!("{name}  {}", icon::CARET_DOWN);
+        let (mut next, mut changed, mut gone) = (None, false, None);
+        ui.spacing_mut().item_spacing.x = 3.;
+        if ui.button(icon::CARET_RIGHT).on_hover_text("Next preset").clicked() {
+            next = Some(now.map_or(0, |k| (k + 1) % total));
+        }
+        let typed = Id::new(("preset name", id));
+        ui.menu_button(name, |ui| {
+            ui.set_min_width(190.);
+            ScrollArea::vertical().max_height(340.).show(ui, |ui| {
+                for (k, s) in starts.iter().enumerate() {
+                    if ui.tab_button(now == Some(k), s.0).clicked() {
+                        next = Some(k);
+                        ui.close_menu();
+                    }
+                }
+                if !mine.is_empty() {
+                    ui.separator();
+                    txt(ui, "Yours");
+                }
+                for (m, k) in mine.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.tab_button(now == Some(starts.len() + m), &own[*k].1).clicked() {
+                            next = Some(starts.len() + m);
+                            ui.close_menu();
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button(icon::TRASH).on_hover_text("Delete this preset").clicked() {
+                                gone = Some(*k);
+                            }
+                        });
+                    });
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let mut text = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_default();
+                let b = ui.add(TextEdit::singleline(&mut text).hint_text("Name of your preset").desired_width(130.));
+                let enter = b.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let can = !text.trim().is_empty();
+                if ui.enabled_button(can, Button::new("Save")).clicked() || enter && can {
+                    let name = text.trim().to_owned();
+                    own.retain(|s| s.0 != id || s.1 != name);
+                    own.push((id.into(), name, self.v.clone()));
+                    changed = true;
+                    text.clear();
+                    ui.close_menu();
+                }
+                ui.data_mut(|d| d.insert_temp(typed, text));
+            });
+        });
+        if ui.button(icon::CARET_LEFT).on_hover_text("Previous preset").clicked() {
+            next = Some(now.map_or(total - 1, |k| (k + total - 1) % total));
+        }
+        if let Some(k) = next {
+            match k.checked_sub(starts.len()) {
+                None => native::apply(kind, self.v, starts[k].1),
+                Some(m) => native::recall(kind, self.v, &own[mine[m]].2),
+            }
+            self.act = Act::Changed;
+        }
+        if let Some(k) = gone {
+            own.remove(k);
+            changed = true;
+        }
+        changed
+    }
     fn eq(&mut self, ui: &mut Ui) {
         use native::eq::{self, BANDS};
         self.tabs(ui, eq::MODE, 220.);
@@ -579,11 +688,16 @@ impl View<'_> {
                     }
                 }
             }
-            let (_, wheel) = crate::navigation::wheel(ui);
-            if wheel != 0. && on {
-                let q = &mut self.v[c + 3];
-                *q = (*q * 1.15f32.powf(wheel)).clamp(0.2, 12.);
-                self.act = Act::Changed;
+            // The wheel opens and closes the band under the pointer, or the selected one.
+            let wheel = crate::navigation::turn(&b);
+            if wheel != 0. {
+                band = near.unwrap_or(band);
+                if eq::is_on(self.v, band) {
+                    let q = &mut self.v[eq::core(band) + 3];
+                    *q = (*q * 1.14f32.powf(-wheel)).clamp(0.2, 12.);
+                    ui.data_mut(|d| d.insert_temp(id.with("turned"), ui.input(|i| i.time)));
+                    self.act = Act::Changed;
+                }
             }
         }
         if b.secondary_clicked() {
@@ -621,6 +735,53 @@ impl View<'_> {
         } else {
             p.add(Shape::line(still, (2.2, self.c)));
         }
+        // How wide the band is, even while its gain is still zero.
+        let turned = ui.data(|d| d.get_temp::<f64>(id.with("turned"))).unwrap_or(-9.);
+        let fresh = ui.input(|i| i.time) - turned < 1.2;
+        let seen = ui.ctx().animate_bool_with_time(
+            id.with("wide"),
+            eq::is_on(v, band) && (fresh || near == Some(band) || b.dragged()),
+            0.16,
+        );
+        if seen > 0. {
+            let c = color(band);
+            let at = node(v, band);
+            let core = eq::core(band);
+            let half = (0.5 / v[core + 3]).asinh() / std::f32::consts::LN_2;
+            let (lo, hi) = (x_of(v[core + 1] * 2f32.powf(-half)), x_of(v[core + 1] * half.exp2()));
+            let (lo, hi) = (lo.max(r.left()), hi.min(r.right()));
+            let mut m = Mesh::default();
+            for (x, a) in [(lo, 0.03), (at.x, 0.2), (hi, 0.03)] {
+                m.colored_vertex(pos2(x, r.top()), c.gamma_multiply(a * seen));
+                m.colored_vertex(pos2(x, r.bottom()), c.gamma_multiply(a * seen));
+            }
+            for k in [0, 2] {
+                m.add_triangle(k, k + 1, k + 2);
+                m.add_triangle(k + 1, k + 2, k + 3);
+            }
+            p.add(m);
+            for x in [lo, hi] {
+                p.vline(x, r.y_range(), (1., c.gamma_multiply(0.5 * seen)));
+            }
+            let text = format!(
+                "{}   {}   Q {:.2}",
+                self.spec[core + 1].text(v[core + 1]),
+                self.spec[core + 2].text(v[core + 2]),
+                v[core + 3]
+            );
+            let text = p.layout_no_wrap(text, FontId::proportional(11.5), rgb(236, 240, 246).gamma_multiply(seen));
+            let size = text.size() + vec2(16., 8.);
+            let y = if at.y - 26. - size.y < r.top() + 4. { at.y + 22. } else { at.y - 22. - size.y };
+            let tag = Rect::from_min_size(
+                pos2(
+                    (at.x - size.x / 2.).clamp(r.left() + 4., r.right() - size.x - 4.),
+                    y.clamp(r.top() + 4., r.bottom() - size.y - 4.),
+                ),
+                size,
+            );
+            p.rect_filled(tag, 5, rgb(18, 21, 26).gamma_multiply(0.88 * seen));
+            p.galley(tag.min + vec2(8., 4.), text, Color32::WHITE);
+        }
         for i in (0..BANDS).filter(|&i| eq::is_on(v, i)) {
             let at = node(v, i).clamp(r.min + vec2(9., 9.), r.max - vec2(9., 9.));
             let c = color(i);
@@ -653,7 +814,7 @@ impl View<'_> {
                     ui.add_space(12.);
                     ui.label(RichText::new(format!("Band {}", band + 1)).size(16.).strong());
                     self.pick(ui, c);
-                    ui.weak("Drag a point   ·   Wheel for Q");
+                    ui.weak("Drag a point   ·   Wheel: width");
                 });
                 self.knob(ui, c + 1, "Frequency", 42.);
                 self.knob(ui, c + 2, "Gain", 42.);
@@ -755,7 +916,7 @@ impl View<'_> {
                     self.act = Act::Changed;
                 }
             }
-            ui.weak("Double-click: new band  ·  Alt + drag: dynamic  ·  Wheel: Q");
+            ui.weak("Double-click: new band  ·  Alt + drag: dynamic  ·  Wheel: width");
         });
     }
     fn add_band(&mut self, i: usize, hz: f32, gain: f32) {
@@ -953,6 +1114,15 @@ impl View<'_> {
             }
             Kind::Flux | Kind::Vault => {}
             Kind::Warp => self.warp(ui),
+            Kind::Flanger
+            | Kind::Orbit
+            | Kind::Filter
+            | Kind::Sway
+            | Kind::Shift
+            | Kind::Multi
+            | Kind::Drive
+            | Kind::Punch
+            | Kind::Robot => self.moving(ui, kind),
             _ => {
                 match kind {
                     Kind::Opto | Kind::Fet | Kind::Glue => self.needle(ui, 400., 120.),
@@ -2039,6 +2209,7 @@ impl Studio {
         let mut closed = vec![];
         let mut automate = None;
         let mut route = None;
+        let mut keep = false;
         for (n, at) in self.fx.panels.open.clone().into_iter().enumerate() {
             let (i, j) = at;
             // Tracks that can drive a sidechain here, and the ones that already do.
@@ -2080,6 +2251,8 @@ impl Studio {
             let mut played = vec![];
             let mut patch = None;
             let panels = &mut self.fx.panels;
+            let mut own = std::mem::take(&mut self.prefs.sounds);
+            let mut mine = false;
             crate::dialogs::Sheet::new(("native", i, j, kind.info().0), icon_of(kind), kind.info().1)
                 .note(&name)
                 .at(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
@@ -2103,20 +2276,11 @@ impl Studio {
                     }
                     ui.add_space(6.);
                     ui.label(RichText::new(kind.info().2).color(crate::ui::sub(ui)));
-                    let starts = native::starts(kind);
-                    if !starts.is_empty() {
+                    if !native::starts(kind).is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.menu_button(format!("Presets {}", icon::CARET_DOWN), |ui| {
-                                for (name, set) in starts {
-                                    if ui.key_button(*name).clicked() {
-                                        for &(i, v) in *set {
-                                            view.v[i] = v;
-                                        }
-                                        view.act = Act::Changed;
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
+                            if view.presets(ui, kind, &mut own) {
+                                mine = true;
+                            }
                         });
                     }
                 });
@@ -2163,6 +2327,8 @@ impl Studio {
                     }
                 }
             });
+            self.prefs.sounds = own;
+            keep |= mine;
             match view.act {
                 Act::Changed => {
                     slot.data = kind.pack(&values, &slot.data);
@@ -2209,6 +2375,9 @@ impl Studio {
                     a.notes.force_push((key, 0, at.0));
                 }
             }
+        }
+        if keep {
+            self.persist();
         }
         if let Some((i, j, from)) = route {
             self.set_sidechain(i, j, from);
@@ -2377,7 +2546,7 @@ impl Studio {
                     self.open_panel(1, k);
                 }
                 49..=52 => {
-                    self.clip_window = false;
+                    self.inspect = false;
                     self.fx.panels.open.clear();
                     self.settings = true;
                     self.config_tab = 4;
@@ -2479,7 +2648,7 @@ impl Studio {
                     self.fx.panels.open.clear();
                     self.sel = 1;
                     self.clip = Some(0);
-                    self.open_clip();
+                    self.inspect = true;
                 }
                 47 => {
                     self.settings = false;
@@ -2509,6 +2678,32 @@ impl Studio {
                     self.tab = 1;
                 }
                 80..=95 => crate::backdrop::scene(self, n - 80, ctx),
+                120..=130 => {
+                    if n == 120 || pass == tour_from() * 40 + 40 {
+                        (self.changed, self.dirty) = (false, false);
+                        self.replace(crate::demo::song(), None);
+                    }
+                    let kinds = &native::EFFECTS[20..];
+                    let (kind, k) = kinds.get(n - 120).map_or((Kind::Eq, n - 129), |k| (*k, 1));
+                    let i = self.p.tracks.iter().position(|t| t.name.contains("Drum") || t.sound == Sound::Kick).unwrap_or(0);
+                    let mut slot = kind.insert();
+                    let mut v = kind.values(&[]);
+                    native::apply(kind, &mut v, native::starts(kind)[k].1);
+                    slot.data = native::encode(&v);
+                    self.p.tracks[i].inserts = vec![slot];
+                    self.sel = i;
+                    self.changed = true;
+                    self.seek(40. * 16.);
+                    if !self.playing() {
+                        self.play();
+                    }
+                    self.open_panel(i, 0);
+                }
+                131 | 132 => {
+                    self.sel = if n == 131 { 0 } else { 3 };
+                    self.clip = Some(0);
+                    self.inspect_track(self.sel);
+                }
                 110 => {
                     self.landing = false;
                     self.open_ideas();

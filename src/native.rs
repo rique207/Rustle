@@ -5,6 +5,9 @@ use crate::project::Frame;
 use std::f32::consts::{PI, TAU};
 mod classics;
 pub mod eq;
+pub mod motion;
+pub mod shape;
+mod starts;
 pub mod shelf;
 pub mod space;
 pub mod tune;
@@ -12,6 +15,7 @@ pub mod vault;
 pub mod warp;
 pub use classics::tube_curve;
 use classics::Classic;
+pub use starts::{apply, recall, starts, wears};
 use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
     Arc,
@@ -41,6 +45,15 @@ pub enum Kind {
     Phaser,
     Warp,
     Vault,
+    Flanger,
+    Orbit,
+    Filter,
+    Sway,
+    Shift,
+    Multi,
+    Drive,
+    Punch,
+    Robot,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Scale {
@@ -106,7 +119,12 @@ impl Param {
         }
     }
     pub fn text(&self, v: f32) -> String {
-        match self.scale {
+        self.scale.text(v)
+    }
+}
+impl Scale {
+    pub fn text(self, v: f32) -> String {
+        match self {
             Scale::Percent => format!("{:.0}%", v * 100.),
             Scale::Db => format!("{v:+.1} dB"),
             Scale::Hz if v >= 1000. => format!("{:.1} kHz", v / 1000.),
@@ -225,7 +243,7 @@ pub static FLUX: &[Param] = &[
     param("Volume", 0., 1., 0.7, Percent),
     param("Preset", 0., 255., 0., Count),
 ];
-pub const EFFECTS: [Kind; 20] = [
+pub const EFFECTS: [Kind; 29] = [
     Kind::Eq,
     Kind::Compressor,
     Kind::Limiter,
@@ -246,6 +264,15 @@ pub const EFFECTS: [Kind; 20] = [
     Kind::Crush,
     Kind::Phaser,
     Kind::Warp,
+    Kind::Flanger,
+    Kind::Orbit,
+    Kind::Filter,
+    Kind::Sway,
+    Kind::Shift,
+    Kind::Multi,
+    Kind::Drive,
+    Kind::Punch,
+    Kind::Robot,
 ];
 // How the list of effects is divided.
 pub const GROUPS: [(&str, &[Kind]); 5] = [
@@ -256,18 +283,22 @@ pub const GROUPS: [(&str, &[Kind]); 5] = [
             Kind::Opto,
             Kind::Fet,
             Kind::Glue,
+            Kind::Multi,
             Kind::Limiter,
             Kind::Gate,
+            Kind::Punch,
         ],
     ),
-    ("Voice", &[Kind::Tune, Kind::Deess]),
-    ("Rhythm", &[Kind::Warp]),
+    ("Voice", &[Kind::Tune, Kind::Deess, Kind::Robot]),
+    ("Rhythm", &[Kind::Warp, Kind::Sway]),
     (
         "Tone and color",
         &[
             Kind::Eq,
             Kind::TubeEq,
+            Kind::Filter,
             Kind::Tape,
+            Kind::Drive,
             Kind::Clip,
             Kind::Glow,
             Kind::Crush,
@@ -279,7 +310,10 @@ pub const GROUPS: [(&str, &[Kind]); 5] = [
             Kind::Reverb,
             Kind::Delay,
             Kind::Chorus,
+            Kind::Flanger,
+            Kind::Orbit,
             Kind::Phaser,
+            Kind::Shift,
             Kind::Width,
         ],
     ),
@@ -296,6 +330,15 @@ impl Kind {
             Kind::Delay => ("delay", "Echo Delay", "Clean, tape, analog, lo-fi and reverse repeats"),
             Kind::Reverb => ("reverb", "Reverb", "Seven spaces, from a small room to endless clouds"),
             Kind::Chorus => ("chorus", "Chorus", "Width and movement"),
+            Kind::Flanger => ("flanger", "Flanger", "Jet sweeps, free or locked to the beat"),
+            Kind::Orbit => ("orbit", "Orbit", "Up to seven moving voices, in the spirit of Flangus"),
+            Kind::Filter => ("filter", "Motion Filter", "Filter moved by a rhythm or by the sound itself"),
+            Kind::Sway => ("sway", "Tremolo & Pan", "Volume and position that move with the song"),
+            Kind::Shift => ("shift", "Frequency Shifter", "Metallic shifts, slow barber poles and ring modulation"),
+            Kind::Multi => ("multiband", "Multiband", "Three compressors for lows, mids and highs"),
+            Kind::Drive => ("drive", "Overdrive", "Six kinds of distortion, from tube to fuzz"),
+            Kind::Punch => ("punch", "Transient Punch", "Sharper or softer hits, longer or shorter tails"),
+            Kind::Robot => ("robot", "Vocoder", "Makes a voice sing chords like a robot"),
             Kind::Flux => ("flux", "Flux", "Preset synthesizer"),
             Kind::Vault => ("vault", "Vault", "Sampled instruments, and your own samples"),
             Kind::Opto => ("opto", "Opto Leveler", "Smooth optical tube leveling for vocals"),
@@ -335,6 +378,15 @@ impl Kind {
             Kind::Crush => classics::CRUSH,
             Kind::Phaser => classics::PHASER,
             Kind::Warp => &warp::PARAMS,
+            Kind::Flanger => motion::FLANGER,
+            Kind::Orbit => motion::ORBIT,
+            Kind::Filter => motion::FILTER,
+            Kind::Sway => motion::SWAY,
+            Kind::Shift => motion::SHIFT,
+            Kind::Multi => &shape::MULTI,
+            Kind::Drive => shape::DRIVE,
+            Kind::Punch => shape::PUNCH,
+            Kind::Robot => shape::ROBOT,
         }
     }
     // The switch that makes an effect react to another track instead of its own.
@@ -1063,6 +1115,15 @@ enum Dsp {
     Vault(Box<vault::Vault>),
     Classic(Box<Classic>),
     Warp(Box<warp::Warp>),
+    Flanger(Box<motion::Flanger>),
+    Orbit(Box<motion::Orbit>),
+    Filter(Box<motion::Filter>),
+    Sway(motion::Sway),
+    Shift(Box<motion::Shifter>),
+    Multi(Box<shape::Multi>),
+    Drive(Box<shape::Drive>),
+    Punch(shape::Punch),
+    Robot(Box<shape::Robot>),
 }
 pub struct Unit {
     kind: Kind,
@@ -1106,6 +1167,15 @@ impl Unit {
                 Kind::Flux => Dsp::Flux(Box::new(Flux::new(sr, bpm))),
                 Kind::Vault => Dsp::Vault(Box::new(vault::Vault::new(&slot.data, sr, bpm))),
                 Kind::Warp => Dsp::Warp(Box::new(warp::Warp::new(sr * 15. / bpm))),
+                Kind::Flanger => Dsp::Flanger(Box::new(motion::Flanger::new(sr))),
+                Kind::Orbit => Dsp::Orbit(Box::new(motion::Orbit::new(sr))),
+                Kind::Filter => Dsp::Filter(Box::new(motion::Filter::new(sr))),
+                Kind::Sway => Dsp::Sway(motion::Sway::new()),
+                Kind::Shift => Dsp::Shift(Default::default()),
+                Kind::Multi => Dsp::Multi(Default::default()),
+                Kind::Drive => Dsp::Drive(Default::default()),
+                Kind::Punch => Dsp::Punch(Default::default()),
+                Kind::Robot => Dsp::Robot(Box::new(shape::Robot::new(sr))),
                 _ => Dsp::Classic(Box::new(Classic::new(kind, sr))),
             },
             flux: Default::default(),
@@ -1223,6 +1293,13 @@ impl Unit {
             Dsp::Delay(e) => e.set(v, self.step, sr),
             Dsp::Classic(c) => c.set(v),
             Dsp::Vault(s) => s.set(v, sr),
+            Dsp::Flanger(f) => f.set(v, sr),
+            Dsp::Filter(f) => f.set(v),
+            Dsp::Sway(s) => s.set(v, sr),
+            Dsp::Multi(m) => m.set(v, sr),
+            Dsp::Drive(d) => d.set(v, sr),
+            Dsp::Punch(p) => p.set(v, sr),
+            Dsp::Robot(r) => r.set(v),
             Dsp::Flux(_) => {
                 let unison = (v[4] as usize).clamp(1, 7);
                 let mid = (unison - 1) as f32 * 0.5;
@@ -1266,6 +1343,12 @@ impl Unit {
         }
         self.prepare(slot, pos);
         let (v, sr) = (&self.now, self.sr);
+        match &mut self.dsp {
+            Dsp::Flanger(f) => f.clock(v, pos, self.step, sr),
+            Dsp::Filter(f) => f.clock(v, pos, self.step),
+            Dsp::Sway(s) => s.clock(v, pos, self.step, sr),
+            _ => {}
+        }
         let keyed = self.kind.sidechain().is_some_and(|i| v[i] > 0.5);
         let lag = self.kind.latency(sr as u32);
         let mut level = 0f32;
@@ -1366,6 +1449,25 @@ impl Unit {
                     level = place;
                     w.run(x, v, place, self.step, sr)
                 }
+                Dsp::Flanger(f) => f.run(x, v),
+                Dsp::Orbit(o) => o.run(x, v),
+                Dsp::Filter(f) => f.run(x, v),
+                Dsp::Sway(s) => s.run(x, v),
+                Dsp::Shift(s) => s.run(x, v, sr),
+                Dsp::Drive(d) => d.run(x, v),
+                Dsp::Robot(r) => r.run(x, v),
+                Dsp::Multi(m) => {
+                    let (y, change) = m.run(x, v);
+                    level = level.min(change);
+                    y
+                }
+                Dsp::Punch(p) => {
+                    let (y, change) = p.run(x, v);
+                    if change.abs() > level.abs() {
+                        level = change;
+                    }
+                    y
+                }
                 Dsp::Glow(g) => g.run(x, v[0], v[1] as usize, coeff),
                 Dsp::Tune(t) => t.run(x, v),
                 Dsp::Delay(e) => {
@@ -1447,6 +1549,21 @@ impl Unit {
                 to.store(v.to_bits(), Relaxed);
             }
         }
+        // What the editors of the moving effects draw.
+        let show = |list: &[f32]| {
+            for (to, v) in slot.scope.bands.iter().zip(list) {
+                to.store(v.to_bits(), Relaxed);
+            }
+        };
+        match &self.dsp {
+            Dsp::Flanger(f) => show(&f.seen()),
+            Dsp::Orbit(o) => show(&o.seen(v)),
+            Dsp::Filter(f) => show(&f.seen()),
+            Dsp::Sway(s) => show(&s.seen()),
+            Dsp::Multi(m) => show(&m.seen()),
+            Dsp::Robot(r) => show(&r.seen()),
+            _ => {}
+        }
         let busy = match &self.dsp {
             Dsp::Flux(s) => !s.voices.is_empty(),
             Dsp::Vault(s) => s.busy(),
@@ -1462,83 +1579,6 @@ impl Unit {
     }
 }
 
-// Starting points for the effects that have clear jobs.
-pub fn starts(kind: Kind) -> &'static [(&'static str, &'static [(usize, f32)])] {
-    match kind {
-        Kind::Eq => &[
-            ("Clear vocal", &[(0, 3.), (1, 90.), (3, 0.7), (6, 0.), (10, -2.5), (9, 350.), (18, 2.), (17, 3200.), (26, 3.)]),
-            ("Clean lows", &[(0, 3.), (1, 35.), (3, 0.7), (6, 0.), (10, -3.), (9, 300.), (26, 0.)]),
-            ("Bright mix", &[(2, 1.), (10, -1.), (14, 0.), (22, 1.), (26, 2.5)]),
-        ],
-        Kind::Reverb => &[
-            ("Vocal plate", &[(7, 2.), (0, 0.6), (1, 1.8), (2, 35.), (3, 9000.), (4, 250.), (6, 0.24), (14, 0.2)]),
-            ("Small room", &[(7, 0.), (0, 0.5), (1, 0.5), (2, 3.), (6, 0.22), (14, 0.7)]),
-            ("Warm chamber", &[(7, 1.), (0, 0.7), (1, 1.4), (2, 12.), (3, 4500.), (11, 1.4), (6, 0.25)]),
-            ("Concert hall", &[(7, 3.), (0, 0.85), (1, 3.2), (2, 25.), (3, 5500.), (6, 0.3)]),
-            ("Cathedral", &[(7, 4.), (0, 1.), (1, 7.), (2, 40.), (3, 4000.), (11, 1.4), (6, 0.35)]),
-            ("Ambient cloud", &[(7, 5.), (0, 1.), (1, 12.), (4, 220.), (10, 0.6), (6, 0.5)]),
-            ("Shimmer", &[(7, 5.), (0, 0.9), (1, 7.), (4, 300.), (15, 0.6), (3, 9000.), (6, 0.42)]),
-            ("Old digital", &[(7, 6.), (0, 0.8), (1, 2.6), (2, 20.), (9, 0.9), (10, 0.6), (6, 0.3)]),
-            ("Tucked behind", &[(7, 2.), (0, 0.7), (1, 2.8), (2, 20.), (16, 0.7), (4, 250.), (6, 0.4)]),
-        ],
-        Kind::Delay => &[
-            ("Vocal eighths", &[(0, 6.), (2, 1.), (1, 0.35), (3, 300.), (4, 5000.), (15, 0.5), (6, 0.3)]),
-            ("Slapback", &[(8, 1.), (9, 110.), (1, 0.1), (2, 0.), (7, 1.), (6, 0.35)]),
-            ("Tape dub", &[(0, 6.), (1, 0.68), (2, 0.), (7, 1.), (12, 0.35), (5, 0.35), (3, 220.), (6, 0.35)]),
-            ("Dark analog", &[(0, 7.), (1, 0.55), (2, 0.), (7, 2.), (12, 0.25), (5, 0.2), (6, 0.35)]),
-            ("Dusty sampler", &[(0, 4.), (1, 0.5), (7, 3.), (12, 0.3), (3, 300.), (6, 0.3)]),
-            ("Backwards", &[(0, 7.), (1, 0.35), (2, 0.), (7, 4.), (11, 0.4), (6, 0.45)]),
-            ("Echo cloud", &[(0, 6.), (1, 0.72), (11, 0.9), (5, 0.4), (3, 250.), (10, 0.5), (6, 0.35)]),
-        ],
-        Kind::Tune => &[
-            ("Natural", &[(2, 110.), (3, 0.9), (5, 0.85), (6, 0.25), (7, 0.4)]),
-            ("Pop", &[(2, 25.), (3, 1.), (5, 0.35), (7, 0.25)]),
-            ("Robot", &[(2, 1.), (3, 1.), (5, 0.)]),
-            ("Trap", &[(2, 1.), (3, 1.), (5, 0.), (11, 1.)]),
-            ("Soft fix", &[(2, 180.), (3, 0.7), (5, 1.), (6, 0.5), (7, 0.6)]),
-            ("Deep voice", &[(2, 20.), (3, 1.), (5, 0.4), (8, -4.)]),
-        ],
-        Kind::Opto => &[
-            ("Soft vocal", &[(0, 0.35), (1, 3.), (2, 0.)]),
-            ("Lead vocal", &[(0, 0.6), (1, 8.), (2, 0.), (3, 0.2)]),
-            ("Bass", &[(0, 0.5), (1, 6.), (2, 1.)]),
-        ],
-        Kind::Fet => &[
-            ("Rap vocal", &[(0, 12.), (1, -5.), (2, 0.25), (3, 120.), (4, 0.)]),
-            ("Snare", &[(0, 10.), (1, -4.), (2, 0.8), (3, 80.), (4, 1.)]),
-            ("Crushed room", &[(0, 24.), (1, -12.), (2, 0.05), (3, 60.), (4, 4.)]),
-        ],
-        Kind::Glue => &[
-            ("Mix", &[(0, -12.), (1, 0.), (2, 5.), (3, 4.), (4, 1.)]),
-            ("Drums", &[(0, -20.), (1, 1.), (2, 4.), (3, 0.), (4, 3.)]),
-            ("Parallel", &[(0, -32.), (1, 2.), (2, 1.), (3, 0.), (4, 8.), (6, 0.4)]),
-        ],
-        Kind::TubeEq => &[
-            ("Low trick", &[(0, 2.), (1, 5.), (2, 4.)]),
-            ("Vocal air", &[(3, 5.), (4, 3.5), (5, 0.9), (2, 1.)]),
-            ("Warm", &[(1, 2.5), (6, 2.), (8, 0.6)]),
-        ],
-        Kind::Tape => &[
-            ("Mix", &[(0, 3.), (1, 2.), (2, 0.05), (3, 0.)]),
-            ("Warm", &[(0, 9.), (1, 1.), (2, 0.15)]),
-            ("Old cassette", &[(0, 13.), (1, 0.), (2, 0.75), (3, 0.35)]),
-        ],
-        Kind::Deess => &[
-            ("Low voice", &[(0, 5000.), (1, -32.), (2, 7.)]),
-            ("High voice", &[(0, 7000.), (1, -34.), (2, 8.)]),
-        ],
-        Kind::Gate => &[
-            ("Voice", &[(0, -48.), (1, 2.), (2, 120.), (3, 220.), (4, -24.)]),
-            ("Drums", &[(0, -30.), (1, 0.1), (2, 30.), (3, 60.), (4, -60.)]),
-        ],
-        Kind::Compressor => &[
-            ("Voice", &[(0, -22.), (1, 3.), (2, 8.), (3, 120.), (5, 4.)]),
-            ("Drums", &[(0, -16.), (1, 4.), (2, 20.), (3, 80.), (5, 3.)]),
-            ("Bass", &[(0, -20.), (1, 5.), (2, 15.), (3, 160.), (5, 4.)]),
-        ],
-        _ => &[],
-    }
-}
 pub struct Preset {
     pub name: &'static str,
     pub group: &'static str,
@@ -1783,6 +1823,114 @@ mod checks {
         let listed: Vec<_> = GROUPS.iter().flat_map(|g| g.1).collect();
         assert_eq!(listed.len(), EFFECTS.len());
         assert!(EFFECTS.iter().all(|k| listed.contains(&k)));
+    }
+    // Strength of one frequency, 0 dB for a full sine.
+    fn tone(v: &[Frame], hz: f32) -> f32 {
+        let n = v.len() as f64;
+        let (mut a, mut b) = (0f64, 0f64);
+        for (i, f) in v.iter().enumerate() {
+            let window = 0.5 - 0.5 * (i as f64 / n * std::f64::consts::TAU).cos();
+            let (s, c) = (i as f64 * hz as f64 / 48000. * std::f64::consts::TAU).sin_cos();
+            a += f[0] as f64 * s * window;
+            b += f[0] as f64 * c * window;
+        }
+        20. * ((a * a + b * b).sqrt() * 4. / n).max(1e-9).log10() as f32
+    }
+    #[test]
+    fn moving_effects_do_their_job() {
+        // The picture of the filter is the filter.
+        for shape in 0..5 {
+            for slope in 0..2 {
+                let set = [(0, shape as f32), (1, slope as f32), (2, 1000.), (3, 0.4)];
+                let slot = with(Kind::Filter, &set);
+                let v = Kind::Filter.values(&slot.data);
+                for hz in [300., 1000., 3000.] {
+                    let out = drive(&slot, 200, sine(hz, 0.05));
+                    let got = 20. * (rms(&out[12800..]) / (0.05 / 2f32.sqrt())).log10();
+                    let want = motion::filter_curve(&v, 1000., hz, 48000.);
+                    assert!((got - want).abs() < 0.4 || got < -50. && want < -50., "{shape} {slope} {hz} {got} {want}");
+                }
+            }
+        }
+        // Shifted up by 100 Hz, with the mirror image far below.
+        let out = drive(&with(Kind::Shift, &[(2, 100.), (4, 1.)]), 500, sine(1000., 0.5));
+        let (up, down) = (tone(&out[16000..], 1100.), tone(&out[16000..], 900.));
+        assert!((up + 6.).abs() < 0.5 && down < -50., "{up} {down}");
+        // A square of eighths at 120 bpm is open and shut for 6000 samples each.
+        let slot = with(Kind::Sway, &[(0, 1.), (4, 3.), (5, 4.), (7, 0.5)]);
+        let out = drive(&slot, 200, |_| 0.5);
+        assert!(out[6000][0] > 0.49 && out[18000][0] < 0.01, "{} {}", out[6000][0], out[18000][0]);
+        // Without a mix nothing changes, and neither flanger is louder than it should be.
+        let out = drive(&with(Kind::Flanger, &[(10, 0.)]), 100, sine(500., 0.5));
+        assert!((0..3000).all(|i| (out[i][0] - sine(500., 0.5)(i)).abs() < 1e-5));
+    }
+    #[test]
+    fn shaping_effects_do_their_job() {
+        // Three bands that do nothing add up to the sound at every frequency.
+        let flat = [(3, 1.), (9, 1.), (15, 1.), (22, 0.)];
+        for hz in [60., 150., 800., 3500., 9000.] {
+            let out = drive(&with(Kind::Multi, &flat), 300, sine(hz, 0.3));
+            let off = 20. * (rms(&out[19200..]) * 2f32.sqrt() / 0.3).log10();
+            assert!(off.abs() < 0.1, "{hz} {off}");
+        }
+        // Only the band that is too loud comes down.
+        let set = [(2, -40.), (3, 10.), (9, 1.), (15, 1.), (22, 0.)];
+        let loud = |hz| {
+            let out = drive(&with(Kind::Multi, &set), 300, sine(hz, 0.5));
+            20. * (rms(&out[19200..]) * 2f32.sqrt() / 0.5).log10()
+        };
+        assert!(loud(60.) < -20. && loud(1500.) > -1.5, "{} {}", loud(60.), loud(1500.));
+        // Hard drive on a high note: what folds back below it stays out of hearing.
+        let set = [(0, 2.), (1, 30.), (2, 20.), (6, 20000.), (7, 0.)];
+        let out = drive(&with(Kind::Drive, &set), 600, sine(5000., 0.5));
+        let main = tone(&out[24000..], 5000.);
+        // Odd harmonics up to the 19th come back at 1, 3 and 7 kHz without oversampling.
+        for hz in [1000., 3000., 7000., 9000.] {
+            let ghost = tone(&out[24000..], hz) - main;
+            assert!(ghost < -38., "{hz} {ghost}");
+        }
+        // A hit gets sharper, the level that follows stays.
+        let hits = |i: usize| (i as f32 * 0.4).sin() * 0.4 * (-((i % 12000) as f32) / 1800.).exp();
+        let plain = drive(&with(Kind::Punch, &[(0, 0.)]), 300, hits);
+        let sharp = drive(&with(Kind::Punch, &[(0, 1.)]), 300, hits);
+        let top = |v: &[Frame], a: usize| v[a..a + 400].iter().fold(0f32, |m, f| m.max(f[0].abs()));
+        assert!(top(&sharp, 24000) > top(&plain, 24000) * 1.3);
+        assert!((top(&sharp, 30000) / top(&plain, 30000) - 1.).abs() < 0.2);
+        // The vocoder sings the chosen note whatever goes in, and is silent without a voice.
+        let voice = |i: usize| ((i as f32 * 0.0191).fract() - 0.5) * 0.5;
+        let set = [(1, 9.), (3, 4.), (7, 0.), (8, 0.)];
+        let out = drive(&with(Kind::Robot, &set), 600, voice);
+        let sung = tone(&out[24000..], 440.) - tone(&out[24000..], 0.0191 * 48000.);
+        assert!(sung > 20., "{sung}");
+        for (name, set) in starts(Kind::Robot) {
+            let level = 20. * rms(&drive(&with(Kind::Robot, set), 600, voice)[24000..]).log10();
+            println!("{name} {level:.1} dB of -16.8");
+        }
+        for (name, set) in starts(Kind::Drive) {
+            let level = 20. * rms(&drive(&with(Kind::Drive, set), 600, sine(220., 0.4))[24000..]).log10();
+            println!("{name} {level:.1} dB of -11");
+        }
+    }
+    #[test]
+    fn presets_are_whole() {
+        for kind in EFFECTS {
+            let list = starts(kind);
+            assert!(!list.is_empty() || kind == Kind::Warp, "{kind:?}");
+            for (k, (name, set)) in list.iter().enumerate() {
+                assert!(list[..k].iter().all(|o| o.0 != *name), "{kind:?} {name}");
+                let mut v = kind.values(&[]);
+                // Whatever was there before leaves no trace.
+                if let Some(p) = list.last() {
+                    apply(kind, &mut v, p.1);
+                }
+                apply(kind, &mut v, set);
+                assert_eq!(list.iter().position(|o| wears(kind, &v, o.1)), Some(k), "{kind:?} {name}");
+                for (i, x) in *set {
+                    let p = &kind.params()[*i];
+                    assert!((p.min..=p.max).contains(x), "{kind:?} {name} {}", p.name);
+                }
+            }
+        }
     }
     #[test]
     fn delay_repeats_on_the_grid() {

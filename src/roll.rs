@@ -783,7 +783,8 @@ impl Studio {
             let q = rect(n);
             let on = selected(self, j);
             if q.intersects(grid) {
-                p.rect_filled(q, 3, col.gamma_multiply(0.5 + n.vel * 0.5));
+                let back = ui.visuals().extreme_bg_color;
+                p.rect_filled(q, 3, back.lerp_to_gamma(col, 0.5 + n.vel * 0.5));
                 p.rect_stroke(
                     q,
                     3,

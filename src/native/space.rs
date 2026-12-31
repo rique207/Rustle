@@ -112,6 +112,45 @@ impl Ring {
         ((2. * s + m + n) * u - 3. * s - 2. * m - n) * u * u + m * u + b
     }
 }
+// The same curve for many places at once. The processor does several of them in one step
+// when the samples are collected first.
+struct Taps<const M: usize> {
+    near: [[f32; M]; 4],
+    part: [f32; M],
+}
+impl<const M: usize> Taps<M> {
+    fn new() -> Self {
+        Self { near: [[0.; M]; 4], part: [0.; M] }
+    }
+    #[inline(always)]
+    fn take(&mut self, k: usize, ring: &Ring, back: f32) {
+        let back = back.clamp(1., ring.buf.len() as f32 - 4.);
+        let i = back as usize;
+        self.part[k] = back - i as f32;
+        let last = ring.buf.len() - 1;
+        let first = ring.at.wrapping_sub(i + 2) & last;
+        // Rarely the four samples lie across the end of the ring.
+        if let Some(&[d, c, b, a]) = ring.buf.get(first..first + 4).and_then(|s| s.first_chunk()) {
+            [self.near[0][k], self.near[1][k], self.near[2][k], self.near[3][k]] = [a, b, c, d];
+        } else {
+            for (n, to) in self.near.iter_mut().enumerate() {
+                to[k] = ring.get(i - 1 + n);
+            }
+        }
+    }
+    #[inline(always)]
+    fn read(&self) -> [f32; M] {
+        let mut out = [0.; M];
+        for k in 0..M {
+            let [a, b, c, d] = [self.near[0][k], self.near[1][k], self.near[2][k], self.near[3][k]];
+            let u = self.part[k];
+            let (m, n) = ((c - a) * 0.5, (d - b) * 0.5);
+            let s = b - c;
+            out[k] = ((2. * s + m + n) * u - 3. * s - 2. * m - n) * u * u + m * u + b;
+        }
+        out
+    }
+}
 // Smears a sound in time without changing its tone.
 struct Smear(Ring);
 impl Smear {
@@ -180,9 +219,10 @@ pub struct Hall {
     lines: [Ring; LINES],
     bass: [f32; LINES],
     body: [f32; LINES],
-    // Length of each path, its gain for lows, middle and highs, and the way it moves.
+    // Length of each path and the way it moves.
     len: [f32; LINES],
-    gain: [[f32; 3]; LINES],
+    // For lows, middle and highs.
+    gain: [[f32; LINES]; 3],
     sway: [f32; LINES],
     step: [f32; LINES],
     phase: f64,
@@ -195,7 +235,7 @@ pub struct Hall {
     // Fades out and in around a change of the room.
     door: f32,
     feed: f32,
-    poles: [f32; 4],
+    poles: [f32; 5],
     // An octave up, from two crossfaded readers that run at double speed.
     lift: Ring,
     lifted: f32,
@@ -215,7 +255,7 @@ impl Hall {
             bass: [0.; LINES],
             body: [0.; LINES],
             len: [0.; LINES],
-            gain: [[0.; 3]; LINES],
+            gain: [[0.; LINES]; 3],
             sway: [0.; LINES],
             step: [0.; LINES],
             phase: 0.,
@@ -227,7 +267,7 @@ impl Hall {
             mode: usize::MAX,
             door: 1.,
             feed: 0.,
-            poles: [0.; 4],
+            poles: [0.; 5],
             lift: Ring::new(long(0.13)),
             lifted: 0.,
             dull: [0.; 2],
@@ -253,11 +293,14 @@ impl Hall {
             let t = a * (b / a).powf((i as f32 + off * 0.7) / 15.6);
             self.len[i] = t * sr;
             let lose = |seconds: f32| 10f32.powf(-3. * t * v[hall::SIZE] / seconds);
-            self.gain[i] = if frozen {
+            let gain = if frozen {
                 [0.99999; 3]
             } else {
                 [lose(decay * v[hall::BASS]), lose(decay), lose(decay * 0.24)]
             };
+            for (to, g) in self.gain.iter_mut().zip(gain) {
+                to[i] = g;
+            }
             energy += lose(decay).powi(2) / LINES as f32;
         }
         // A longer tail is a little louder, not many times louder.
@@ -267,6 +310,7 @@ impl Hall {
             pole(v[hall::DAMP].min(place.bright), sr),
             pole(v[hall::LOW], sr),
             pole(v[hall::HIGH].min(sr * 0.45), sr),
+            pole(5200., sr),
         ];
     }
     // Returns only the wet signal.
@@ -304,9 +348,13 @@ impl Hall {
         if loud > 0. {
             let far = place.first * self.size * sr;
             for k in 0..2 {
-                for (n, (at, g)) in FIRST[k].iter().enumerate() {
+                let mut taps = Taps::<7>::new();
+                for (n, (at, _)) in FIRST[k].iter().enumerate() {
                     let side = if n % 3 == 1 { 1 - k } else { k };
-                    early[k] += self.pre[side].read(self.late + 1. + at * far) * g;
+                    taps.take(n, &self.pre[side], self.late + 1. + at * far);
+                }
+                for (s, (_, g)) in taps.read().iter().zip(&FIRST[k]) {
+                    early[k] += s * g;
                 }
                 early[k] *= loud * 0.75;
             }
@@ -337,13 +385,20 @@ impl Hall {
         }
         self.tick -= 1;
         let mut out = [0f32; LINES];
+        let mut taps = Taps::<LINES>::new();
         for i in 0..LINES {
             self.sway[i] += self.step[i];
-            let s = self.lines[i].read(self.len[i] * self.size + self.sway[i] + 1.);
-            let [lo, mid, hi] = self.gain[i];
-            self.bass[i] = snap(self.bass[i] + self.poles[0] * (s - self.bass[i]));
-            self.body[i] = snap(self.body[i] + self.poles[1] * (s - self.body[i]));
-            out[i] = s * hi + self.body[i] * (mid - hi) + self.bass[i] * (lo - mid);
+            taps.take(i, &self.lines[i], self.len[i] * self.size + self.sway[i] + 1.);
+        }
+        let heard = taps.read();
+        let [low, high, ..] = self.poles;
+        for i in 0..LINES {
+            let s = heard[i];
+            self.bass[i] = snap(self.bass[i] + low * (s - self.bass[i]));
+            self.body[i] = snap(self.body[i] + high * (s - self.body[i]));
+            out[i] = s * self.gain[2][i]
+                + self.body[i] * (self.gain[1][i] - self.gain[2][i])
+                + self.bass[i] * (self.gain[0][i] - self.gain[1][i]);
         }
         // Each side hears every path, with signs that leave the two sides unrelated.
         let mut wet = [0f32; 2];
@@ -355,19 +410,22 @@ impl Hall {
         let mut m = out;
         let mut half = LINES / 2;
         while half > 0 {
-            for a in 0..LINES {
-                if a & half == 0 {
-                    let (p, q) = (m[a], m[a + half]);
-                    (m[a], m[a + half]) = (p + q, p - q);
+            for pair in m.chunks_exact_mut(half * 2) {
+                let (a, b) = pair.split_at_mut(half);
+                for (p, q) in a.iter_mut().zip(b) {
+                    (*p, *q) = (*p + *q, *p - *q);
                 }
             }
             half /= 2;
         }
-        for i in 0..LINES {
-            self.lines[i].push(guard(m[i] * 0.25 + y[i % 2]));
+        for (i, v) in m.iter_mut().enumerate() {
+            *v = *v * 0.25 + y[i % 2];
+        }
+        for (line, v) in self.lines.iter_mut().zip(m) {
+            line.push(guard(v));
         }
         if shine > 0. || self.lifted != 0. {
-            let c = pole(5200., sr);
+            let c = self.poles[4];
             self.dull[0] = snap(self.dull[0] + c * ((wet[0] + wet[1]) * 0.35 - self.dull[0]));
             self.dull[1] = snap(self.dull[1] + c * (self.dull[0] - self.dull[1]));
             self.lift.push(self.dull[1]);

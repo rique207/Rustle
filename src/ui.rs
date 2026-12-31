@@ -41,6 +41,31 @@ pub fn sub(ui: &Ui) -> Color32 {
     };
     crate::backdrop::quiet(c, ui.visuals().text_color())
 }
+// The tempo of the last taps. A pause starts over.
+fn tapped(taps: &mut Vec<f64>, now: f64) -> Option<f32> {
+    if taps.last().is_some_and(|t| now - t > 2.5) {
+        taps.clear();
+    }
+    taps.push(now);
+    if taps.len() > 9 {
+        taps.remove(0);
+    }
+    let beats = taps.len() - 1;
+    let span = now - taps[0];
+    // Two taps are too few to tell a tempo from a double-click.
+    (beats >= 2 && span > 0.).then(|| {
+        let bpm = 60. * beats as f64 / span;
+        ((bpm * 2.).round() / 2.).clamp(20., 400.) as f32
+    })
+}
+#[test]
+fn taps_give_the_tempo() {
+    let mut taps = vec![];
+    let list: Vec<_> = (0..12).map(|i| tapped(&mut taps, i as f64 * 0.5 + (i % 2) as f64 * 0.004)).collect();
+    assert_eq!(list[..2], [None, None]);
+    assert!(list[4..].iter().all(|v| (v.unwrap() - 120.).abs() <= 0.5));
+    assert_eq!(tapped(&mut taps, 60.), None);
+}
 pub fn txt(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(calm(s)).color(sub(ui)).size(12.));
 }
@@ -401,7 +426,23 @@ impl Studio {
                         self.changed = true;
                     }
                 });
-                txt(ui, " bpm");
+                let word = Label::new(RichText::new(" bpm").color(sub(ui)).size(12.)).sense(Sense::click());
+                let tap = ui
+                    .add(word)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Click here in time with the music to set the tempo");
+                if tap.clicked() && !self.recording() {
+                    let now = ui.input(|i| i.time);
+                    let id = Id::new("tap-tempo");
+                    let mut taps = ui.data(|d| d.get_temp::<Vec<f64>>(id)).unwrap_or_default();
+                    if let Some(bpm) = tapped(&mut taps, now) {
+                        self.p.bpm = bpm;
+                        self.pause_for_edit();
+                        self.seek(self.head);
+                        self.changed = true;
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, taps));
+                }
                 if width > 1000. {
                     ui.add_space(12.);
                     for (glyph, hint, redo) in [
@@ -441,7 +482,47 @@ impl Studio {
                         }
                     }
                 }
+                if width > 1180. {
+                    self.load_meter(ui);
+                }
         });
+    }
+    // How much of its time the audio engine needs, like the CPU meter of other programs.
+    fn load_meter(&self, ui: &mut Ui) {
+        let Some(a) = &self.a else { return };
+        let frames = a.state.block_frames.load(Relaxed);
+        let now = if self.playing() && frames > 0 {
+            a.state.render_us.load(Relaxed) as f32 * a.hz as f32 / (frames as f32 * 1e6)
+        } else {
+            0.
+        };
+        let id = Id::new("audio-load");
+        // Quick to rise and slow to fall, so that a short peak can be read.
+        let old = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
+        let v = old + (now - old) * if now > old { 0.2 } else { 0.04 };
+        ui.data_mut(|d| d.insert_temp(id, v));
+        ui.add_space(12.);
+        let (r, b) = ui.allocate_exact_size(vec2(92., 30.), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, 8, ui.visuals().extreme_bg_color);
+        let c = level_color(if v > 0.85 { 1. } else if v > 0.6 { 0.7 } else { 0. });
+        p.text(r.left_center() + vec2(9., 0.), Align2::LEFT_CENTER, "CPU", FontId::proportional(10.5), sub(ui));
+        let rail = Rect::from_center_size(pos2(r.left() + 45., r.center().y), vec2(20., 5.));
+        p.rect_filled(rail, 2, sub(ui).gamma_multiply(0.25));
+        if v > 0.02 {
+            p.rect_filled(rail.with_max_x(rail.left() + rail.width() * v.min(1.)), 2, c);
+        }
+        p.text(
+            r.right_center() - vec2(8., 0.),
+            Align2::RIGHT_CENTER,
+            format!("{:.0}%", (v * 100.).min(100.)),
+            FontId::monospace(11.),
+            ui.visuals().text_color(),
+        );
+        let late = a.state.overruns.load(Relaxed);
+        b.on_hover_text(format!(
+            "Time the sound needs of what it has  ·  {late} late blocks\nIf it gets close to 100%, raise the buffer in Settings > Audio"
+        ));
     }
     fn record_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);

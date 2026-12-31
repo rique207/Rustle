@@ -1,12 +1,13 @@
 // Vault: a sampler that plays whole instruments made of many samples. Zones tell which
 // sample answers to which keys and velocities. Instruments come from the shelf, from a
 // folder of samples or from an SFZ file.
+use crate::native::Cut;
 use super::{param, shelf, snap, Param, Scale::*};
 use crate::project::{err, Frame, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    f32::consts::{PI, TAU},
+    f32::consts::TAU,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering::Relaxed},
@@ -539,6 +540,7 @@ struct Voice {
     leave: f32,
     going: bool,
     z: [[f32; 2]; 2],
+    cut: Cut,
 }
 #[derive(Default, Clone, Copy)]
 struct Coeff {
@@ -733,6 +735,7 @@ impl Vault {
                 leave: 1.,
                 going: false,
                 z: [[0.; 2]; 2],
+                cut: Default::default(),
             });
         }
     }
@@ -782,6 +785,7 @@ impl Vault {
             }
             let data = &o.sample.frames;
             let (i, u) = (o.pos as usize, o.pos.fract() as f32);
+            let inside = !back && i > 0 && o.span.is_none_or(|(_, b)| i + 2 < b as usize);
             let at = |i: usize| -> Frame {
                 if back {
                     data.len().checked_sub(i + 1).map_or([0.; 2], |i| data[i])
@@ -793,7 +797,11 @@ impl Vault {
                 Some((a, b)) if i >= b as usize => at(i - (b - a) as usize),
                 _ => at(i),
             };
-            let (p0, p1, p2, p3) = (at(i.saturating_sub(1)), at(i), after(i + 1), after(i + 2));
+            // Almost always the four samples stand side by side.
+            let (p0, p1, p2, p3) = match data.get(i.wrapping_sub(1)..i + 3) {
+                Some(&[a, b, c, d]) if inside => (a, b, c, d),
+                _ => (at(i.saturating_sub(1)), at(i), after(i + 1), after(i + 2)),
+            };
             let mut y = [0f32; 2];
             for ch in 0..2 {
                 let (a, b, d, e) = (p0[ch], p1[ch], p2[ch], p3[ch]);
@@ -815,8 +823,8 @@ impl Vault {
             }
             if filtered {
                 o.sweep -= o.sweep * c.sweep;
-                let hz = v[CUTOFF] * o.open * (v[SWEEP] * o.sweep * 6.).exp2();
-                let g = (PI * hz.clamp(30., sr * 0.42) / sr).tan();
+                let up = if v[SWEEP] > 0. { (v[SWEEP] * o.sweep * 6.).exp2() } else { 1. };
+                let g = o.cut.at((v[CUTOFF] * o.open * up).clamp(30., sr * 0.42), sr);
                 let a1 = 1. / (1. + g * (g + k));
                 for ch in 0..2 {
                     let v3 = y[ch] - o.z[ch][1];

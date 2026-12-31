@@ -1008,6 +1008,7 @@ fn perf_engine() {
         p
     };
     for (name, p) in [
+        ("demo song", crate::demo::song()),
         ("synth 60 tracks", synth),
         ("audio 40 tracks", audio(40, &|_, _| {})),
         ("audio 40 pitched", audio(40, &|i, t| t.pitch = 1. + (i % 5) as f32)),
@@ -1260,12 +1261,16 @@ fn perf_effects() {
         let mut unit = crate::native::Unit::new(&slot, 48000., 120.).unwrap();
         let start = std::time::Instant::now();
         let mut buf = [[0f32; 2]; crate::host::N];
+        let mut hash = 0xcbf29ce484222325u64;
         for block in sound.chunks_exact(crate::host::N) {
             buf.copy_from_slice(block);
             unit.process(&slot, &mut buf, 0.);
+            for v in buf.iter().flatten() {
+                hash = (hash ^ v.to_bits() as u64).wrapping_mul(0x100000001b3);
+            }
         }
         let share = start.elapsed().as_secs_f64() / 4.;
-        println!("{:20} {:.2}% of one core", kind.info().1, share * 100.);
+        println!("{:20} {:.2}% of one core  {hash:016x}", kind.info().1, share * 100.);
     }
 }
 #[test]
@@ -1309,5 +1314,61 @@ fn perf_window() {
             }
         }
         println!("{name:14} layout {:.2?}  triangles {:.2?}  {shapes} shapes", spent[0] / 179, spent[1] / 179);
+    }
+}
+// Which track and which effect of a song needs the time.
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_song() {
+    let p = crate::demo::song();
+    let time = |p: &Project| {
+        let (_, all, worst) = digest(p, 480_000);
+        (all.as_secs_f64() * 10., worst.as_secs_f64() * 1000.)
+    };
+    let mut one = p.clone();
+    println!("whole song {:.1?}", time(&one));
+    for t in &mut one.tracks {
+        t.clips.clear();
+        t.inserts.clear();
+    }
+    println!("no tracks {:.1?}", time(&one));
+    one.bus.inserts.clear();
+    println!("no master {:.1?}", time(&one));
+    let mut e = Engine::new(&one, 48000);
+    for second in 0..6u64 {
+        let start = std::time::Instant::now();
+        for i in 0..48000 {
+            e.frame(second * 48000 + i, false);
+        }
+        println!("no: second {second}: {:.1?}", start.elapsed());
+    }
+    for t in &mut one.tracks {
+        t.instrument = None;
+    }
+    println!("no instruments {:.1?}", time(&one));
+    let mut e = Engine::new(&p, 48000);
+    let mut slow = vec![];
+    for b in 0..3000u64 {
+        let start = std::time::Instant::now();
+        for i in 0..crate::host::N as u64 {
+            e.frame(b * crate::host::N as u64 + i, false);
+        }
+        slow.push((start.elapsed(), b));
+    }
+    slow.sort();
+    println!("slowest whole {:.1?}  middle {:.1?}", &slow[2992..], slow[1500]);
+    for i in 0..p.tracks.len() {
+        one.tracks = p.tracks.clone();
+        for (k, t) in one.tracks.iter_mut().enumerate() {
+            if k != i {
+                t.clips.clear();
+                t.inserts.clear();
+            }
+        }
+        let (all, worst) = time(&one);
+        let t = &p.tracks[i];
+        let names: Vec<_> = t.inserts.iter().map(|s| s.name.as_str()).collect();
+        let inst = t.instrument.as_ref().map_or("", |s| s.name.as_str());
+        println!("{:14} {all:5.1}%  worst {worst:5.2} ms  {inst}  {names:?}", t.name);
     }
 }

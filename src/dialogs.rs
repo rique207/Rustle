@@ -775,6 +775,7 @@ impl Studio {
                                 ("Up  Down", "Transpose, Ctrl for an octave"),
                                 ("Shift + Up/Down", "Move notes to another track"),
                                 ("Alt + wheel", "Key height"),
+                                ("Tools menu", "Strum, arpeggio, chop, flip"),
                             ],
                         ),
                     ],
@@ -799,13 +800,14 @@ impl Studio {
                                 ("Alt + drag", "Move freely"),
                                 ("Top corners", "Fade in and out"),
                                 ("Bottom handle", "Clip volume"),
-                                ("Double-click", "Open the audio or the notes"),
+                                ("Double-click", "Open the Inspector or the notes"),
                             ],
                         ),
                         (
                             "Tracks",
                             &[
                                 ("@rename", "Name and color"),
+                                ("Double-click", "Open the Inspector"),
                                 ("Alt + arrows", "Reorder"),
                                 ("@delete", "Remove selected track"),
                                 ("Mixer arrow", "Send, right-click for more"),

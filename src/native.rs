@@ -907,6 +907,18 @@ struct Voice {
     rising: bool,
     filter: f32,
     ic: [[f32; 2]; 2],
+    cut: Cut,
+}
+// The tangent that a filter needs, worked out again only when its frequency moves.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Cut(f32, f32);
+impl Cut {
+    fn at(&mut self, hz: f32, sr: f32) -> f32 {
+        if hz != self.0 {
+            *self = Self(hz, (PI * hz / sr).tan());
+        }
+        self.1
+    }
 }
 struct Flux {
     voices: Vec<Voice>,
@@ -987,6 +999,7 @@ impl Flux {
             rising: true,
             filter: 1.,
             ic: [[0.; 2]; 2],
+            cut: Default::default(),
         });
     }
     fn off(&mut self, key: u8) {
@@ -1045,8 +1058,12 @@ impl Flux {
                 extra += (TAU * o.sub).sin() * v[6];
             }
             // Topology-preserving low-pass, stable while the cutoff moves.
-            let open = (v[11] * o.filter * 7. + lfo * v[19] * 2.).exp2();
-            let g = (PI * (v[9] * open).min(sr * 0.42) / sr).tan();
+            let open = if v[11] > 0. || v[19] > 0. {
+                (v[11] * o.filter * 7. + lfo * v[19] * 2.).exp2()
+            } else {
+                1.
+            };
+            let g = o.cut.at((v[9] * open).min(sr * 0.42), sr);
             let k = 2. - 1.9 * v[10];
             let a1 = 1. / (1. + g * (g + k));
             let gain = o.amp * o.vel * 0.3;
@@ -1147,6 +1164,18 @@ impl Unit {
         let kind = Kind::of(&slot.path)?;
         let base = kind.values(&slot.data);
         let lag = kind.latency(sr as u32);
+        // Longest gap between two repeats, before a silent effect may sleep.
+        let tail = (sr * if kind == Kind::Warp {
+            480. / bpm
+        } else if kind == Kind::Delay {
+            (240. / bpm).max(2.) * 2.3 + 0.5
+        } else if matches!(kind, Kind::Flux | Kind::Vault) {
+            240. / bpm + 0.5
+        } else {
+            0.5
+        }) as usize;
+        // Nothing has sounded in these yet, so they wait for the first note.
+        let asleep = matches!(kind, Kind::Flux | Kind::Vault | Kind::Reverb | Kind::Delay);
         Some(Self {
             now: base.clone(),
             goal: base.clone(),
@@ -1183,17 +1212,8 @@ impl Unit {
             dry: Line::new(if lag > 0 { lag + 3 } else { 0 }),
             key: [0.; N],
             duck: 0.,
-            quiet: 0,
-            // Longest gap between two repeats, before a silent effect may sleep.
-            tail: (sr * if kind == Kind::Warp {
-                480. / bpm
-            } else if kind == Kind::Delay {
-                (240. / bpm).max(2.) * 2.3 + 0.5
-            } else if matches!(kind, Kind::Flux | Kind::Vault) {
-                240. / bpm + 0.5
-            } else {
-                0.5
-            }) as usize,
+            quiet: if asleep { tail + 1 } else { 0 },
+            tail,
             ready: false,
         })
     }
@@ -1333,7 +1353,14 @@ impl Unit {
             return;
         }
         let silent = frames.iter().all(|f| *f == [0.; 2]);
-        if silent && self.quiet > self.tail {
+        // Without its own delay an instrument has nothing left to say much sooner.
+        let echoes = match self.kind {
+            Kind::Flux => self.now[21] > 0.,
+            Kind::Vault => self.now[vault::DELAY] > 0.,
+            _ => true,
+        };
+        let tail = if echoes { self.tail } else { (self.sr * 0.4) as usize };
+        if silent && self.quiet > tail {
             slot.scope.level.store(0, Relaxed);
             if matches!(self.dsp, Dsp::Limiter(_) | Dsp::Reverb(_) | Dsp::Delay(_)) {
                 slot.scope.bands[..2].iter().for_each(|b| b.store(0, Relaxed));

@@ -367,8 +367,8 @@ impl Studio {
                 );
             }
         });
+        let mut scan = false;
         group(ui, "DEVICE", |ui| {
-            let mut scan = false;
             let before = self.audio_draft.0;
             field(ui, "Driver", "", |ui| {
                 scan = ui
@@ -390,18 +390,10 @@ impl Studio {
                     self.audio_draft = (backend, String::new(), String::new(), 0)
                 }
                 self.inputs = driver::devices(backend, true).unwrap_or_default();
-                self.outputs = driver::devices(backend, false).unwrap_or_else(|e| {
-                    self.status = e;
-                    vec![]
-                });
-                self.status = if backend != 4 && self.outputs.is_empty() {
-                    "No compatible outputs. Check your driver.".into()
-                } else {
-                    "Choose your devices, then apply.".into()
-                };
+                self.outputs = driver::devices(backend, false).unwrap_or_default();
             }
             if backend == 4 {
-                ui.weak("Silent playback, without any hardware.");
+                ui.weak("No sound comes out. Lasts until Rustle is closed.");
             } else {
                 field(ui, "Output", "", |ui| {
                     pick(
@@ -445,21 +437,63 @@ impl Studio {
                     });
             });
         });
-        ui.horizontal(|ui| {
-            if ui
-                .enabled_button(!self.recording(), Button::new("Apply audio settings"))
-                .clicked()
-            {
-                self.apply_audio();
-            }
-            if self.status != "Ready" {
-                ui.add(Label::new(RichText::new(&self.status).color(sub(ui))).truncate());
-            }
-        });
+        self.settle_audio(scan);
+        if self.recording() {
+            ui.weak("Stop recording to change the audio device.");
+        } else if let Some(e) = &self.audio_error {
+            ui.colored_label(PAL[7], e);
+        }
     }
-    pub fn apply_audio(&mut self) {
+    // Every change is used at once. One that does not work goes back to the last that did.
+    pub fn settle_audio(&mut self, retry: bool) {
+        let prefs = (
+            self.prefs.driver,
+            self.prefs.output.clone(),
+            self.prefs.input.clone(),
+            self.prefs.buf,
+        );
+        if self.audio_draft == prefs && !(retry && self.a.is_none()) {
+            return;
+        }
+        if self.recording() {
+            self.audio_draft = prefs;
+            return;
+        }
+        let d = &mut self.audio_draft;
+        if d.0 == 1 && !d.2.is_empty() {
+            // ASIO needs one device for both directions.
+            if d.1 != prefs.1 {
+                d.2 = d.1.clone();
+            } else if d.2 != prefs.2 {
+                d.1 = d.2.clone();
+            }
+        }
+        let name = driver::NAMES[self.audio_draft.0];
+        self.audio_error = self
+            .apply_audio()
+            .err()
+            .map(|e| format!("{name} could not be used: {e}"));
+        if self.audio_error.is_some() {
+            if self.audio_draft.0 != prefs.0 {
+                self.inputs = driver::devices(prefs.0, true).unwrap_or_default();
+                self.outputs = driver::devices(prefs.0, false).unwrap_or_default();
+            }
+            self.audio_draft = prefs;
+        }
+    }
+    pub fn apply_audio(&mut self) -> project::Result<()> {
         let (driver, out, input, buf) = self.audio_draft.clone();
         let exclusive = self.prefs.driver == 1;
+        // The new output carries on where the old one was.
+        let old = self.a.as_ref().map(|a| {
+            let s = &a.state;
+            (
+                s.run.load(Relaxed),
+                s.looping.load(Relaxed),
+                s.metro.load(Relaxed),
+                s.origin.load(Relaxed) as f64 / a.hz as f64,
+            )
+        });
         if exclusive {
             self.a = None;
         }
@@ -470,16 +504,24 @@ impl Studio {
                     (self.head * 15. * a.hz as f32 / self.p.bpm) as u64 + 1,
                     Relaxed,
                 );
+                if let Some((run, looping, metro, origin)) = old {
+                    a.state.looping.store(looping, Relaxed);
+                    a.state.metro.store(metro, Relaxed);
+                    a.state.origin.store((origin * a.hz as f64) as u64, Relaxed);
+                    a.state.run.store(run, Relaxed);
+                }
                 self.a = Some(a);
+                self.sync = true;
                 self.prefs.driver = driver;
                 self.prefs.output = out;
                 self.prefs.input = input;
                 self.prefs.buf = buf;
-                self.status = "Audio settings applied".into();
-                self.persist();
+                if !cfg!(test) {
+                    self.persist();
+                }
+                Ok(())
             }
             Err(e) => {
-                self.status = e;
                 if exclusive {
                     self.a = Audio::configured(
                         &self.p,
@@ -490,6 +532,7 @@ impl Studio {
                     )
                     .ok();
                 }
+                Err(e)
             }
         }
     }

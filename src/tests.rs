@@ -118,6 +118,33 @@ fn released_demo_roundtrip() {
     assert_eq!(restored.title,original.title);
 }
 #[test]
+fn silent_playback_is_not_remembered() {
+    let mut p: super::Prefs = serde_json::from_str(r#"{"driver":4,"buf":2048}"#).unwrap();
+    p.wake();
+    assert_eq!((p.driver, p.buf), (0, 0));
+    let mut p: super::Prefs = serde_json::from_str(r#"{"driver":2,"buf":512}"#).unwrap();
+    p.wake();
+    assert_eq!((p.driver, p.buf), (2, 512));
+}
+#[test]
+fn audio_changes_apply_at_once() {
+    let mut s = super::Studio::new(None);
+    let old = &s.a.as_ref().unwrap().state;
+    old.run.store(true, Relaxed);
+    old.looping.store(true, Relaxed);
+    s.audio_draft.3 = 512;
+    s.settle_audio(false);
+    assert_eq!((s.prefs.buf, s.audio_error.is_none()), (512, true));
+    // The song keeps playing on the new output.
+    assert!(s.playing());
+    assert!(s.a.as_ref().unwrap().state.looping.load(Relaxed));
+    // A device that does not exist leaves the working one in place.
+    s.audio_draft = (2, "Not a real device".into(), String::new(), 0);
+    s.settle_audio(false);
+    assert!(s.audio_error.is_some() && s.a.is_some());
+    assert_eq!((s.prefs.driver, s.audio_draft.0, s.audio_draft.3), (4, 4, 512));
+}
+#[test]
 fn dummy_transport() {
     let p = Project::demo();
     let mut a = Audio::configured(&p, 4, "", "", 256).unwrap();

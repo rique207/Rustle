@@ -3,6 +3,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn home() -> PathBuf {
+    // Builds that take pictures must never touch the settings and autosaves of a real user.
+    if cfg!(feature = "png") {
+        return std::env::temp_dir().join("RustlePictures");
+    }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(if VERSION.contains('-') { "RustlePreview" } else { "Rustle" })
 }
 fn get(url: &str) -> Result<Vec<u8>> {

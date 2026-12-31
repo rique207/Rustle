@@ -83,6 +83,17 @@ struct Prefs {
     // Shortcuts that differ from the original ones.
     keys: binds::Binds,
 }
+impl Prefs {
+    // Silent playback lasts for one session. Remembered, it looks like broken sound.
+    fn wake(&mut self) {
+        if self.driver == 4 {
+            self.driver = 0;
+            self.buf = 0;
+            self.output.clear();
+            self.input.clear();
+        }
+    }
+}
 // Starts the plug-ins of a file that was just read. Returns the names of those that failed.
 fn revive(p: &mut Project, hz: u32, note: &dyn Fn(String)) -> Vec<String> {
     let mut failed = vec![];
@@ -166,6 +177,7 @@ struct Studio {
     browser: library::Browser,
     config_tab: usize,
     audio_draft: (usize, String, String, u32),
+    audio_error: Option<String>,
     notice: Option<String>,
     outcome: Option<Result<String>>,
     export_path: PathBuf,
@@ -248,6 +260,7 @@ impl Studio {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        prefs.wake();
         if cfg!(test) || cfg!(feature = "png") {
             prefs.driver = 4;
             prefs.input.clear();
@@ -296,6 +309,7 @@ impl Studio {
             midi: keys::Inputs::default(),
             browser: Default::default(),
             config_tab: 0,
+            audio_error: None,
             audio_draft: (
                 prefs.driver,
                 prefs.output.clone(),

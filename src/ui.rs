@@ -771,7 +771,7 @@ impl eframe::App for Studio {
             if i == 11 && std::env::var_os("RUSTLE_TOUR").is_some() {
                 // Silent output, so that taking pictures makes no sound.
                 self.audio_draft.0 = 4;
-                self.apply_audio();
+                let _ = self.apply_audio();
             }
             if i == 12 {
                 let mut demo = Project::arrangement();

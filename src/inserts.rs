@@ -9,7 +9,6 @@ pub struct Rack {
     params: Vec<(u32, String, f64)>,
     params_for: Option<(usize, usize, usize)>,
     pub touched: Option<crate::automation::Touched>,
-    pub watched: Option<Instant>,
     pub master: bool,
     pub replace: Option<(usize, usize)>,
 
@@ -37,8 +36,7 @@ pub struct Rack {
     // Reload in the background without opening the editor.
     pub quiet: bool,
     pub checked: Option<Instant>,
-    // Error count per plugin at the last check, and recent restarts per file.
-    pub health: std::collections::HashMap<usize, u32>,
+    // Recent restarts per file.
     pub restarts: std::collections::HashMap<PathBuf, (u8, Instant)>,
 }
 fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
@@ -369,28 +367,16 @@ impl Studio {
         }
         self.fx.checked = Some(Instant::now());
         let mut dead = None;
-        let mut health = std::collections::HashMap::new();
         for i in (0..self.p.tracks.len()).chain([usize::MAX]) {
             let Some(t) = self.p.channel(i) else { continue };
             let slots = t.inserts.iter().enumerate();
             for (j, slot) in slots.chain(t.instrument.iter().map(|s| (crate::panels::SYNTH, s))) {
-                let Some(live) = &slot.live else { continue };
-                let id = std::sync::Arc::as_ptr(live) as usize;
-                let errors = slot.errors.load(Relaxed);
-                let before = self.fx.health.get(&id).copied().unwrap_or(errors);
-                health.insert(id, errors);
-                if errors.wrapping_sub(before) > 20 {
-                    // A stuck audio connection is only noticed by the next command.
-                    if let Ok(plug) = live.try_lock() {
-                        plug.latency_samples();
-                    }
-                }
+                if slot.live.is_none() { continue; }
                 if dead.is_none() && slot.disconnected() {
                     dead = Some((i, j, slot.path.clone(), slot.name.clone()));
                 }
             }
         }
-        self.fx.health = health;
         let Some((i, j, path, name)) = dead else {
             return;
         };
@@ -1068,7 +1054,7 @@ impl Studio {
                     );
                     let key = (i, j, std::sync::Arc::as_ptr(&live) as usize);
                     if !editor && self.fx.params_for != Some(key) {
-                        if let Ok(plug) = live.try_lock() {
+                        if let Ok(mut plug) = live.control.try_lock() {
                             if let Ok(list) = plug.get_parameters() {
                                 self.fx.params = list
                                     .into_iter()
@@ -1095,7 +1081,7 @@ impl Studio {
                                     }
                                 });
                                 if response.changed() {
-                                    if let Ok(mut plug) = live.lock() {
+                                    if let Ok(mut plug) = live.control.lock() {
                                         if let Err(e) = plug.set_parameter(*id, *v) {
                                             self.notice = Some(err(e));
                                         } else {
@@ -1136,7 +1122,7 @@ impl Studio {
                         self.fx.window = Some(w);
                         self.dirty = true
                     }
-                    Err(_) if live.lock().map_or(true, |p| p.isolation_pid().is_none()) => {
+                    Err(_) if live.control.lock().map_or(true, |p| p.isolation_pid().is_none()) => {
                         self.fx.editing = None;
                         self.notice = Some(
                             "The plugin closed while opening its window. It restarts with its last saved settings."
@@ -1233,7 +1219,12 @@ fn a_late_block_does_not_lose_the_plugin() {
     };
     s.p.tracks[0].inserts.push(slot);
     s.watch_plugins();
-    assert!(run(&s.p.tracks[0].inserts[0]) > 20);
+    // A terminal IPC deadline now marks the insert offline on the first failure.
+    // Later blocks must pass through without repeatedly calling the dead helper.
+    let timed_out = &s.p.tracks[0].inserts[0];
+    assert_eq!(run(timed_out), 1);
+    assert!(timed_out.disconnected());
+    assert_eq!(run(timed_out), 1);
     for _ in 0..200 {
         s.watch_plugins();
         s.collect_insert();
@@ -1274,7 +1265,7 @@ fn a_stopped_instrument_comes_back() {
     assert_eq!(s.fx.editing.take(), Some((0, crate::panels::SYNTH)));
     let pid = {
         let slot = s.p.tracks[0].instrument.as_ref().unwrap();
-        let live = slot.live.as_ref().unwrap().lock().unwrap();
+        let live = slot.live.as_ref().unwrap().control.lock().unwrap();
         live.isolation_pid().unwrap()
     };
     let ended = std::process::Command::new("taskkill")

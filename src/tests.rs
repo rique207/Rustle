@@ -80,8 +80,8 @@ fn synth_path() {
 }
 fn p_inputs(path: &std::path::Path) -> u32 {
     let slot = crate::host::Insert::load_role(path, 48000, &[], true).unwrap();
-    let live = slot.live.as_ref().unwrap().lock().unwrap();
-    live.info().audio_inputs
+    let live = slot.live.as_ref().unwrap().control.lock().unwrap();
+    live.info.audio_inputs
 }
 #[test]
 fn settings_and_export_dialogs() {
@@ -454,7 +454,7 @@ fn external_chain() {
     let dry = wav(&w, p.bpm, 0.).unwrap();
     let mut fx = crate::host::Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
     if fx.name.contains("Kotelnikov") || fx.name.contains("RCompressor") {
-        let mut plug = fx.live.as_ref().unwrap().lock().unwrap();
+        let mut plug = fx.live.as_ref().unwrap().control.lock().unwrap();
         for p in plug.get_parameters().unwrap() {
             println!("{} {} {}", p.id, p.name, p.value);
             let name = p.name.to_lowercase();
@@ -483,7 +483,7 @@ fn external_chain() {
     *slot = crate::host::Insert::load(&slot.path, 48000, &slot.data).unwrap();
     slot.curves = curves;
     if slot.name.contains("RCompressor") {
-        let plug = slot.live.as_ref().unwrap().lock().unwrap();
+        let mut plug = slot.live.as_ref().unwrap().control.lock().unwrap();
         for p in plug.get_parameters().unwrap() {
             println!("Restored {} {}", p.name, p.value);
         }
@@ -541,7 +541,7 @@ fn editor_open() {
     let fx = crate::host::Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
     let win = crate::host::Editor::open(fx.live.unwrap()).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(5));
-    let size = win.0.lock().unwrap().get_editor_size().unwrap();
+    let size = win.0.control.lock().unwrap().get_editor_size().unwrap();
     println!("size {size:?}");
     assert!(size.0 > 100);
 }
@@ -1197,4 +1197,50 @@ fn the_wheel_turns_knobs() {
         offset = frame(knob, -1., false, &mut a, &mut b, 0.02).0;
     }
     assert!(offset > 10. && held == (a, b), "{offset} {held:?} {a} {b}");
+}
+
+
+// Optional integration test. RUSTLE_TEST_CHAIN is a semicolon-separated list
+// of installed effects. Exercise both track and master inserts in real time.
+#[test]
+#[ignore = "VST3 local"]
+fn realtime_insert_chain() {
+    use crate::host::{Editor, Insert, N};
+    use std::time::{Duration, Instant};
+    let mut p = Project::blank();
+    let mut track = Track::sample("Signal".into(), perf_audio(6), 48000, p.bpm, 0.);
+    for path in std::env::split_paths(&std::env::var_os("RUSTLE_TEST_CHAIN").unwrap()) {
+        track.inserts.push(Insert::load(&path, 48000, &[]).unwrap());
+    }
+    assert!(track.inserts.len() >= 2);
+    p.bus.inserts.push(track.inserts.pop().unwrap());
+    p.tracks.push(track);
+    let mut engine = Engine::new(&p, 48000);
+    let live = p.tracks[0].inserts[0].live.clone().unwrap();
+    let _editor = Editor::open(live).unwrap();
+    let mut times = Vec::with_capacity(900);
+    let mut peak = 0f32;
+    let start = Instant::now();
+    for block in 0..900 {
+        let now = Instant::now();
+        for j in 0..N {
+            let frame = engine.frame((block * N + j) as u64, false);
+            for s in frame {
+                assert!(s.is_finite());
+                peak = peak.max(s.abs());
+            }
+        }
+        times.push(now.elapsed().as_micros());
+        let next = Duration::from_secs_f64(((block + 1) * N) as f64 / 48000.);
+        std::thread::sleep(next.saturating_sub(start.elapsed()));
+    }
+    times.sort_unstable();
+    println!("full chain: 900 blocks, median {} us, p99 {} us, max {} us, {} late",
+        times[450], times[891], times[899], times.iter().filter(|&&t| t > 5333).count());
+    assert!(peak > 0.0001);
+    for fx in p.tracks[0].inserts.iter().chain(&p.bus.inserts) {
+        assert_eq!(fx.errors.load(Relaxed), 0, "{}", fx.name);
+        assert!(!fx.disconnected(), "{}", fx.name);
+    }
+    p.capture().unwrap();
 }

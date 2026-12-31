@@ -264,54 +264,31 @@ impl Studio {
     // VST3 editors are separate windows, so their knobs cannot get our menu. Moving a control
     // offers its automation clip in the main window instead.
     pub fn watch_editor(&mut self, ctx: &Context) {
-        let Some(live) = self.fx.window.as_ref().map(|w| w.0.clone()) else {
+        let Some(editor) = self.fx.window.as_ref() else {
             self.fx.touched = None;
             return;
         };
-        let due = self
-            .fx
-            .watched
-            .is_none_or(|t| t.elapsed().as_millis() >= 250);
-        if due {
-            self.fx.watched = Some(Instant::now());
-            let moved = live.try_lock().ok().and_then(|mut plug| {
-                let edit = plug
-                    .take_parameter_edits()
-                    .into_iter()
-                    .rev()
-                    .find(|e| e.value.is_some())?;
-                Some((edit.id, edit.value? as f32))
-            });
-            if let Some((id, value)) = moved {
-                let known = self.fx.touched.as_ref().filter(|t| t.id == id);
-                let name = known.map(|t| t.name.clone()).or_else(|| {
-                    let list = live.try_lock().ok()?.get_parameters().ok()?;
-                    list.into_iter()
-                        .find(|p| p.id == id && !p.is_read_only)
-                        .map(|p| p.name)
+        let changes = editor.changes();
+        if changes.edit.is_some() || changes.latency.is_some() {
+            let at = self.p.tracks.iter().enumerate()
+                .chain([(usize::MAX, &self.p.bus)])
+                .find_map(|(i, t)| {
+                    t.inserts.iter().enumerate()
+                        .chain(t.instrument.iter().map(|s| (SYNTH, s)))
+                        .find(|(_, s)| s.live.as_ref().is_some_and(|l| std::sync::Arc::ptr_eq(l, &editor.0)))
+                        .map(|(j, _)| (i, j))
                 });
-                let at = self
-                    .p
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .chain([(usize::MAX, &self.p.bus)])
-                    .find_map(|(i, t)| {
-                        let slots = t.inserts.iter().enumerate();
-                        slots
-                            .chain(t.instrument.iter().map(|s| (SYNTH, s)))
-                            .find(|(_, s)| {
-                                s.live.as_ref().is_some_and(|l| std::sync::Arc::ptr_eq(l, &live))
-                            })
-                            .map(|(j, _)| (i, j))
-                    });
-                if let (Some(name), Some(at)) = (name, at) {
-                    self.fx.touched = Some(Touched {
-                        at,
-                        id,
-                        name,
-                        value,
-                    });
+            if let Some(at) = at {
+                if let Some((id, name, value)) = changes.edit {
+                    self.fx.touched = Some(Touched { at, id, name, value });
+                }
+                if let Some(latency) = changes.latency {
+                    if let Some(slot) = self.p.channel_mut(at.0).and_then(|t| t.slot_mut(at.1)) {
+                        if slot.latency != latency {
+                            slot.latency = latency;
+                            self.changed = true;
+                        }
+                    }
                 }
             }
         }
@@ -414,7 +391,7 @@ impl Studio {
                 slot.curves.retain(|c| c.0 != id);
                 // Put a plugin control back where it was before the automation.
                 if let (Some(live), Some(&v)) = (&slot.live, slot.baseline.get(&id)) {
-                    if let Ok(mut plug) = live.lock() {
+                    if let Ok(mut plug) = live.control.lock() {
                         let _ = plug.set_parameter(id, v as f64);
                     }
                 }

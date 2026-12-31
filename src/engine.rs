@@ -383,7 +383,7 @@ impl Engine {
                     }
                     synth.process(inst, &mut block, (frame as f64 / self.step) as f32);
                 } else if let Some(inst) = &t.instrument {
-                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
+                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.audio.try_lock().ok()) {
                         use vst3_host::midi::{MidiChannel, MidiEvent};
                         let channel = MidiChannel::Ch1;
                         if l.next != Some(frame) {
@@ -853,7 +853,7 @@ impl Audio {
                         .instrument
                         .as_ref()
                         .and_then(|i| i.live.as_ref())
-                        .and_then(|p| p.try_lock().ok())
+                        .and_then(|p| p.audio.try_lock().ok())
                     {
                         let _ = plug.send_midi_cc(123, 0, vst3_host::midi::MidiChannel::Ch1);
                     }
@@ -873,7 +873,7 @@ impl Audio {
                         .get(track)
                         .and_then(|t| t.instrument.as_ref())
                         .and_then(|i| i.live.as_ref())
-                        .and_then(|p| p.try_lock().ok())
+                        .and_then(|p| p.audio.try_lock().ok())
                     {
                         let channel = vst3_host::midi::MidiChannel::Ch1;
                         let _ = if key == crate::keys::BEND {
@@ -895,7 +895,7 @@ impl Audio {
                         idle_at = N;
                     }
                 } else if let Some(inst) = e.p.tracks.get(track).and_then(|t| t.instrument.as_ref()) {
-                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
+                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.audio.try_lock().ok()) {
                         let ch = vst3_host::midi::MidiChannel::Ch1;
                         let result = if velocity > 0 {
                             plug.send_midi_note(key, velocity, ch)
@@ -969,7 +969,7 @@ impl Audio {
                                 .instrument
                                 .as_ref()
                                 .and_then(|i| i.live.as_ref())
-                                .and_then(|p| p.try_lock().ok())
+                                .and_then(|p| p.audio.try_lock().ok())
                             {
                                 for c in &mut e.buf.inputs {
                                     c.fill(0.)

@@ -4,7 +4,11 @@ use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
     Arc, Mutex,
 };
-use vst3_host::{AudioBuffers, Plugin, Vst3Host};
+use vst3_host::AudioBuffers;
+mod editor_timer;
+pub use editor_timer::run_helper;
+mod isolated;
+use isolated::{Control, Live, Processor};
 pub const N: usize = 256;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Insert {
@@ -19,7 +23,7 @@ pub struct Insert {
     pub enabled: bool,
     pub data: Vec<u8>,
     #[serde(skip)]
-    pub live: Option<Arc<Mutex<Plugin>>>,
+    pub live: Option<Arc<Live>>,
     #[serde(skip)]
     pub errors: Arc<AtomicU32>,
     #[serde(skip)]
@@ -85,53 +89,22 @@ impl Insert {
         {
             return Err("Select a VST3 effect".into());
         }
-        let builder = Vst3Host::builder()
-            .sample_rate(hz as f64)
-            .block_size(N)
-            .with_process_isolation(true)
-            .self_hosted_helper();
-        #[cfg(test)]
-        let builder = builder.self_hosted_helper_executable(
-            std::env::var("RUSTLE_TEST_EXE").unwrap(),
-            [vst3_host::process_isolation::DEFAULT_SELF_HOSTED_HELPER_ARG],
-        );
-        let mut host = builder
-            .with_realtime_ipc(true)
-            // One late block is only a click, but passing this limit ends the plugin's process.
-            // Large synthesizers need far more than one block when they load a sound.
-            .realtime_ipc_deadline(block_limit())
-            .response_timeout(std::time::Duration::from_secs(20))
-            .slow_command_timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(err)?;
-        let mut plug = if let Some((shell, id)) = shell_class(path) {
-            host.load_plugin_class(shell, id)
-        } else {
-            host.load_plugin(path)
-        }
-        .map_err(err)?;
+        let live = Arc::new(Live::load(path, hz)?);
+        let mut plug = live.control.lock().map_err(err)?;
         if plug.isolation_pid().is_none() {
             return Err("No helper process".into());
         }
         if instrument {
             // Some synthesizers also take audio, for a sidechain or as an oscillator.
-            let declared = plug.info().audio_inputs == 0
-                || plug.info().category.contains("Instrument")
+            let declared = plug.info.audio_inputs == 0
+                || plug.info.category.contains("Instrument")
                 || crate::catalog::is_instrument(path);
-            if !declared
-                || plug.info().audio_outputs < 1
-                || plug
-                    .event_bus_layout()
-                    .map_err(err)?
-                    .active_inputs()
-                    .next()
-                    .is_none()
-            {
+            if !declared || plug.info.audio_outputs < 1 || !plug.info.has_midi_input {
                 return Err(
                     "This plugin is an effect, not an instrument. Add it in the mixer.".into(),
                 );
             }
-        } else if plug.info().audio_inputs == 0 || plug.info().audio_outputs < 1 {
+        } else if plug.info.audio_inputs == 0 || plug.info.audio_outputs < 1 {
             return Err("Choose an effect with an audio input".into());
         }
         let mut fallback = None;
@@ -152,7 +125,9 @@ impl Insert {
         if let Some(params) = fallback {
             // Let WaveShell complete its initial program load before sending control changes.
             let mut silent = AudioBuffers::new(2, 2, N, hz as f64);
-            plug.process_audio(&mut silent).map_err(err)?;
+            drop(plug);
+            live.audio.lock().map_err(err)?.process_audio(&mut silent)?;
+            plug = live.control.lock().map_err(err)?;
 
             for (id, value) in params {
                 // The WaveShell program selector resets the individual controls.
@@ -161,9 +136,9 @@ impl Insert {
                 }
             }
         }
-        let latency = plug.latency_samples();
-        let name = plug.info().name.clone();
-        let vendor = plug.info().vendor.clone();
+        let latency = plug.latency_samples()?;
+        let name = plug.info.name.clone();
+        let vendor = plug.info.vendor.clone();
         let state = snapshot(&mut plug, path).unwrap_or_else(|_| data.to_vec());
         if plug.isolation_pid().is_none() {
             return Err(
@@ -171,23 +146,25 @@ impl Insert {
                     .into(),
             );
         }
+        let baseline = plug
+            .get_parameters()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.is_read_only)
+            .map(|p| (p.id, p.value as f32))
+            .collect();
+        drop(plug);
         Ok(Self {
-            baseline: plug
-                .get_parameters()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|p| !p.is_read_only)
-                .map(|p| (p.id, p.value as f32))
-                .collect(),
+            baseline,
             curves: vec![],
             path: path.to_owned(),
             name,
             vendor,
             wet: 1.,
             enabled: true,
-            live: Some(Arc::new(Mutex::new(plug))),
+            offline: live.offline.clone(),
+            live: Some(live),
             errors: Arc::default(),
-            offline: Arc::default(),
             data: state,
             latency,
             scope: Arc::default(),
@@ -200,15 +177,17 @@ impl Insert {
         if self.offline.load(Relaxed) {
             return true;
         }
-        self.live.as_ref().is_none_or(|live| match live.try_lock() {
-            Ok(p) => !p.isolation_pid().is_some_and(running),
-            Err(std::sync::TryLockError::Poisoned(_)) => true,
-            Err(_) => false,
-        })
+        self.live
+            .as_ref()
+            .is_none_or(|live| match live.control.try_lock() {
+                Ok(p) => !p.isolation_pid().is_some_and(running),
+                Err(std::sync::TryLockError::Poisoned(_)) => true,
+                Err(_) => false,
+            })
     }
     pub fn capture(&mut self) -> Result<()> {
         if let Some(p) = &self.live {
-            let mut plug = p.lock().map_err(err)?;
+            let mut plug = p.control.lock().map_err(err)?;
             if self.offline.load(Relaxed) || plug.isolation_pid().is_none() {
                 return Ok(());
             }
@@ -225,18 +204,10 @@ impl Insert {
             return;
         }
         let Some(live) = &self.live else { return };
-        // The window reads a plugin for a moment at a time. Wait that out instead of
-        // dropping the block, but never long enough to miss the deadline.
-        let start = std::time::Instant::now();
-        let mut plug = loop {
-            match live.try_lock() {
-                Ok(plug) => break plug,
-                Err(_) if start.elapsed().as_micros() < 1500 => std::thread::yield_now(),
-                Err(_) => {
-                    self.errors.fetch_add(1, Relaxed);
-                    return;
-                }
-            }
+        // A second renderer must never block the device callback.
+        let Ok(mut plug) = live.audio.try_lock() else {
+            self.errors.fetch_add(1, Relaxed);
+            return;
         };
         self.automate(&mut plug, pos);
         for k in 0..2 {
@@ -246,9 +217,6 @@ impl Insert {
             }
         }
         if plug.process_audio(buf).is_err() {
-            if plug.isolation_pid().is_none() {
-                self.offline.store(true, Relaxed);
-            }
             self.errors.fetch_add(1, Relaxed);
             return;
         }
@@ -262,7 +230,7 @@ impl Insert {
         }
     }
     // Send the automation value at this position to the plugin.
-    pub fn automate(&self, plug: &mut Plugin, pos: f32) {
+    pub fn automate(&self, plug: &mut Processor, pos: f32) {
         for (id, _, points) in &self.curves {
             if points.is_empty() {
                 continue;
@@ -310,9 +278,9 @@ pub fn check(path: &std::path::Path) -> Result<String> {
         }
     }
     fx.capture()?;
-    let pl = fx.live.as_ref().unwrap().lock().map_err(err)?;
+    let mut pl = fx.live.as_ref().unwrap().control.lock().map_err(err)?;
     let params = pl.get_parameters().map_err(err)?;
-    Ok(format!("{} / {} · {} params · {} state bytes · latency {} · energy {} diff {} errors {} · editor {}",fx.vendor,fx.name,params.len(),fx.data.len(),fx.latency,energy,diff,fx.errors.load(Relaxed),pl.has_editor()))
+    Ok(format!("{} / {} · {} params · {} state bytes · latency {} · energy {} diff {} errors {} · editor {}",fx.vendor,fx.name,params.len(),fx.data.len(),fx.latency,energy,diff,fx.errors.load(Relaxed),pl.info.has_gui))
 }
 
 fn block_limit() -> std::time::Duration {
@@ -323,7 +291,108 @@ fn block_limit() -> std::time::Duration {
     std::time::Duration::from_millis(500)
 }
 
-pub struct Editor(pub Arc<Mutex<Plugin>>, EditorFocus);
+// ServiceHostRequests delivers the bounded IConnectionPoint message queue on
+// the helper's UI thread. Its own window pump and TakeParameterEdits do not.
+// A visible editor must keep receiving these calls even if egui loses focus.
+#[derive(Default)]
+pub struct EditorChanges {
+    pub edit: Option<(u32, String, f32)>,
+    pub latency: Option<u32>,
+}
+
+struct EditorService {
+    changes: Arc<Mutex<EditorChanges>>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EditorService {
+    fn start(live: &Arc<Live>, hwnd: isize) -> Result<Self> {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::{Duration, Instant};
+        const TICK: Duration = Duration::from_millis(15);
+        const EDIT: Duration = Duration::from_millis(100);
+        // Steinberg::Vst::RestartFlags (raw bits on the isolation protocol).
+        const IO_CHANGED: i32 = 2;
+        const LATENCY_CHANGED: i32 = 8;
+        const PARAM_TITLES_CHANGED: i32 = 16;
+
+        let (stop, rx) = channel();
+        let changes = Arc::new(Mutex::new(EditorChanges::default()));
+        let latest = changes.clone();
+        let live = live.clone();
+        let worker = std::thread::Builder::new()
+            .name("vst3-editor".into())
+            .spawn(move || {
+                let mut last_edit = Instant::now();
+                let mut names = std::collections::HashMap::new();
+                while !live.offline.load(Relaxed) {
+                    let start = Instant::now();
+                    if hwnd != 0 && unsafe { IsWindow(hwnd) == 0 } {
+                        break;
+                    }
+                    let hidden =
+                        hwnd != 0 && unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 };
+                    if let Ok(mut control) = live.control.try_lock() {
+                        let flags = match control.service() {
+                            Ok(flags) => flags,
+                            Err(_) if control.isolation_pid().is_none() => break,
+                            Err(_) => 0,
+                        };
+                        if flags & (IO_CHANGED | LATENCY_CHANGED) != 0 {
+                            if let Ok(samples) = control.latency_samples() {
+                                latest.lock().unwrap().latency = Some(samples);
+                            }
+                        }
+                        if flags & PARAM_TITLES_CHANGED != 0 {
+                            names.clear();
+                        }
+                        if last_edit.elapsed() >= EDIT {
+                            last_edit = start;
+                            if let Some((id, value)) = control.last_edit() {
+                                if names.is_empty() {
+                                    if let Ok(params) = control.get_parameters() {
+                                        names.extend(
+                                            params
+                                                .into_iter()
+                                                .filter(|p| !p.is_read_only)
+                                                .map(|p| (p.id, p.name)),
+                                        );
+                                    }
+                                }
+                                if let Some(name) = names.get(&id) {
+                                    latest.lock().unwrap().edit = Some((id, name.clone(), value));
+                                }
+                            }
+                        }
+                    }
+                    // Never accumulate overdue ticks during a modal dialog or expensive repaint.
+                    let period = if hidden { EDIT } else { TICK };
+                    let wait = period
+                        .saturating_sub(start.elapsed())
+                        .max(Duration::from_millis(1));
+                    if rx.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                }
+            })
+            .map_err(err)?;
+        Ok(Self {
+            changes,
+            stop: Some(stop),
+            worker: Some(worker),
+        })
+    }
+
+    fn stop(&mut self) {
+        self.stop.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub struct Editor(pub Arc<Live>, EditorFocus, EditorService);
 struct EditorFocus {
     owner: isize,
     window: isize,
@@ -355,11 +424,7 @@ impl EditorFocus {
     }
 }
 impl Editor {
-    pub fn open(live: Arc<Mutex<Plugin>>) -> Result<Self> {
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetDesktopWindow() -> *mut std::ffi::c_void;
-        }
+    pub fn open(live: Arc<Live>) -> Result<Self> {
         let owner = unsafe { GetActiveWindow() };
         let mut focus = EditorFocus {
             owner,
@@ -367,26 +432,32 @@ impl Editor {
             active: true,
         };
         {
-            let mut p = live.lock().map_err(err)?;
+            let mut p = live.control.lock().map_err(err)?;
             if p.isolation_pid().is_none() {
                 return Err("Editor requires an isolated process".into());
             }
-            // The helper creates its own HWND and ignores the parent. Never create a second host window.
-            let parent = unsafe { vst3_host::WindowHandle::from_raw(GetDesktopWindow()) };
-
-            p.open_editor(parent).map_err(err)?;
+            p.open_editor()?;
             if let Some(pid) = p.isolation_pid() {
-                let fab = p.info().vendor.to_ascii_lowercase().contains("fabfilter")
-                    || p.info().name.to_ascii_lowercase().contains("fabfilter");
+                let fab = p.info.vendor.to_ascii_lowercase().contains("fabfilter")
+                    || p.info.name.to_ascii_lowercase().contains("fabfilter");
                 focus.window = editor_window(pid);
                 if focus.window != 0 {
                     present(focus.window, owner, fab);
                 }
             }
         }
-        Ok(Self(live, focus))
+        let service = match EditorService::start(&live, focus.window) {
+            Ok(service) => service,
+            Err(e) => {
+                if let Ok(mut p) = live.control.lock() {
+                    let _ = p.close_editor();
+                }
+                return Err(e);
+            }
+        };
+        Ok(Self(live, focus, service))
     }
-    pub fn raise(&self, live: &Arc<Mutex<Plugin>>) -> bool {
+    pub fn raise(&self, live: &Arc<Live>) -> bool {
         if !Arc::ptr_eq(&self.0, live) || self.1.window == 0 {
             return false;
         }
@@ -404,11 +475,22 @@ impl Editor {
     }
     pub fn poll(&mut self) {
         self.1.poll();
+        if self.1.window == 0 {
+            self.2.stop();
+        }
+    }
+    pub fn changes(&self) -> EditorChanges {
+        self.2
+            .changes
+            .try_lock()
+            .map(|mut c| std::mem::take(&mut *c))
+            .unwrap_or_default()
     }
 }
 impl Drop for Editor {
     fn drop(&mut self) {
-        if let Ok(mut p) = self.0.lock() {
+        self.2.stop();
+        if let Ok(mut p) = self.0.control.lock() {
             let _ = p.close_editor();
             self.1.poll();
         }
@@ -464,6 +546,14 @@ fn present(h: isize, owner: isize, fab: bool) {
         SetForegroundWindow(h);
     }
 }
+fn is_editor_window(hwnd: isize) -> bool {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    class[..n.max(0) as usize]
+        .iter()
+        .copied()
+        .eq("VST3PluginWindow".encode_utf16())
+}
 fn editor_window(pid: u32) -> isize {
     struct Pair {
         pid: u32,
@@ -475,13 +565,7 @@ fn editor_window(pid: u32) -> isize {
         let mut p = 0;
         GetWindowThreadProcessId(hwnd, &mut p);
         if p == pair.pid {
-            let mut class = [0u16; 64];
-            let n = GetClassNameW(hwnd, class.as_mut_ptr(), 64);
-            if !class[..n.max(0) as usize]
-                .iter()
-                .copied()
-                .eq("VST3PluginWindow".encode_utf16())
-            {
+            if !is_editor_window(hwnd) {
                 return 1;
             }
             let mut r = [0; 4];
@@ -507,7 +591,7 @@ fn editor_window(pid: u32) -> isize {
     pair.window
 }
 
-pub fn snapshot(plug: &mut Plugin, path: &std::path::Path) -> Result<Vec<u8>> {
+pub fn snapshot(plug: &mut Control, path: &std::path::Path) -> Result<Vec<u8>> {
     if shell_class(path).is_none() {
         return plug.save_state().map_err(err);
     }
@@ -597,7 +681,7 @@ fn reopen_real() {
     let path = std::env::var("RUSTLE_TEST_FX").unwrap();
     let fx = Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
     let live = fx.live.unwrap();
-    let pid = live.lock().unwrap().isolation_pid().unwrap();
+    let pid = live.control.lock().unwrap().isolation_pid().unwrap();
     for i in 0..3 {
         println!("opening {i}");
         let mut ed = Editor::open(live.clone()).unwrap();
@@ -622,28 +706,82 @@ fn reopen_real() {
 #[ignore = "VST3 local"]
 fn window_moves() {
     let path = std::env::var("RUSTLE_TEST_FX").unwrap();
-    let fx = Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    let instrument = std::env::var_os("RUSTLE_TEST_INSTRUMENT").is_some();
+    let seconds = std::env::var("RUSTLE_TEST_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(14.)
+        .clamp(2., 120.);
+    let fx = Insert::load_role(std::path::Path::new(&path), 48000, &[], instrument).unwrap();
     let live = fx.live.clone().unwrap();
+    live.control
+        .lock()
+        .unwrap()
+        .set_transport_state(
+            vst3_host::transport::TransportState::default()
+                .with_playing(true)
+                .with_tempo(Some(120.)),
+        )
+        .unwrap();
     let _ed = Editor::open(live.clone()).unwrap();
-    let pid = live.lock().unwrap().isolation_pid().unwrap();
+    let pid = live.control.lock().unwrap().isolation_pid().unwrap();
     println!("window {}", editor_window(pid));
     let mut buf = AudioBuffers::new(2, 2, N, 48000.);
     let start = std::time::Instant::now();
-    let (mut n, mut worst) = (0usize, 0.);
+    let mut n = 0usize;
+    let mut energy = 0f64;
+    let mut times = Vec::new();
     let (mut a, mut seed) = (0f32, 1u32);
-    while start.elapsed().as_secs_f32() < 14. {
+    while start.elapsed().as_secs_f32() < seconds {
+        if instrument && n % 64 == 0 {
+            use vst3_host::midi::MidiChannel::Ch1;
+            let mut audio = live.audio.lock().unwrap();
+            let key = |n: usize| 48 + ((n / 64 * 5) % 24) as u8;
+            if n > 0 {
+                audio.send_midi_note_off(key(n - 64), Ch1).unwrap();
+            }
+            audio.send_midi_note(key(n), 100, Ch1).unwrap();
+        }
         let mut f = std::array::from_fn(|i| {
             let t = (n * N + i) as f32 / 48000.;
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             a += std::f32::consts::TAU * (200. + 3000. * (t * 2.).sin().abs()) / 48000.;
             [a.sin() * 0.3 * (t * 6.).sin().abs() + (seed >> 16) as f32 / 65536. * 0.02; 2]
         });
+        if instrument {
+            f.fill([0.; 2]);
+        }
         let t = std::time::Instant::now();
         fx.process(&mut f, &mut buf, 0.);
-        worst = f32::max(worst, t.elapsed().as_secs_f32() * 1000.);
+        times.push(t.elapsed().as_micros());
+        energy += f.iter().flatten().map(|x| (*x as f64).powi(2)).sum::<f64>();
         n += 1;
         let due = std::time::Duration::from_secs_f64((n * N) as f64 / 48000.);
         std::thread::sleep(due.saturating_sub(start.elapsed()));
     }
-    println!("blocks {n} errors {} worst {worst:.2} ms", fx.errors.load(Relaxed));
+    times.sort_unstable();
+    let late = times
+        .iter()
+        .filter(|&&us| us > (N as u128 * 1_000_000) / 48000)
+        .count();
+    let errors = fx.errors.load(Relaxed);
+    println!("{} blocks {n} errors {errors} median {} us p99 {} us worst {} us late {late} energy {energy:.3}",
+        fx.name, times[n/2], times[n*99/100], times[n-1]);
+    assert_eq!(errors, 0);
+    assert!(energy.is_finite() && energy > 0.);
+    assert!(!fx.disconnected());
+}
+
+#[test]
+#[ignore = "VST3 local"]
+fn audio_runs_while_editor_control_is_busy() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let fx = Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    let _held = fx.live.as_ref().unwrap().control.lock().unwrap();
+    let mut buf = AudioBuffers::new(2, 2, N, 48000.);
+    for _ in 0..64 {
+        let mut block = [[0.1; 2]; N];
+        fx.process(&mut block, &mut buf, 0.);
+    }
+    assert_eq!(fx.errors.load(Relaxed), 0);
 }

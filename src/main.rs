@@ -543,7 +543,7 @@ impl Studio {
         for t in self.p.tracks.iter().chain(std::iter::once(&self.p.bus)) {
             for slot in t.instrument.iter().chain(&t.inserts) {
                 if let Some(live) = &slot.live {
-                    if let Ok(mut plug) = live.try_lock() {
+                    if let Ok(mut plug) = live.control.lock() {
                         let _ = plug.set_transport_state(state);
                     }
                 }
@@ -1294,7 +1294,7 @@ fn main() -> eframe::Result<()> {
         unsafe {
             SetProcessDpiAwarenessContext(-4);
         }
-        vst3_host::process_isolation::run_helper_process();
+        host::run_helper();
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--check-fx") {

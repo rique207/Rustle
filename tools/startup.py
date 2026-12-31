@@ -1,52 +1,48 @@
-# Startup sound: soft jump, headphones, two claw notes and a wide D major 9 chord.
+# The sound of the opening: eight feet land on piano keys, then a claw plays one chord.
+# The times are those of the drawings in src/splash.rs. usage: python startup.py startup.wav
 import numpy as np, wave, sys
-R=44100; N=int(R*3.5); rng=np.random.default_rng(7)
+R=44100; N=int(R*2.7); rng=np.random.default_rng(11)
 dry=np.zeros((2,N)); send=np.zeros((2,N))
 hz=lambda m:440*2**((m-69)/12)
-def add(s,at,pan=0.,g=1.,wet=.3):
-    i=int(at*R); s=s[:N-i]; a=(pan+1)*np.pi/4
+tt=lambda d:np.arange(int(d*R))/R
+LEAD=.02                                    # a sound card needs a moment to begin
+def add(s,at,pan=0.,g=1.,wet=.2):
+    i=int((at-LEAD)*R); s=s[:N-i]; a=(pan+1)*np.pi/4
     for c,k in enumerate((np.cos(a),np.sin(a))):
         dry[c,i:i+len(s)]+=s*g*k; send[c,i:i+len(s)]+=s*g*k*wet
-def tt(d): return np.arange(int(d*R))/R
-def fade(s,d=.01):
-    n=int(d*R); s=s.copy(); s[-n:]*=np.linspace(1,0,n); return s
-def bell(m,d=1.6,b=1.):   # marimba-like: warm body, short bright strike
-    t=tt(d); f=hz(m)
-    s=np.sin(2*np.pi*f*t)*np.exp(-t/.42)+.36*b*np.sin(2*np.pi*f*2.0*t)*np.exp(-t/.2)
-    s+=.32*b*np.sin(2*np.pi*f*3.93*t)*np.exp(-t/.055)+.16*b*np.sin(2*np.pi*f*6.1*t)*np.exp(-t/.03)
-    return fade(s*np.minimum(t/.0025,1))
-def pad(m,d,seed):
-    t=tt(d); s=0
-    for k,c in enumerate((-6,0,5)):
-        f=hz(m)*2**(c/1200); p=rng.random()*6.28
-        for h in range(1,9):
-            if f*h<9000: s=s+np.sin(2*np.pi*f*h*t+p*h)/h**1.7*np.exp(-t*(h-1)*.55)
-    return fade(s/3*(1-np.exp(-t/.045))*np.exp(-t/.95),.3)
-LAND,PH,L,RT,CH=.36,.62,.86,1.04,1.28
-t=tt(.36)                                   # jump: a soft rising bubble
-f=190+330*(t/.36)**1.6; add(np.sin(2*np.pi*np.cumsum(f)/R)*np.sin(np.pi*t/.36)**1.5,0.0,0,.13,.35)
-t=tt(.5)                                    # landing: round, low
-f=62+95*np.exp(-t/.028); add(fade(np.sin(2*np.pi*np.cumsum(f)/R)*np.exp(-t/.12)*np.minimum(t/.003,1)),LAND,0,.42,.08)
-add(bell(62,1.,.6),LAND,0,.13)
-add(bell(69,1.2),PH,0,.17,.4)
-add(bell(74,1.4),L,-.55,.21,.45)
-add(bell(78,1.4),RT,.55,.21,.45)
-for at,p in ((L,-.55),(RT,.55),(CH,-.4),(CH+.01,.4)):   # the claws shut
-    t=tt(.05); c=np.diff(rng.standard_normal(len(t)+1)); add(fade(c*np.exp(-t/.006)*np.minimum(t/.0008,1)),at,p,.05,.5)
-t=tt(1.5)                                   # chord
-f=73.42+50*np.exp(-t/.02); add(fade(np.sin(2*np.pi*np.cumsum(f)/R)*np.exp(-t/.5)*np.minimum(t/.004,1),.1),CH,0,.36,.05)
-for k,(m,p) in enumerate([(50,0),(57,-.45),(61,.45),(64,-.7),(66,.7),(69,.0)]): add(pad(m,2.2,k),CH,p,.115,.5)
-for k,(m,p) in enumerate([(81,-.3),(85,.4),(86,0),(90,-.6),(93,.6)]): add(bell(m,1.8,.7),CH+k*.045,p,.15-.02*k,.7)
-# airy room
-n=int(2.2*R); tr=np.arange(n)/R
-def lp(x,fc):
-    X=np.fft.rfft(x); q=np.fft.rfftfreq(len(x),1/R); return np.fft.irfft(X/(1+(q/fc)**2),len(x))
-out=dry.copy()
+def band(x,lo,hi):
+    X=np.fft.rfft(x); q=np.fft.rfftfreq(len(x),1/R); return np.fft.irfft(X/(1+(q/hi)**4)*(1-1/(1+(q/lo)**4)),len(x))
+def wood(low,hard):                         # the key hits its bed: a dry knock of three small resonances
+    t=tt(.16); x=np.zeros(len(t))
+    for f,d,g in ((low,.028,1.),(low*2.37,.013,.55),(low*4.9,.006,.3*hard)):
+        x+=g*np.sin(2*np.pi*f*(1+rng.uniform(-.03,.03))*t)*np.exp(-t/d)
+    n=band(rng.standard_normal(len(t)),500,2600+1500*hard)*np.exp(-t/.0035)
+    x=(x+.55*hard*n)*np.minimum(t/.0007,1); x[-400:]*=np.linspace(1,0,400); return x
+def string(m,d,ring,soft):                  # felt piano: stiff strings, high partials die first
+    t=tt(d); f0=hz(m); x=np.zeros(len(t)); b=.00035
+    for cents in (-1.1,.9):
+        for h in range(1,13):
+            f=h*f0*2**(cents/1200)*np.sqrt(1+b*h*h)
+            if f>7000: break
+            g=np.exp(-(h-1)*soft)*(.35+.65*abs(np.sin(np.pi*h*.13))/.4)
+            x+=g*np.sin(2*np.pi*f*t+rng.uniform(0,.6))*np.exp(-t/(ring/(1+.42*(h-1))))
+    x*=np.minimum(t/.003,1); k=min(len(t),int(.06*R)); x[-k:]*=np.linspace(1,0,k)**2; return x/3
+RATE,TAP=24.,26
+for k,m in enumerate((43,45,50,52,55,57,62,64)):   # feet, louder as they come closer
+    at=(2+2*k)/RATE+rng.uniform(-.004,.004); pan=-.75+.95*k/7; g=(.35+.65*k/7)*(1.1 if k%2 else .9)*(1 if k<6 else .8)
+    add(wood(330+14*k,.5),at,pan,.13*g,.35)
+    add(string(m,.13,.07,1.1),at+.002,pan,.10*g,.3)
+at=TAP/RATE
+add(wood(168,.8),at,.35,.34,.3); add(wood(410,.6),at+.003,.4,.10,.4)
+for k,(m,p,g) in enumerate(((31,0,.62),(43,-.1,.75),(50,-.3,.6),(57,.35,.5),(59,-.15,.55),(66,.3,.36))):   # G, D, A, B, F sharp
+    add(string(m,1.55,.62-.004*(m-31),.62),at+.0035*k,p,.34*g,.35)
+# a small room
+n=int(.7*R); tr=np.arange(n)/R; out=dry.copy()
 for c in range(2):
-    w=rng.standard_normal(n); ir=lp(w,5200)*np.exp(-tr/.42)*np.minimum(tr/.018,1); ir-=lp(ir,170); ir/=np.sqrt((ir**2).sum())
-    M=N+n; out[c]+=np.fft.irfft(np.fft.rfft(send[c],M)*np.fft.rfft(ir,M),M)[:N]*.55
-e=np.ones(N); k=int(.9*R); e[-k:]=np.cos(np.linspace(0,np.pi/2,k))**2; out*=e
-out=np.tanh(out*1.15)/1.15
-out*=10**(-14/20)/np.abs(out).max()
-w=wave.open(sys.argv[1],'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(R)
-w.writeframes((out.T*32767+rng.random((N,2))-.5).round().astype('<i2').tobytes()); w.close()
+    ir=band(rng.standard_normal(n),220,3200)*np.exp(-tr/.13)*np.minimum(tr/.004,1); ir/=np.sqrt((ir**2).sum())
+    M=N+n; out[c]+=np.fft.irfft(np.fft.rfft(send[c],M)*np.fft.rfft(ir,M),M)[:N]
+out=np.tanh(out*.9)/.9
+out*=10**(-14.5/20)/np.abs(out).max()
+if __name__=='__main__':
+    w=wave.open(sys.argv[1],'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(R)
+    w.writeframes((out.T*32767+rng.random((N,2))-.5).round().astype('<i2').tobytes()); w.close()

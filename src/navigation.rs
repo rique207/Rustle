@@ -49,6 +49,79 @@ pub fn wheel(ui: &Ui) -> (Modifiers, f32) {
         (m, n.clamp(-4., 4.))
     })
 }
+// Where the wheel went last: to a knob, or to something that scrolls.
+#[derive(Clone, Copy)]
+struct Wheel {
+    knob: Rect,
+    seen: f64,
+    turned: f64,
+    scrolled: f64,
+}
+impl Wheel {
+    // A list that moves a knob under the pointer keeps the wheel until it rests.
+    const REST: f64 = 0.35;
+    fn get(ctx: &Context) -> (f64, Self) {
+        let none = Self { knob: Rect::NOTHING, seen: -1., turned: -1., scrolled: -1. };
+        let w = ctx.data(|d| d.get_temp(Id::new("knob wheel")));
+        (ctx.input(|i| i.time), w.unwrap_or(none))
+    }
+    fn set(self, ctx: &Context) {
+        ctx.data_mut(|d| d.insert_temp(Id::new("knob wheel"), self));
+    }
+}
+// Notches of the wheel over a knob: up is more, Shift is ten times finer. The knob takes
+// them, so what lies below it does not scroll.
+pub fn turn(r: &Response) -> f32 {
+    if !r.hovered() || r.dragged() {
+        return 0.;
+    }
+    let ctx = &r.ctx;
+    let (now, mut w) = Wheel::get(ctx);
+    if now - w.scrolled < Wheel::REST {
+        return 0.;
+    }
+    (w.knob, w.seen) = (r.rect, now);
+    let n = ctx.input_mut(|s| {
+        if s.modifiers.command || s.modifiers.alt {
+            return 0.;
+        }
+        let mut n = 0.;
+        s.events.retain(|e| {
+            let Event::MouseWheel { unit, delta, .. } = e else {
+                return true;
+            };
+            let d = if delta.y != 0. { delta.y } else { delta.x };
+            n += if *unit == MouseWheelUnit::Point { d / 40. } else { d };
+            false
+        });
+        (s.smooth_scroll_delta, s.raw_scroll_delta) = (Vec2::ZERO, Vec2::ZERO);
+        n.clamp(-4., 4.) * if s.modifiers.shift { 0.1 } else { 1. }
+    });
+    if n != 0. {
+        w.turned = now;
+        ctx.request_repaint();
+    }
+    w.set(ctx);
+    n
+}
+// For views that read the wheel before the knobs on them are drawn.
+pub fn over_knob(ctx: &Context) -> bool {
+    let (now, w) = Wheel::get(ctx);
+    now - w.seen < 0.5
+        && now - w.scrolled >= Wheel::REST
+        && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| w.knob.contains(p))
+}
+// Notes at the end of a frame who had the wheel. Returns whether a knob is being turned,
+// so that one spin becomes one step of undo.
+pub fn rest_wheel(ctx: &Context) -> bool {
+    let (now, mut w) = Wheel::get(ctx);
+    let left = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::MouseWheel { .. })));
+    if left && !over_knob(ctx) {
+        w.scrolled = now;
+        w.set(ctx);
+    }
+    now - w.turned < 0.5
+}
 pub fn shift_wheel(ui: &Ui) -> Option<isize> {
     let (m, d) = wheel(ui);
     (m.shift && d != 0.).then(|| if d > 0. { -1 } else { 1 })

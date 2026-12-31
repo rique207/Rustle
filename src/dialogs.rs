@@ -1,5 +1,4 @@
 // Every pop-up shares one window style: icon and title on top, content below, X or Esc to close.
-use crate::looks::{Theme, OWN, PICKED, THEMES};
 use super::*;
 use crate::export::{segments, toggle, wide};
 use crate::ui::{rgb, sub, StudioButton as _, PAL};
@@ -243,37 +242,6 @@ fn pick(ui: &mut Ui, id: &str, value: &mut String, empty: &str, list: &[String])
             }
         });
 }
-// A small picture of the app in that theme. True when it was clicked.
-fn theme_card(ui: &mut Ui, look: &Theme, on: bool, w: f32, ac: Color32) -> bool {
-    let (r, b) = ui.allocate_exact_size(vec2(w, 88.), Sense::click());
-    let t = ui.ctx().animate_bool_with_time(b.id, on, 0.16);
-    let p = ui.painter();
-    let s = Rect::from_min_size(r.min, vec2(w, 66.)).shrink(2.);
-    p.rect_filled(s, 7, look.panel);
-    let body = Rect::from_min_max(s.min + vec2(s.width() * 0.26, 12.), s.max - vec2(6., 6.));
-    p.rect_filled(body, 4, look.back);
-    p.circle_filled(s.min + vec2(s.width() * 0.13, 17.), 4., look.accent);
-    for k in 0..3 {
-        let at = s.min + vec2(s.width() * 0.07, 28. + k as f32 * 9.);
-        p.rect_filled(Rect::from_min_size(at, vec2(s.width() * 0.12, 3.)), 1, look.button);
-    }
-    for (k, part) in [0.6, 0.82, 0.4].into_iter().enumerate() {
-        let at = body.min + vec2(6. + k as f32 * 4., 6. + k as f32 * 13.);
-        let size = vec2((body.width() - 20.) * part, 8.);
-        let c = if k == 0 { look.accent } else { PAL[k * 3 + 1] };
-        p.rect_filled(Rect::from_min_size(at, size), 2, c);
-    }
-    let edge = if b.hovered() { 0.5_f32.max(t) } else { t };
-    p.rect_stroke(s, 7, (1. + t, ac.gamma_multiply(edge)), StrokeKind::Outside);
-    p.text(
-        r.center_bottom(),
-        Align2::CENTER_BOTTOM,
-        look.name,
-        FontId::proportional(13.),
-        ui.visuals().text_color(),
-    );
-    b.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
 impl Studio {
     pub fn dialogs(&mut self, ctx: &Context) {
         self.clip_window(ctx);
@@ -357,7 +325,7 @@ impl Studio {
                                     1 => self.recording_page(ui, ac),
                                     2 => self.midi_page(ui, ac),
                                     3 => self.files_page(ui, ac),
-                                    4 => self.look_page(ui, ac),
+                                    4 => self.appearance_page(ui, ac),
                                     _ => self.shortcuts_page(ui, ac),
                                 }
                             });
@@ -754,80 +722,6 @@ impl Studio {
             let mut look = !self.prefs.skip_updates;
             toggle(ui, &mut look, "Look for new versions by itself", ac);
             self.prefs.skip_updates = !look;
-        });
-    }
-    fn look_page(&mut self, ui: &mut Ui, ac: Color32) {
-        let ctx = ui.ctx().clone();
-        group(ui, "THEME", |ui| {
-            let gap = 10.;
-            let w = (ui.available_width() - gap * 4.) / 5.;
-            let now = self.prefs.look();
-            ui.spacing_mut().item_spacing.y = 8.;
-            for row in 0..3 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for i in row * 5..row * 5 + 5 {
-                        if theme_card(ui, &THEMES[i], i == now, w, ac) {
-                            self.prefs.wear(i);
-                        }
-                    }
-                });
-            }
-        });
-        group(ui, "COLOR AND SIZE", |ui| {
-            field(ui, "Accent color", "", |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                // Laid out from the right, so go backwards to keep the usual order.
-                let mut tint = if self.prefs.accent == PICKED { self.prefs.tint } else {
-                    let c = self.prefs.color();
-                    [c.r(), c.g(), c.b()]
-                };
-                let picker = ui.color_edit_button_srgb(&mut tint).on_hover_text("Any other color");
-                if picker.changed() {
-                    self.prefs.tint = tint;
-                    self.prefs.accent = PICKED;
-                }
-                ui.add_space(6.);
-                let own = THEMES[self.prefs.look()].accent;
-                for (i, c) in PAL.iter().chain([&own]).collect::<Vec<_>>().into_iter().enumerate().rev() {
-                    let (r, b) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
-                    let on = self.prefs.accent == i;
-                    let t = ctx.animate_bool_with_time(b.id, on || b.hovered(), 0.14);
-                    ui.painter()
-                        .circle_filled(r.center(), 8.5 + 1.5 * t, *c);
-                    if on {
-                        ui.painter()
-                            .circle_stroke(r.center(), 10. + 3. * t, (1.8, *c));
-                    }
-                    let b = if i == OWN { b.on_hover_text("Color of the theme") } else { b };
-                    if i == OWN && !on {
-                        ui.painter().circle_stroke(r.center(), 11.5, (1., sub(ui)));
-                    }
-                    if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.prefs.accent = i
-                    }
-                }
-            });
-            field(ui, "Interface size", "Changes everything on the screen", |ui| {
-                let now = (ctx.zoom_factor() / 0.9 * 100.).round() as i32;
-                ComboBox::from_id_salt("size")
-                    .width(120.)
-                    .selected_text(format!("{now}%"))
-                    .show_ui(ui, |ui| {
-                        for size in [75, 80, 90, 100, 110, 125, 150, 175, 200] {
-                            if ui.tab_button(now == size, format!("{size}%")).clicked() {
-                                self.prefs.scale = size as f32 / 100. * 0.9;
-                                ctx.set_zoom_factor(self.prefs.scale);
-                            }
-                        }
-                    });
-            });
-            field(ui, "Animations", "", |ui| {
-                let names = ["Full", "Quick", "Off"];
-                if let Some(i) = segments(ui, &names, self.prefs.motion.min(2), 230., ac) {
-                    self.prefs.motion = i;
-                }
-            });
         });
     }
     fn shortcuts_window(&mut self, ctx: &Context) {

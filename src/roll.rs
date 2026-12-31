@@ -1,7 +1,7 @@
 // Piano Roll: tools on top, every key on the left, velocities at the bottom.
 use super::*;
 use crate::editors::{label, playhead, snap};
-use crate::ui::{rgb, sub, txt, StudioButton as _, PAL};
+use crate::ui::{rgb, sub, txt, StudioButton as _};
 use egui::*;
 use egui_phosphor::regular as icon;
 
@@ -113,9 +113,9 @@ impl Studio {
             let t = &mut self.p.tracks[sel];
             ui.add_sized(
                 [120., 24.],
-                Label::new(RichText::new(&t.name).color(PAL[t.color]).size(15.)).truncate(),
+                Label::new(RichText::new(&t.name).color(crate::backdrop::hue(t.color)).size(15.)).truncate(),
             );
-            let ac = PAL[t.color];
+            let ac = crate::backdrop::hue(t.color);
             for (i, (glyph, hint)) in [
                 (icon::PENCIL_SIMPLE, "Draw  ·  Click to add, drag to move"),
                 (icon::SELECTION, "Select  ·  Also Ctrl + drag"),
@@ -361,7 +361,7 @@ impl Studio {
         };
 
         // Background: keys, bars and beats.
-        let col = PAL[self.p.tracks[sel].color];
+        let col = crate::backdrop::hue(self.p.tracks[sel].color);
         let fg = ui.visuals().text_color();
         let bg = ui.visuals().extreme_bg_color;
         let muted = sub(ui);
@@ -422,7 +422,7 @@ impl Studio {
             } else {
                 continue;
             };
-            let line = Stroke::new(1f32, fg.gamma_multiply(strength));
+            let line = Stroke::new(1f32, fg.gamma_multiply(crate::backdrop::grid(strength)));
             p.vline(x, grid.y_range(), line);
             bars.vline(x, lane.y_range(), line);
             if k % 16 == 0 || k % 4 == 0 && dx > 11. {

@@ -438,7 +438,7 @@ impl Studio {
         let Some(t) = self.p.channel(key.0) else {
             return;
         };
-        let c = PAL[t.color];
+        let c = crate::backdrop::hue(t.color);
         let owner = t.name.clone();
         let Some(curve) = self.p.curve(key) else {
             return;

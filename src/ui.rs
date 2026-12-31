@@ -46,11 +46,12 @@ pub fn relief(p: &Painter, r: Rect) {
     p.hline(r.x_range(), r.bottom(), (1., Color32::from_black_alpha(42)));
 }
 pub fn sub(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
+    let c = if ui.visuals().dark_mode {
         rgb(156, 163, 175)
     } else {
         rgb(85, 94, 115)
-    }
+    };
+    crate::backdrop::quiet(c, ui.visuals().text_color())
 }
 pub fn txt(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().color(sub(ui)).size(11.));
@@ -173,7 +174,7 @@ impl Studio {
                     self.create_project(false);
                     ui.close_menu()
                 }
-                if ui.key_button("Neon Light  ·  demo").clicked() {
+                if ui.key_button("Demo song").clicked() {
                     self.create_project(true);
                     ui.close_menu()
                 }
@@ -484,10 +485,14 @@ impl Studio {
                 if !small {
                     ui.label(RichText::new(icon::SPEAKER_HIGH).size(18.));
                     ui.spacing_mut().slider_width = 74.;
-                    self.changed |= ui
+                    let r = ui
                         .add(Slider::new(&mut self.p.master, 0.0..=1.5).show_value(false))
-                        .on_hover_text("Master output")
-                        .changed();
+                        .on_hover_text("Master output");
+                    let n = crate::navigation::turn(&r);
+                    if n != 0. {
+                        self.p.master = (self.p.master + n * 0.03).clamp(0., 1.5);
+                    }
+                    self.changed |= r.changed() || n != 0.;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(12.);
@@ -580,7 +585,7 @@ impl Studio {
 
         let mut change = false;
         let t = &mut self.p.tracks[i];
-        let c = PAL[t.color];
+        let c = crate::backdrop::hue(t.color);
         ui.add_space(6.);
         ui.horizontal(|ui| {
             txt(ui, &format!("TRACK  {:02}", i + 1));
@@ -839,7 +844,9 @@ impl eframe::App for Studio {
                     let tour = std::env::var_os("RUSTLE_TOUR").is_some();
                     let file = std::fs::File::create(format!(
                         "view{}.png",
-                        if compare || tour {
+                        if tour {
+                            i as usize + crate::panels::tour_from() * 40
+                        } else if compare {
                             i as usize
                         } else if self.pitch_editor.is_some() {
                             4
@@ -912,6 +919,7 @@ impl eframe::App for Studio {
             s.spacing.button_padding = vec2(8., 5.);
             s.spacing.interact_size.y = 25.;
         });
+        self.dress(ctx);
         if self.landing {
             self.welcome(ctx);
             crate::panels::pop(ctx);
@@ -1167,7 +1175,8 @@ impl eframe::App for Studio {
             self.sync = true;
             self.changed = false
         }
-        if !ctx.input(|i| i.pointer.any_down()) && self.history {
+        let turning = crate::navigation::rest_wheel(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) && !turning && self.history {
             self.sync |= self.tidy_tracks();
             self.prev = self.p.clone();
             self.history = false
@@ -1213,6 +1222,10 @@ pub fn dial(
             0.006
         };
         *v = (*v - r.drag_delta().y * (max - min) * scale).clamp(min, max);
+    }
+    let n = crate::navigation::turn(&r);
+    if n != 0. {
+        *v = (*v + n * (max - min) * 0.025).clamp(min, max);
     }
     if r.double_clicked() {
         *v = default;

@@ -7,6 +7,7 @@ use egui_phosphor::regular as icon;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2 as PI_2, PI, TAU};
 
+mod vault;
 // Slot index used for a track's instrument.
 pub use crate::automation::SYNTH;
 #[derive(Default)]
@@ -16,6 +17,7 @@ pub struct Panels {
     group: String,
     page: usize,
     key: Option<u8>,
+    shelf: vault::Shelf,
 }
 enum Act {
     None,
@@ -35,6 +37,7 @@ pub fn icon_of(kind: Kind) -> &'static str {
         Kind::Reverb => icon::WAVES,
         Kind::Chorus => icon::USERS_THREE,
         Kind::Flux => icon::PIANO_KEYS,
+        Kind::Vault => icon::VAULT,
         Kind::Opto => icon::LIGHTBULB,
         Kind::Fet => icon::LIGHTNING,
         Kind::Glue => icon::STACK,
@@ -60,6 +63,7 @@ pub fn tint(kind: Kind) -> Color32 {
         Kind::Reverb => 3,
         Kind::Chorus => 4,
         Kind::Flux => 0,
+        Kind::Vault => 2,
         Kind::Opto => 2,
         Kind::Fet => 4,
         Kind::Glue => 3,
@@ -84,6 +88,11 @@ pub fn set_motion(ctx: &Context, choice: usize) {
         ctx.data_mut(|d| d.insert_temp(Id::new("motion"), speed));
         ctx.all_styles_mut(|s| s.animation_time = 0.1 * speed);
     }
+}
+// First scene of the tour of pictures.
+#[cfg(feature = "png")]
+pub fn tour_from() -> usize {
+    std::env::var("RUSTLE_TOUR_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 // Fades and slides a page in whenever its key changes.
 pub fn enter(ui: &mut Ui, id: &str, key: usize, slide: f32) {
@@ -200,6 +209,16 @@ fn knob(ui: &mut Ui, spec: &Param, title: &str, v: &mut f32, c: Color32, size: f
             act = Act::Changed;
         }
         u = spec.normal(*v);
+    }
+    let n = crate::navigation::turn(&r);
+    if n != 0. {
+        // Controls with few steps move by one of them at least.
+        let next = (1..=80).map(|k| spec.value(u + n * 0.025 * k as f32)).find(|x| x != v);
+        if let Some(next) = next {
+            *v = next;
+            u = spec.normal(next);
+            act = Act::Changed;
+        }
     }
     if r.double_clicked() {
         *v = spec.default;
@@ -935,7 +954,7 @@ impl View<'_> {
                     50.,
                 );
             }
-            Kind::Flux => {}
+            Kind::Flux | Kind::Vault => {}
             Kind::Warp => self.warp(ui),
             _ => {
                 match kind {
@@ -2070,6 +2089,7 @@ impl Studio {
             let mut open = true;
             let mut toggled = false;
             let mut played = vec![];
+            let mut patch = None;
             let panels = &mut self.fx.panels;
             crate::dialogs::Sheet::new(("native", i, j, kind.info().0), icon_of(kind), kind.info().1)
                 .note(&name)
@@ -2113,6 +2133,9 @@ impl Studio {
                 ui.add_space(4.);
                 if kind == Kind::Flux {
                     played = view.flux(ui, &mut panels.group, &mut panels.page, &mut panels.key);
+                } else if kind == Kind::Vault {
+                    let out = view.vault(ui, &mut panels.shelf, &slot.data, &mut panels.key);
+                    (played, patch) = (out.notes, out.patch);
                 } else {
                     ui.push_id("body", |ui| view.show(ui, kind));
                     if let Some(k) = kind.sidechain().filter(|_| i != usize::MAX) {
@@ -2152,7 +2175,7 @@ impl Studio {
             });
             match view.act {
                 Act::Changed => {
-                    slot.data = native::encode(&values);
+                    slot.data = kind.pack(&values, &slot.data);
                     self.changed = true;
                 }
                 Act::Automate(p) => {
@@ -2161,6 +2184,19 @@ impl Studio {
                 }
 
                 Act::None => {}
+            }
+            match patch {
+                Some(Ok(patch)) => {
+                    if values[native::vault::INSTRUMENT] as usize != native::vault::OWN {
+                        values = kind.values(&[]);
+                        values[native::vault::INSTRUMENT] = native::vault::OWN as f32;
+                    }
+                    let text = serde_json::to_string(&patch).unwrap_or_default();
+                    slot.data = native::vault::join(&values, Some(&text));
+                    self.changed = true;
+                }
+                Some(Err(e)) => self.notice = Some(e),
+                None => {}
             }
             self.changed |= toggled;
             if let Some(a) = &self.a {
@@ -2197,6 +2233,7 @@ impl Studio {
 impl Studio {
     // Walks through every window for screenshots. Scene n is captured as view{n * 40 + 71}.
     pub fn tour(&mut self, ctx: &Context, pass: usize) {
+        let pass = if pass < 40 { pass } else { pass + tour_from() * 40 };
         if (1160..1200).contains(&pass) {
             let ac = self.accent();
             Window::new("notes-view")
@@ -2266,7 +2303,7 @@ impl Studio {
                 }
                 18 => self.plugins = true,
                 19 => self.nav.guide = true,
-                20 => self.show_launch(),
+                20 => self.show_launch(16, false),
                 21 => {
                     self.landing = false;
                     self.inspect = true
@@ -2369,7 +2406,24 @@ impl Studio {
                 54 => {
                     self.fx.panels.open.clear();
                     self.prefs.wear(13);
-                    self.show_launch();
+                    self.show_launch(16, false);
+                }
+                90..=108 => {
+                    // The first screen: many, one and no projects, then in every theme and
+                    // at last in the smallest window.
+                    self.fx.panels.open.clear();
+                    self.status = "Ready".into();
+                    self.prefs.wear(if n < 94 { 0 } else { (n - 93) % 15 });
+                    let count = match n {
+                        91 => 1,
+                        92 => 0,
+                        _ => 16,
+                    };
+                    self.show_launch(count, n == 93 || n < 108 && n % 5 == 0);
+                    if n == 108 {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(888., 600.)));
+                    }
                 }
                 56..=62 => {
                     self.landing = false;
@@ -2394,6 +2448,37 @@ impl Studio {
                     self.fx.panels.open.clear();
                     self.seek(64.);
                     self.open_panel(3, 0);
+                }
+                63 | 64 => {
+                    self.fx.panels.open.clear();
+                    self.landing = false;
+                    self.plugins = true;
+                    let side = if n == 63 { 0usize } else { 2 };
+                    ctx.data_mut(|d| d.insert_temp(Id::new("picker side"), side));
+                }
+                65..=69 => {
+                    self.plugins = false;
+                    let i = self.p.tracks.len();
+                    let made = if n == 69 { 18 } else { [0, 8, 2, 5][n - 65] };
+                    self.add_generator(Sound::Keys, 0, "Vault", None);
+                    if let Some(slot) = &mut self.p.tracks[i].instrument {
+                        slot.data = native::encode(&native::vault::ready(made));
+                    }
+                    self.fx.panels.open.retain(|o| o.0 == i);
+                    self.fx.panels.shelf.page = if n == 69 { 0 } else { n - 65 };
+                }
+                70 => {
+                    self.fx.panels.open.clear();
+                    self.fx.adding = true;
+                }
+                71..=73 => {
+                    self.fx.adding = false;
+                    if n == 71 {
+                        (self.changed, self.dirty) = (false, false);
+                        self.replace(crate::demo::song(), None);
+                    }
+                    self.tab = n - 71;
+                    self.seek(40. * 16.);
                 }
                 55 => {
                     self.prefs.wear(0);
@@ -2433,6 +2518,7 @@ impl Studio {
                     self.sel = 7;
                     self.tab = 1;
                 }
+                80..=95 => crate::backdrop::scene(self, n - 80, ctx),
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }

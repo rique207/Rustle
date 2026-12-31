@@ -1129,3 +1129,67 @@ fn export_reports_progress_and_cancels() {
     let part = path.with_extension(format!("{}.wav.part", std::process::id()));
     assert!(!part.exists());
 }
+
+#[test]
+fn the_wheel_turns_knobs() {
+    use eframe::egui::*;
+    let ctx = Context::default();
+    let (mut a, mut b, mut time) = (0.5f32, 0.5f32, 1.);
+    let mut offset = 0.;
+    let mut frame = |at: Pos2, y: f32, shift: bool, a: &mut f32, b: &mut f32, wait: f64| {
+        time += wait;
+        let modifiers = Modifiers { shift, ..Default::default() };
+        let mut events = vec![Event::PointerMoved(at)];
+        if y != 0. {
+            events.push(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., y),
+                modifiers,
+            });
+        }
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300., 200.))),
+            time: Some(time),
+            modifiers,
+            events,
+            ..Default::default()
+        };
+        let mut turning = false;
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let out = ScrollArea::vertical().show(ui, |ui| {
+                    crate::ui::dial(ui, "A", a, 0., 1., 0.5, Color32::WHITE);
+                    crate::ui::dial(ui, "B", b, 0., 1., 0.5, Color32::WHITE);
+                    ui.allocate_space(vec2(100., 900.));
+                });
+                offset = out.state.offset.y;
+            });
+            turning = crate::navigation::rest_wheel(ctx);
+        });
+        (offset, turning)
+    };
+    let (knob, empty) = (pos2(40., 45.), pos2(250., 150.));
+    for _ in 0..3 {
+        frame(knob, 0., false, &mut a, &mut b, 0.02);
+    }
+    let (_, turning) = frame(knob, 1., false, &mut a, &mut b, 0.02);
+    assert!(a > 0.5 && b == 0.5 && turning, "{a} {b}");
+    let up = a - 0.5;
+    frame(knob, -2., false, &mut a, &mut b, 0.02);
+    assert!((a - (0.5 - up)).abs() < 1e-4);
+    // Shift is finer, and the list below stays where it is.
+    let before = a;
+    let (offset, _) = frame(knob, 1., true, &mut a, &mut b, 0.02);
+    assert!((a - before - up * 0.1).abs() < 1e-4 && offset == 0.);
+    let (_, turning) = frame(knob, 0., false, &mut a, &mut b, 1.);
+    assert!(!turning);
+    // A knob that a scrolling list brings under the pointer is left alone.
+    frame(empty, 0., false, &mut a, &mut b, 0.02);
+    frame(empty, -1., false, &mut a, &mut b, 0.02);
+    let held = (a, b);
+    let mut offset = 0.;
+    for _ in 0..5 {
+        offset = frame(knob, -1., false, &mut a, &mut b, 0.02).0;
+    }
+    assert!(offset > 10. && held == (a, b), "{offset} {held:?} {a} {b}");
+}

@@ -1,48 +1,34 @@
-fn main() {
-    let mut ico = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0];
-    ico.extend(16936u32.to_le_bytes());
-    ico.extend(22u32.to_le_bytes());
-    for n in [40u32, 64, 128, 2097153, 0, 16384, 0, 0, 0, 0] {
-        ico.extend(n.to_le_bytes())
-    }
-    for y in (0..64i32).rev() {
-        for x in 0..64i32 {
-            let mut c = if ((x - 32).abs() - 18).max(0).pow(2) + ((y - 32).abs() - 18).max(0).pow(2)
-                < 196
-            {
-                [34, 26, 22, 255]
-            } else {
-                [0; 4]
-            };
-            let base=c; c=[0;4];
-            let u = (x - 32).abs();
-            let d = u * u + (y - 28).pow(2);
-            let rust = [96, 144, 255, 255];
-            let cream = [197, 232, 255, 255];
-            let ink = [34, 26, 22, 255];
-            if y < 29 && d < 22 * 22 && d > 18 * 18 {
-                c = cream;
-            }
-            if (u - 21).pow(2) + ((y - 30).abs() - 4).max(0).pow(2) < 16 {
-                c = cream;
-            }
-            if (u - 16).pow(2) + (y - 44).pow(2) < 27 && !(y < 44 && u > 16) {
-                c = rust;
-            }
-            if (u - 9).abs() < 2 && y > 42 && y < 52 || (u - 4).abs() < 2 && y > 44 && y < 54 {
-                c = rust;
-            }
-            if u * u * 4 + (y - 36).pow(2) * 9 < 850 || (u - 8).pow(2) + (y - 26).pow(2) < 27 {
-                c = rust;
-            }
-            if (u - 8).pow(2) + (y - 26).pow(2) < 8 || (u < 5 && y == 38 - u / 3) {
-                c = ink;
-            }
-            ico.extend(if c[3]==0{base}else{c})
+#[allow(dead_code)]
+#[path = "src/crab.rs"]
+mod crab;
+
+// The icon of the program in all its sizes, drawn by the same hand as the opening.
+fn icon() -> Vec<u8> {
+    let sizes = [16usize, 20, 24, 32, 40, 48, 64, 128, 256];
+    let mut head = vec![0u8, 0, 1, 0, sizes.len() as u8, 0];
+    let mut body: Vec<u8> = vec![];
+    for n in sizes {
+        // The mask at the end is empty: the pictures carry their own transparency.
+        let mask = n.div_ceil(32) * 4 * n;
+        head.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);
+        head.extend(((40 + n * n * 4 + mask) as u32).to_le_bytes());
+        head.extend(((6 + 16 * sizes.len() + body.len()) as u32).to_le_bytes());
+        for v in [40, n as u32, n as u32 * 2, 0x200001, 0, 0, 0, 0, 0, 0] {
+            body.extend(v.to_le_bytes());
         }
+        for row in crab::icon(n).chunks_exact(n * 4).rev() {
+            body.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        }
+        body.resize(body.len() + mask, 0);
     }
-    ico.extend([0; 512]);
-    std::fs::write("rustle.ico", ico).unwrap();
+    head.extend(body);
+    head
+}
+fn main() {
+    let ico = icon();
+    if std::fs::read("rustle.ico").ok().as_ref() != Some(&ico) {
+        std::fs::write("rustle.ico", ico).unwrap();
+    }
     winres::WindowsResource::new()
         .set_icon("rustle.ico")
         .set("ProductName", "Rustle")

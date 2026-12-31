@@ -80,10 +80,10 @@ impl Prefs {
         self.accent = OWN;
     }
     pub fn visuals(&self) -> Visuals {
-        let t = &THEMES[self.look()];
+        let t = &backdrop::dress_theme(&self.skin.safe(), &THEMES[self.look()]);
         let mut vis = if t.light { Visuals::light() } else { Visuals::dark() };
         // The plain light theme is the one that egui brings.
-        if t.name != "Light" {
+        if t.name != "Light" || self.skin.safe().washed > 0. {
             vis.panel_fill = t.panel;
             vis.extreme_bg_color = t.back;
             // Rails and wells have to show on the panel.

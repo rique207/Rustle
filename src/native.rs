@@ -5,8 +5,10 @@ use crate::project::Frame;
 use std::f32::consts::{PI, TAU};
 mod classics;
 pub mod eq;
+pub mod shelf;
 pub mod space;
 pub mod tune;
+pub mod vault;
 pub mod warp;
 pub use classics::tube_curve;
 use classics::Classic;
@@ -38,6 +40,7 @@ pub enum Kind {
     Crush,
     Phaser,
     Warp,
+    Vault,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Scale {
@@ -294,6 +297,7 @@ impl Kind {
             Kind::Reverb => ("reverb", "Reverb", "Seven spaces, from a small room to endless clouds"),
             Kind::Chorus => ("chorus", "Chorus", "Width and movement"),
             Kind::Flux => ("flux", "Flux", "Preset synthesizer"),
+            Kind::Vault => ("vault", "Vault", "Sampled instruments, and your own samples"),
             Kind::Opto => ("opto", "Opto Leveler", "Smooth optical tube leveling for vocals"),
             Kind::Fet => ("fet", "FET Punch", "Very fast, aggressive compression"),
             Kind::Glue => ("glue", "Bus Glue", "Holds drums or a whole mix together"),
@@ -319,6 +323,7 @@ impl Kind {
             Kind::Reverb => space::REVERB,
             Kind::Chorus => CHORUS,
             Kind::Flux => FLUX,
+            Kind::Vault => vault::PARAMS,
             Kind::Opto => classics::OPTO,
             Kind::Fet => classics::FET_76,
             Kind::Glue => classics::GLUE,
@@ -344,7 +349,7 @@ impl Kind {
         let id = path.to_str()?.strip_prefix("rustle://")?;
         EFFECTS
             .into_iter()
-            .chain([Kind::Flux])
+            .chain([Kind::Flux, Kind::Vault])
             .find(|k| k.info().0 == id)
     }
     pub fn insert(self) -> Insert {
@@ -357,12 +362,21 @@ impl Kind {
             vendor: "Rustle".into(),
             wet: 1.,
             enabled: true,
-            data: encode(&self.values(data)),
+            data: self.pack(&self.values(data), data),
             scope: Scope::new(),
             ..Default::default()
         }
     }
+    // Settings as they are stored. What else the old data held stays with it.
+    pub fn pack(self, values: &[f32], old: &[u8]) -> Vec<u8> {
+        if self == Kind::Vault {
+            vault::join(values, vault::split(old).1)
+        } else {
+            encode(values)
+        }
+    }
     pub fn values(self, data: &[u8]) -> Vec<f32> {
+        let data = if self == Kind::Vault { vault::split(data).0 } else { data };
         let mut stored = data
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -1046,6 +1060,7 @@ enum Dsp {
     Reverb(Box<space::Hall>),
     Chorus(Ensemble),
     Flux(Box<Flux>),
+    Vault(Box<vault::Vault>),
     Classic(Box<Classic>),
     Warp(Box<warp::Warp>),
 }
@@ -1089,6 +1104,7 @@ impl Unit {
                 Kind::Reverb => Dsp::Reverb(Box::new(space::Hall::new(sr))),
                 Kind::Chorus => Dsp::Chorus(Ensemble::new(sr)),
                 Kind::Flux => Dsp::Flux(Box::new(Flux::new(sr, bpm))),
+                Kind::Vault => Dsp::Vault(Box::new(vault::Vault::new(&slot.data, sr, bpm))),
                 Kind::Warp => Dsp::Warp(Box::new(warp::Warp::new(sr * 15. / bpm))),
                 _ => Dsp::Classic(Box::new(Classic::new(kind, sr))),
             },
@@ -1103,7 +1119,7 @@ impl Unit {
                 480. / bpm
             } else if kind == Kind::Delay {
                 (240. / bpm).max(2.) * 2.3 + 0.5
-            } else if kind == Kind::Flux {
+            } else if matches!(kind, Kind::Flux | Kind::Vault) {
                 240. / bpm + 0.5
             } else {
                 0.5
@@ -1115,6 +1131,9 @@ impl Unit {
     pub fn carry(&mut self, old: &mut Self) {
         if self.kind != old.kind || self.sr != old.sr || self.step != old.step {
             return;
+        }
+        if let (Dsp::Vault(new), Dsp::Vault(old)) = (&self.dsp, &mut old.dsp) {
+            old.follow(new);
         }
         std::mem::swap(&mut self.dsp, &mut old.dsp);
         std::mem::swap(&mut self.dry, &mut old.dry);
@@ -1143,8 +1162,17 @@ impl Unit {
                 s.queue.push((at, key, vel));
             }
         }
+        if let Dsp::Vault(s) = &mut self.dsp {
+            if s.queue.len() < s.queue.capacity() {
+                self.quiet = 0;
+                s.queue.push((at, key, vel));
+            }
+        }
     }
     pub fn release(&mut self) {
+        if let Dsp::Vault(s) = &mut self.dsp {
+            s.release();
+        }
         if let Dsp::Flux(s) = &mut self.dsp {
             s.queue.clear();
             for v in &mut s.voices {
@@ -1194,6 +1222,7 @@ impl Unit {
             Dsp::Reverb(r) => r.set(v, sr),
             Dsp::Delay(e) => e.set(v, self.step, sr),
             Dsp::Classic(c) => c.set(v),
+            Dsp::Vault(s) => s.set(v, sr),
             Dsp::Flux(_) => {
                 let unison = (v[4] as usize).clamp(1, 7);
                 let mid = (unison - 1) as f32 * 0.5;
@@ -1362,6 +1391,19 @@ impl Unit {
                     }
                     s.run(v, &self.flux, sr)
                 }
+                Dsp::Vault(s) => {
+                    for j in 0..s.queue.len() {
+                        let (at, key, vel) = s.queue[j];
+                        if at == i {
+                            if vel > 0. {
+                                s.on(key, vel, v, sr)
+                            } else {
+                                s.off(key, v)
+                            }
+                        }
+                    }
+                    s.run(v, sr)
+                }
             };
             for k in 0..2 {
                 if y[k].is_finite() {
@@ -1372,6 +1414,12 @@ impl Unit {
         }
         if let Dsp::Flux(s) = &mut self.dsp {
             s.queue.clear();
+        }
+        if let Dsp::Vault(s) = &mut self.dsp {
+            s.queue.clear();
+            for (to, v) in slot.scope.bands.iter().zip(s.lit()) {
+                to.store(v, Relaxed);
+            }
         }
         if let Dsp::Eq(bank) = &self.dsp {
             for (to, v) in slot.scope.bands.iter().zip(bank.deltas()) {
@@ -1399,7 +1447,11 @@ impl Unit {
                 to.store(v.to_bits(), Relaxed);
             }
         }
-        let busy = matches!(&self.dsp, Dsp::Flux(s) if !s.voices.is_empty());
+        let busy = match &self.dsp {
+            Dsp::Flux(s) => !s.voices.is_empty(),
+            Dsp::Vault(s) => s.busy(),
+            _ => false,
+        };
         self.quiet = if silent && !busy && loudest < 1e-6 {
             self.quiet + N
         } else {
@@ -1738,6 +1790,29 @@ mod checks {
         let out = drive(&slot, 200, |i| if i == 0 { 1. } else { 0. });
         let at = (100..out.len()).max_by(|&a, &b| out[a][0].abs().total_cmp(&out[b][0].abs()));
         assert!((23999..=24001).contains(&at.unwrap()), "{at:?}");
+    }
+    #[test]
+    fn vault_instruments_play() {
+        for (i, m) in shelf::SHELF.iter().enumerate() {
+            let slot = Kind::Vault.restore(&encode(&vault::ready(i)));
+            let bank = vault::fetch(&slot.data).wait().clone();
+            assert!(!bank.zones.is_empty() && bank.missing.is_empty(), "{}", m.name);
+            let mut u = Unit::new(&slot, 48000., 120.).unwrap();
+            let key = if m.group == "Drums" { 38 } else { 60.clamp(m.keys.0, m.keys.1) };
+            u.note(key, 0.9);
+            let mut top = 0f32;
+            for b in 0..900 {
+                if b == 500 {
+                    u.note(key, 0.);
+                }
+                let mut x = [[0.; 2]; N];
+                u.process(&slot, &mut x, 0.);
+                assert!(x.iter().flatten().all(|v| v.is_finite()), "{}", m.name);
+                top = x.iter().flatten().fold(top, |m, v| m.max(v.abs()));
+            }
+            println!("{} peaks at {top:.2}, {} zones", m.name, bank.zones.len());
+            assert!((0.05..2.).contains(&top), "{} peaks at {top}", m.name);
+        }
     }
     #[test]
     fn flux_presets_play_in_tune() {

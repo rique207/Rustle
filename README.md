@@ -1,4 +1,4 @@
-# Rustle 1.0.1
+# Rustle 1.1.0
 
 [Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
 
@@ -17,8 +17,11 @@ A Windows x64 digital audio workstation written in Rust. This is the stable rele
 - Reverb with seven spaces, shimmer and freeze, and a delay with clean, tape, analog, lo-fi and reverse repeats.
 - Pitch editor for vocals with tuning, center, variation and transition.
 - Track presets: save a track with its instrument and effects as `.rst` and drag it onto another track.
+- Your own picture as the background of the whole program, with blur, transparency and glass.
+- The mouse wheel turns any knob. Hold Shift for fine steps.
 - Drag tracks and effects to reorder them. Shortcuts can be changed in Settings.
 - Flux, a preset synthesizer with keys, bass, lead, pad, pluck and more. Every sound can be edited.
+- Vault, a sampler with 21 instruments. It also maps your own samples and opens SFZ files.
 - Export window with format cards, a size estimate, real progress and cancel.
 - Faster playback, saving and export, and animated windows, menus and panels.
 - Projects that use the built-in effects or Flux need 0.8.0 or later to sound the same.

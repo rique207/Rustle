@@ -149,7 +149,7 @@ impl Studio {
                 ui.spacing_mut().item_spacing.y = 3.;
                 for &i in &channels {
                     let t = &self.p.tracks[i];
-                    let c = PAL[t.color];
+                    let c = crate::backdrop::hue(t.color);
                     let fg = ui.visuals().text_color();
                     let muted = sub(ui);
                     let (r, _) =
@@ -208,11 +208,16 @@ impl Studio {
                     if pan.dragged() {
                         let v = t.pan - pan.drag_delta().y * 0.012;
                         edit = Some((i, Edit::Pan(v.clamp(-1., 1.))));
+                    } else if let n @ (..0. | 0.0001..) = crate::navigation::turn(&pan) {
+                        edit = Some((i, Edit::Pan((t.pan + n * 0.05).clamp(-1., 1.))));
                     } else if pan.double_clicked() {
                         edit = Some((i, Edit::Pan(0.)));
                     }
                     if level.dragged() {
                         let u = (t.level / 2.).sqrt() - level.drag_delta().y * 0.006;
+                        edit = Some((i, Edit::Level(2. * u.clamp(0., 1.).powi(2))));
+                    } else if let n @ (..0. | 0.0001..) = crate::navigation::turn(&level) {
+                        let u = (t.level / 2.).sqrt() + n * 0.02;
                         edit = Some((i, Edit::Level(2. * u.clamp(0., 1.).powi(2))));
                     } else if level.double_clicked() {
                         edit = Some((i, Edit::Level(1.)));

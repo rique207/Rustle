@@ -1,7 +1,7 @@
 // The window of an audio clip. Double-clicking audio in the Playlist opens it.
 use super::*;
 use crate::dialogs::Sheet;
-use crate::ui::{dial, rgb, txt, StudioButton, PAL};
+use crate::ui::{dial, rgb, txt, StudioButton};
 use egui::*;
 use egui_phosphor::regular as icon;
 
@@ -30,7 +30,7 @@ impl Studio {
         let mut open = self.clip_window;
         let locked = self.recording();
         let t = &mut self.p.tracks[i];
-        let color = PAL[t.color];
+        let color = crate::backdrop::hue(t.color);
         let title = {
             let c = &t.clips[j];
             c.source.as_deref().unwrap_or(t).name.clone()

@@ -31,6 +31,11 @@ fn knob(
         let delta = resp.drag_delta();
         *pan = (*pan + (delta.x - delta.y) * 0.012).clamp(-1., 1.)
     }
+    let n = crate::navigation::turn(&resp);
+    if n != 0. {
+        // Width is stored the other way round.
+        *pan = (*pan + n * if stereo { -0.05 } else { 0.05 }).clamp(-1., 1.);
+    }
     if resp.double_clicked() {
         *pan = 0.
     }
@@ -111,6 +116,10 @@ fn fader(
         if let Some(pos) = resp.interact_pointer_pos() {
             *v = ((top + h - pos.y) / h).clamp(0., 1.).powi(2) * max
         }
+    }
+    let n = crate::navigation::turn(&resp);
+    if n != 0. {
+        *v = ((*v / max).sqrt() + n * 0.02).clamp(0., 1.).powi(2) * max;
     }
     if resp.double_clicked() {
         *v = 1.
@@ -220,7 +229,7 @@ impl Studio {
                             let c = if master {
                                 ac
                             } else {
-                                PAL[self.p.tracks[i - 1].color]
+                                crate::backdrop::hue(self.p.tracks[i - 1].color)
                             };
                             let focus =
                                 ui.ctx()
@@ -394,6 +403,7 @@ impl Studio {
                                         if btn.dragged() {
                                             *g = (*g - btn.drag_delta().y * 0.012).clamp(0., 2.);
                                         }
+                                        *g = (*g + crate::navigation::turn(&btn) * 0.05).clamp(0., 2.);
                                         self.changed |= old != *g;
                                         (*g, if *side { PAL[3] } else { ac })
                                     } else {

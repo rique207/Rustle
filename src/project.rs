@@ -905,6 +905,20 @@ impl Project {
                 *slot = crate::host::Insert::load_role(&slot.path, hz, &slot.data, true)?;
                 slot.curves = curves;
                 slot.baseline.extend(baseline);
+                if slot.native() == Some(crate::native::Kind::Vault) {
+                    // The song must not start before the samples are there.
+                    let samples = crate::native::vault::fetch(&slot.data);
+                    while samples.bank().is_none() {
+                        if crate::render::cancelled() {
+                            return Err("Cancelled".into());
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(4));
+                    }
+                    let silent = t.mute && !t.routing.sends.iter().any(|s| s.2);
+                    if let Some(file) = samples.wait().missing.first().filter(|_| !silent) {
+                        return Err(format!("{}: missing sample {file}", t.name));
+                    }
+                }
             }
             if t.bypass || t.mute {
                 continue;

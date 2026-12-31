@@ -18,9 +18,80 @@ pub fn copy_midi(path: &Path, x: &Path) -> Result<()> {
     }
     Ok(())
 }
+// Name of the copy of a Vault sample. Equal names from two folders stay apart.
+fn own_name(file: &Path) -> String {
+    let mut h = DefaultHasher::new();
+    file.to_string_lossy().to_lowercase().hash(&mut h);
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    format!("Vault-{:08x} {name}", h.finish() as u32)
+}
 impl Project {
+    // Copies the samples of the user in Vault, so that the project also plays without them.
+    // A file that cannot be read never stops the saving of a project.
+    fn keep_samples(&self, dir: &Path) {
+        for slot in self.tracks.iter().filter_map(|t| t.instrument.as_ref()) {
+            if slot.native() != Some(crate::native::Kind::Vault) {
+                continue;
+            }
+            for z in crate::native::vault::patch(&slot.data).map_or(vec![], |p| p.zones) {
+                let file = Path::new(&z.file);
+                let out = dir.join(own_name(file));
+                let state = |f: &Path| fs::metadata(f).ok().map(|m| (m.len(), m.modified().ok()));
+                let Some(now) = state(file).filter(|_| file.parent() != Some(dir)) else {
+                    continue;
+                };
+                // Windows keeps the time of a file in its copy.
+                if state(&out) == Some(now) {
+                    continue;
+                }
+                let tmp = dir.join(format!("Vault-{}.part", std::process::id()));
+                if fs::copy(file, &tmp).and_then(|_| fs::rename(&tmp, &out)).is_err() {
+                    let _ = fs::remove_file(tmp);
+                }
+            }
+        }
+    }
+    // Turns to the copies for samples that are gone. Returns the tracks that still miss some.
+    pub fn find_samples(&mut self, path: &Path) -> Vec<String> {
+        let dir = path.parent().unwrap_or(Path::new("")).join("Samples");
+        let mut lost = vec![];
+        for t in &mut self.tracks {
+            let Some(slot) = &mut t.instrument else {
+                continue;
+            };
+            if slot.native() != Some(crate::native::Kind::Vault) {
+                continue;
+            }
+            let Some(mut patch) = crate::native::vault::patch(&slot.data) else {
+                continue;
+            };
+            let (mut moved, mut gone) = (false, false);
+            for z in &mut patch.zones {
+                let file = Path::new(&z.file);
+                if file.is_file() {
+                    continue;
+                }
+                // A copy that moved together with its project keeps its name.
+                let name = file.file_name().unwrap_or_default();
+                match [dir.join(own_name(file)), dir.join(name)].into_iter().find(|f| f.is_file()) {
+                    Some(f) => (z.file, moved) = (f.display().to_string(), true),
+                    None => gone = true,
+                }
+            }
+            if moved {
+                let v = crate::native::Kind::Vault.values(&slot.data);
+                let text = serde_json::to_string(&patch).unwrap_or_default();
+                slot.data = crate::native::vault::join(&v, Some(&text));
+            }
+            if gone {
+                lost.push(format!("samples of {}", t.name));
+            }
+        }
+        lost
+    }
     pub fn archive(&self, path: &Path) -> Result<()> {
         let dir = folder(path)?;
+        self.keep_samples(&dir);
         for t in self
             .tracks
             .iter()
@@ -100,7 +171,7 @@ impl Studio {
             if (self.dirty || self.changed || self.fx.window.is_some()) && !self.save(false) {
                 return;
             }
-            self.replace(Project::arrangement(), None);
+            self.replace(crate::demo::song(), None);
             self.demo = true;
             self.dirty = false;
             return;
@@ -118,15 +189,9 @@ impl Studio {
         else {
             return;
         };
-        let mut p = if demo {
-            Project::arrangement()
-        } else {
-            Project::blank()
-        };
+        let mut p = Project::blank();
         let stem = dir.file_name().unwrap_or_default().to_string_lossy();
-        let stem = if demo {
-            "Neon Light"
-        } else if stem.is_empty() {
+        let stem = if stem.is_empty() {
             "Project"
         } else {
             &stem
@@ -187,4 +252,54 @@ fn empty_and_archive() {
     fs::remove_file(path.with_extension("rustle.bak")).unwrap();
     fs::remove_dir(dir.join("Samples")).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn vault_samples_travel_with_the_project() {
+    use crate::native::{vault, Kind};
+    let base = std::env::temp_dir().join(format!("rustle-travel-{}", std::process::id()));
+    let (from, a, b) = (base.join("library"), base.join("a"), base.join("b"));
+    fs::create_dir_all(&from).unwrap();
+    let file = from.join("Tone C4.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&file, spec).unwrap();
+    (0..4000).for_each(|i| w.write_sample((i % 100 * 200) as i16).unwrap());
+    w.finalize().unwrap();
+    let mut v = vault::ready(0);
+    v[vault::INSTRUMENT] = vault::OWN as f32;
+    let text = serde_json::to_string(&vault::folder(&from).unwrap()).unwrap();
+    let mut p = Project::blank();
+    let mut t = Track::new(Sound::Keys, 0);
+    t.instrument = Some(Kind::Vault.restore(&vault::join(&v, Some(&text))));
+    p.tracks = vec![t];
+    let path = a.join("song.rustle");
+    p.archive(&path).unwrap();
+    p.archive(&path).unwrap();
+    p.save(&path).unwrap();
+    let count = |d: &Path| fs::read_dir(d.join("Samples")).unwrap().count();
+    assert_eq!(count(&a), 1);
+    let zone = |p: &Project| {
+        let slot = p.tracks[0].instrument.as_ref().unwrap();
+        vault::patch(&slot.data).unwrap().zones[0].file.clone()
+    };
+    let mut p = Project::load(&path).unwrap();
+    assert!(p.find_samples(&path).is_empty() && Path::new(&zone(&p)) == file);
+    // Without the library the copy plays, also after the project was moved and saved again.
+    fs::remove_dir_all(&from).unwrap();
+    assert!(p.find_samples(&path).is_empty() && Path::new(&zone(&p)).starts_with(&a));
+    p.archive(&path).unwrap();
+    p.save(&path).unwrap();
+    assert_eq!(count(&a), 1);
+    fs::rename(&a, &b).unwrap();
+    let path = b.join("song.rustle");
+    let mut p = Project::load(&path).unwrap();
+    assert!(p.find_samples(&path).is_empty() && Path::new(&zone(&p)).starts_with(&b));
+    assert!(p.offline(48000).is_ok());
+    fs::remove_dir_all(b.join("Samples")).unwrap();
+    assert_eq!(p.find_samples(&path).len(), 1);
+    fs::remove_dir_all(base).unwrap();
 }

@@ -103,6 +103,26 @@ fn maker(path: &std::path::Path) -> String {
         name
     }
 }
+// Picture, short description and color for a plugin, going by its name.
+fn guess(name: &str) -> (&'static str, &'static str, usize) {
+    use egui_phosphor::regular as i;
+    let name = name.to_lowercase();
+    let list: [(&[&str], &str, &str, usize); 10] = [
+        (&["verb", "room", "plate", "hall", "shimmer", "pro-r", "supermassive"], i::WAVES, "Reverb", 3),
+        (&["delay", "echo", "timeless"], i::REPEAT, "Delay", 0),
+        (&["tune", "melodyne", "vocal", "voice", "vox", "nectar"], i::MICROPHONE_STAGE, "Voice", 5),
+        (&["pro-ds", "deess", "de-ess", "sibil"], i::MICROPHONE, "De-esser", 5),
+        (&["limit", "pro-l", "maxim", "l1", "l2", "l3"], i::ALIGN_TOP, "Limiter", 7),
+        (&["comp", "pro-c", "pro-mb", "1176", "la-2a", "cla-", "kotelnikov"], i::ARROWS_IN_LINE_VERTICAL, "Dynamics", 6),
+        (&["eq", "pro-q", "soothe"], i::WAVE_SINE, "Equalizer", 4),
+        (&["gate", "pro-g"], i::DOOR, "Gate", 6),
+        (&["satur", "distort", "tape", "drive", "decap", "clip"], i::FIRE, "Saturation", 1),
+        (&["chorus", "phaser", "flang", "mod", "volcano", "filter"], i::SPIRAL, "Movement", 3),
+    ];
+    list.into_iter()
+        .find(|l| l.0.iter().any(|w| name.contains(w)))
+        .map_or((i::PLUG, "VST3 effect", 4), |l| (l.1, l.2, l.3))
+}
 type Generator = (Sound, u8, &'static str, &'static str, &'static str);
 const GENERATORS: [Generator; 9] = {
     use egui_phosphor::regular as i;
@@ -156,7 +176,13 @@ impl Studio {
         self.load_for(i, path, Some(crate::panels::SYNTH));
     }
     pub fn add_generator(&mut self, sound: Sound, patch: u8, name: &str, onto: Option<usize>) {
-        let flux = name == "Flux";
+        use crate::native::{encode, preset, vault, Kind};
+        let built = match name {
+            "Flux" => Some((Kind::Flux, encode(&preset(0)))),
+            "Vault" => Some((Kind::Vault, encode(&vault::ready(0)))),
+            _ => None,
+        };
+        let panel = built.is_some();
         let new = onto.is_none().then(|| {
             let mut t = Track::new(sound, self.p.tracks.len());
             t.name = name.into();
@@ -166,15 +192,15 @@ impl Studio {
         let t = &mut self.p.tracks[i];
         t.sound = sound;
         t.patch = patch;
-        t.instrument = flux.then(|| {
-            let mut slot = crate::native::Kind::Flux.insert();
-            slot.data = crate::native::encode(&crate::native::preset(0));
+        t.instrument = built.map(|(kind, data)| {
+            let mut slot = kind.insert();
+            slot.data = data;
             slot
         });
         if t.clips.is_empty() {
             t.clips.push(Clip::new(0., t.size, 0));
         }
-        if flux {
+        if panel {
             self.open_panel(i, crate::panels::SYNTH);
         }
     }
@@ -279,7 +305,8 @@ impl Studio {
                         heading(ui, "MADE FOR RUSTLE");
                         let hint = "Synthesizer with 38 ready sounds";
                         let all: Vec<Generator> =
-                            std::iter::once((Sound::Keys, 0, "Flux", hint, icon::SPARKLE))
+                            [(Sound::Keys, 0, "Flux", hint, icon::SPARKLE), (Sound::Keys, 0, "Vault", "21 sampled instruments, or your own samples", icon::VAULT)]
+                                .into_iter()
                                 .chain(GENERATORS)
                                 .filter(|g| {
                                     format!("rustle {} {}", g.2, g.3)
@@ -292,6 +319,7 @@ impl Studio {
                                 for &(sound, patch, name, hint, glyph) in row {
                                     let c = match name {
                                         "Flux" => PAL[0],
+                                        "Vault" => PAL[2],
                                         _ if hint == "Drum" => PAL[7],
                                         _ => PAL[3],
                                     };
@@ -662,6 +690,11 @@ impl Studio {
                                 slot.wet = (slot.wet - res.drag_delta().y * 0.008).clamp(0., 1.);
                                 self.changed = true;
                             }
+                            let n = crate::navigation::turn(&res);
+                            if n != 0. {
+                                slot.wet = (slot.wet + n * 0.025).clamp(0., 1.);
+                                self.changed = true;
+                            }
                             if res.double_clicked() {
                                 slot.wet = 1.;
                                 self.changed = true;
@@ -813,7 +846,7 @@ impl Studio {
         if open {
             let t = &mut self.p.tracks[self.sel];
             let mut done = false;
-            let c = PAL[t.color];
+            let c = crate::backdrop::hue(t.color);
             crate::dialogs::Sheet::new("track-name", egui_phosphor::regular::TEXT_T, "Track name and color")
                 .width(290.)
                 .show(ctx, c, &mut open, |ui| {
@@ -901,6 +934,14 @@ impl Studio {
                         catalog::launch()
                     }
                 });
+                let side = Id::new("picker side");
+                let mut which = ui.data(|d| d.get_temp::<usize>(side)).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    for (i, name) in ["All", "Rustle", "Your plug-ins"].into_iter().enumerate() {
+                        ui.choice(&mut which, i, name);
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(side, which));
                 if self.fx.loading.is_some() {
                     ui.spinner();
                 }
@@ -916,9 +957,10 @@ impl Studio {
                         let cards: Vec<_> = crate::native::EFFECTS
                             .into_iter()
                             .filter(|k| {
-                                format!("rustle {} {}", k.info().1, k.info().2)
-                                    .to_lowercase()
-                                    .contains(&filter)
+                                which != 2
+                                    && format!("rustle {} {}", k.info().1, k.info().2)
+                                        .to_lowercase()
+                                        .contains(&filter)
                             })
                             .collect();
                         let w = ((ui.available_width() - 24.) / 3.).max(150.);
@@ -941,7 +983,7 @@ impl Studio {
                         }
                         ui.add_space(4.);
                         let mut by = std::collections::BTreeMap::new();
-                        for x in &self.fx.catalog {
+                        for x in self.fx.catalog.iter().filter(|_| which != 1) {
                             if !x
                                 .to_string_lossy()
                                 .to_lowercase()
@@ -967,22 +1009,22 @@ impl Studio {
                             .push(x);
                         }
                         for (v, list) in by {
-                            CollapsingHeader::new(format!("{}    {}", v, list.len()))
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    for x in list {
-                                        if ui
-                                            .selectable_label(
-                                                false,
-                                                x.file_stem().unwrap_or_default().to_string_lossy(),
-                                            )
+                            heading(ui, &format!("{}   {}", v.to_uppercase(), list.len()));
+                            for row in list.chunks(3) {
+                                ui.horizontal(|ui| {
+                                    for x in row {
+                                        let name = x.file_stem().unwrap_or_default();
+                                        let name = name.to_string_lossy();
+                                        let (glyph, hint, c) = guess(&name);
+                                        if tile(ui, w, glyph, &name, hint, PAL[c])
                                             .on_hover_text(x.display().to_string())
                                             .clicked()
                                         {
-                                            choice = Some(x.clone())
+                                            choice = Some(x.to_path_buf());
                                         }
                                     }
                                 });
+                            }
                         }
                     });
             });

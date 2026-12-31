@@ -40,7 +40,7 @@ fn ruler(p: &Painter, r: Rect, bar: f32, offset: f32, bars: usize, muted: Color3
         p.vline(
             x,
             r.top() + if major { 0. } else { 21. }..=r.bottom(),
-            (1., muted.gamma_multiply(alpha)),
+            (1., muted.gamma_multiply(crate::backdrop::grid(alpha))),
         );
         if major && x >= r.left() - 1. && x + 20. < r.right() {
             let measure = part as usize + 1;
@@ -430,7 +430,11 @@ impl Studio {
             self.nav.vertical = 1.
         }
         let mouse = ui.input(|s| s.pointer.interact_pos()).unwrap_or_default();
-        let (m, d) = crate::navigation::wheel(ui);
+        let (m, d) = if crate::navigation::over_knob(ui.ctx()) {
+            Default::default()
+        } else {
+            crate::navigation::wheel(ui)
+        };
         if b.contains_pointer() && d != 0. {
             let px = mouse.x - r.left() - left;
             if m.ctrl {
@@ -531,7 +535,7 @@ impl Studio {
             let t = &self.p.tracks[i];
             let y = 26. + row * visual[i] - oy;
             let p = ui.painter_at(Rect::from_min_max(o + vec2(0., 26.), r.max - vec2(0., 7.)));
-            let col = PAL[t.color];
+            let col = crate::backdrop::hue(t.color);
             let header = boxr(o, 0., y, left - 2., row - 2.);
             if !ui.is_rect_visible(header) && !ui.is_rect_visible(boxr(o, left, y, r.width(), row))
             {
@@ -602,7 +606,7 @@ impl Studio {
                 p.vline(
                     x + 30. + indent * 0.5,
                     header.y_range(),
-                    (2., PAL[self.p.tracks[parent].color]),
+                    (2., crate::backdrop::hue(self.p.tracks[parent].color)),
                 );
             }
             label(
@@ -669,42 +673,18 @@ impl Studio {
                 let selected = self.sel == i && self.clip == Some(j);
                 let src = c.source.as_deref().unwrap_or(t);
                 let sample = src.sound == Sound::Sample;
-                if sample {
-                    pc.rect_filled(cr, 3, color.gamma_multiply(0.105 + hover * 0.055));
-                    pc.rect_stroke(cr, 3, (1., color.gamma_multiply(0.6)), StrokeKind::Inside);
-                    let head = Rect::from_min_size(cr.min, vec2(cr.width(), 16.));
-                    pc.rect_filled(
-                        head,
-                        CornerRadius {
-                            nw: 3,
-                            ne: 3,
-                            sw: 0,
-                            se: 0,
-                        },
-                        color.gamma_multiply(0.84 + hover * 0.12),
-                    );
-                } else {
-                    let block = if t.mute || c.muted {
-                        muted.gamma_multiply(0.46)
-                    } else {
-                        color.gamma_multiply(0.91 + hover * 0.07)
-                    };
-                    pc.rect_filled(cr, 5, block);
-                    wash(
-                        &pc,
-                        cr.shrink(2.),
-                        Color32::from_rgba_premultiplied(5, 5, 5, 5),
-                        Color32::from_black_alpha(14),
-                    );
-                }
+                // Sound, notes and automation share one look: the name on a colored strip
+                // and the contents in the same color on a see-through ground.
+                pc.rect_filled(cr, 3, color.gamma_multiply(0.105 + hover * 0.055));
+                pc.rect_stroke(cr, 3, (1., color.gamma_multiply(0.6)), StrokeKind::Inside);
+                pc.rect_filled(
+                    Rect::from_min_size(cr.min, vec2(cr.width(), 16.)),
+                    CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+                    color.gamma_multiply(0.84 + hover * 0.12),
+                );
                 if selected {
                     pc.rect_stroke(cr, 3, (2., fg), StrokeKind::Inside);
                 }
-                let color = if sample {
-                    color
-                } else {
-                    rgb(21, 24, 31).gamma_multiply(0.8)
-                };
                 label(
                     &pc,
                     cr.min + vec2(5., 8.),
@@ -1008,6 +988,15 @@ impl Studio {
                         CursorIcon::ResizeVertical
                     });
                 let t = &mut self.p.tracks[i];
+                let n = crate::navigation::turn(&b);
+                if n != 0. {
+                    if k == 0 {
+                        t.level = 2. * ((t.level / 2.).sqrt() + n * 0.02).clamp(0., 1.).powi(2);
+                    } else {
+                        t.pan = (t.pan + n * 0.05).clamp(-1., 1.);
+                    }
+                    self.changed = true;
+                }
                 if b.double_clicked() {
                     if k == 0 {
                         t.level = 1.;
@@ -1381,6 +1370,17 @@ impl Studio {
                 .instrument
                 .as_ref()
                 .map(|s| match s.native() {
+                    Some(crate::native::Kind::Vault) => {
+                        let v = crate::native::Kind::Vault.values(&s.data);
+                        let i = v[crate::native::vault::INSTRUMENT] as usize;
+                        crate::native::shelf::SHELF.get(i).map_or_else(
+                            || {
+                                crate::native::vault::patch(&s.data)
+                                    .map_or("Your samples".into(), |p| p.name)
+                            },
+                            |m| m.name.into(),
+                        )
+                    }
                     Some(kind) => {
                         let v = kind.values(&s.data);
                         let i = v.last().map_or(0, |v| *v as usize);

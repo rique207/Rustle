@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod arrange;
+mod backdrop;
 mod rack;
 mod roll;
 mod automation;
@@ -9,6 +10,8 @@ mod launch;
 mod looks;
 mod catalog;
 mod console;
+mod crab;
+mod demo;
 mod dialogs;
 mod driver;
 mod dsp;
@@ -73,6 +76,7 @@ struct Prefs {
     roots: Vec<PathBuf>,
     recent: Vec<PathBuf>,
     faces: Vec<launch::Face>,
+    desk: launch::Desk,
     accent: usize,
     // Main color of their own choice.
     tint: [u8; 3],
@@ -88,6 +92,8 @@ struct Prefs {
     motion: usize,
     // Shortcuts that differ from the original ones.
     keys: binds::Binds,
+    skin: backdrop::Skin,
+    looks: Vec<backdrop::Look>,
 }
 impl Prefs {
     // Silent playback lasts for one session. Remembered, it looks like broken sound.
@@ -723,7 +729,7 @@ impl Studio {
         if let Some(path) = &self.path {
             self.prefs.recent.retain(|p| p != path);
             self.prefs.recent.insert(0, path.clone());
-            self.prefs.recent.truncate(12);
+            self.prefs.recent.truncate(60);
             self.note_face();
             if !cfg!(test) {
                 self.persist();
@@ -1095,9 +1101,10 @@ impl Studio {
         std::thread::spawn(move || {
             let result = (|| -> Result<_> {
                 let mut p = Project::load(&path)?;
-                let failed = revive(&mut p, hz, &|text| {
+                let mut failed = p.find_samples(&path);
+                failed.extend(revive(&mut p, hz, &|text| {
                     let _ = progress.send(text);
-                });
+                }));
                 Ok((p, path, failed))
             })();
             let _ = send.send(result);
@@ -1114,72 +1121,7 @@ impl Studio {
             Ok(r) => r,
             Err(TryRecvError::Disconnected) => Err("Project loading interrupted".into()),
             Err(_) => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    use egui::{vec2, Align2, Color32, FontId, Pos2, Rect};
-                    let center = ui.max_rect().center();
-                    let p = ui.painter();
-                    let ac = Color32::from_rgb(255, 161, 103);
-                    p.rect_filled(ui.max_rect(), 0, Color32::from_rgb(22, 25, 30));
-                    let tex = ctx
-                        .data_mut(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new("load-crab")))
-                        .unwrap_or_else(|| {
-                            let handle = ctx.load_texture(
-                                "crab-mark",
-                                egui::ColorImage::from_rgba_unmultiplied([splash::MARK; 2], &splash::crab()),
-                                egui::TextureOptions::LINEAR,
-                            );
-                            ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("load-crab"), handle.clone())
-                            });
-                            handle
-                        });
-                    p.image(
-                        tex.id(),
-                        Rect::from_center_size(center - vec2(0., 77.), vec2(84., 84.)),
-                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
-                    p.text(
-                        center - vec2(0., 10.),
-                        Align2::CENTER_CENTER,
-                        &self.opening_name,
-                        FontId::proportional(23.),
-                        Color32::WHITE,
-                    );
-                    let count = msg
-                        .split_whitespace()
-                        .next()
-                        .and_then(|s| s.split_once('/'))
-                        .and_then(|(a, b)| {
-                            Some((a.parse::<f32>().ok()? - 1.) / b.parse::<f32>().ok()?)
-                        });
-                    let time = ctx.input(|i| i.time) as f32;
-                    for k in 0..48 {
-                        let x = k as f32 / 48.;
-                        let hot = count
-                            .map_or_else(|| (x - time * 0.7).rem_euclid(1.) < 0.24, |t| x <= t);
-                        let height = if hot {
-                            5. + 10. * (time * 5. + k as f32 * 0.5).sin().abs()
-                        } else {
-                            5.
-                        };
-                        p.rect_filled(
-                            Rect::from_center_size(
-                                center + vec2(k as f32 * 6. - 141., 26.),
-                                vec2(3., height),
-                            ),
-                            1,
-                            if hot { ac } else { Color32::from_gray(68) },
-                        );
-                    }
-                    p.text(
-                        center + vec2(0., 58.),
-                        Align2::CENTER_CENTER,
-                        msg.as_str(),
-                        FontId::proportional(14.),
-                        Color32::from_gray(185),
-                    );
-                });
+                launch::waiting(ctx, &self.opening_name, msg, self.prefs.color());
                 ctx.request_repaint_after(Duration::from_millis(32));
                 return true;
             }
@@ -1191,7 +1133,7 @@ impl Studio {
                     || path.extension().is_some_and(|x| x == "bak");
                 self.replace(p, (!recovery).then_some(path));
                 if !failed.is_empty() {
-                    self.notice = Some(format!("Open these slots manually: {}", failed.join(", ")));
+                    self.notice = Some(format!("These could not be opened: {}", failed.join(", ")));
                 }
             }
             Err(e) => {
@@ -1369,27 +1311,25 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--demo")) {
-        let _ = Project::arrangement().save(&std::path::PathBuf::from("Neon.rustle"));
+        let _ = demo::song().save(&std::path::PathBuf::from("Paper Lanterns.rustle"));
         return Ok(());
     }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    // Windows ties the button on the taskbar to the path of the program, exactly like the
+    // shortcuts do. An identity of its own would split the two into separate icons.
+    if arg.is_none() && splash::raise_running() {
+        return Ok(());
     }
-    let app_id: Vec<u16> = "Rustle.Studio.Desktop".encode_utf16().chain([0]).collect();
-    unsafe {
-        SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
-    }
-    let splash = splash::Splash::start();
+    // Without animations in the settings the opening is a still picture.
+    let calm = fs::read(home().join("prefs.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
+        .is_some_and(|p| p.motion == 2);
+    let splash = splash::Splash::start(calm);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_min_inner_size([800., 540.])
             .with_icon(egui::IconData {
-                rgba: include_bytes!("../rustle.ico")[62..16446]
-                    .chunks_exact(256)
-                    .rev()
-                    .flat_map(|r| r.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], c[3]]))
-                    .collect(),
+                rgba: crab::icon(64),
                 width: 64,
                 height: 64,
             }),

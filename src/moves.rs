@@ -1,6 +1,5 @@
 // Moving tracks and effects by dragging them.
 use super::*;
-use crate::ui::PAL;
 use egui::*;
 
 // What is being dragged: a track, or an effect slot of a channel.
@@ -208,7 +207,7 @@ impl Studio {
     pub fn carry(&self, ctx: &Context) {
         if let Some(d) = dragged::<TrackDrag>(ctx) {
             if let Some(t) = self.p.tracks.get(d.0) {
-                ghost(ctx, &t.name, PAL[t.color]);
+                ghost(ctx, &t.name, crate::backdrop::hue(t.color));
             }
         } else if let Some(d) = dragged::<SlotDrag>(ctx) {
             let slot = self.p.channel(d.0).and_then(|t| t.inserts.get(d.1));

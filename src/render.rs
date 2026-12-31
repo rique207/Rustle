@@ -13,6 +13,9 @@ pub fn begin(parts: usize) {
     PARTS.store(parts.max(1) as u32, Relaxed);
     PROGRESS.store(0, Relaxed);
 }
+pub fn cancelled() -> bool {
+    CANCEL.load(Relaxed)
+}
 pub fn cancel() {
     CANCEL.store(true, Relaxed);
 }

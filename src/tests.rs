@@ -560,6 +560,11 @@ fn folders_and_routing() {
     }
     let baseline = Engine::new(&p, 48000).frame(100, false)[0];
     assert!(baseline > 0.);
+    // A flat clip at half the fader sounds like the fader at half.
+    let mut half = p.clone();
+    half.bus.native.lanes.push(("Volume".into(), 0., 2., vec![[0., p.master / 4.], [64., p.master / 4.]]));
+    let (clip, fader) = (Engine::new(&half, 48000).frame(100, false)[0], baseline * 0.5);
+    assert!((clip - fader).abs() < 0.00001, "{clip} {fader}");
     assert!(p.route(0, 1, 1));
     // New projects stop at one level, but older files with deeper folders still play.
     assert!(!p.route(1, 2, 1));

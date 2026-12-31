@@ -271,18 +271,28 @@ impl Studio {
                                 name,
                                 Color32::BLACK,
                             );
-                            if master
-                                && ui
+                            if master {
+                                let head = ui
                                     .interact(
                                         Rect::from_min_size(r.min, vec2(w - 3., 25.)),
                                         id.with("master"),
                                         Sense::click(),
                                     )
-                                    .on_hover_text("Master effects")
-                                    .clicked()
-                            {
-                                self.nav.track_focus = false;
-                                self.fx.master = true
+                                    .on_hover_text(
+                                        "Master effects  ·  Right-click for Auto Mix and Auto Master",
+                                    );
+                                if head.clicked() {
+                                    self.nav.track_focus = false;
+                                    self.fx.master = true
+                                }
+                                head.context_menu(|ui| {
+                                    for (mode, name) in ["Auto Mix…", "Auto Master…"].into_iter().enumerate() {
+                                        if ui.key_button(name).clicked() {
+                                            self.open_auto(mode);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
                             }
                             if !master {
                                 let head = ui

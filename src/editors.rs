@@ -1355,6 +1355,9 @@ impl Studio {
             ui.separator();
             if self.tab == 0 {
                 self.pattern_picker(ui);
+                if crate::ideas::entry(ui) {
+                    self.open_ideas();
+                }
                 if ui.available_width() > 163. {
                     txt(ui, "SWING");
                     ui.spacing_mut().slider_width = 72.;
@@ -1428,6 +1431,9 @@ impl Studio {
                 }
             }
             self.pattern_picker(ui);
+            if crate::ideas::entry(ui) {
+                self.open_ideas();
+            }
             let t = &mut self.p.tracks[self.sel];
             if let Some(j) = self.clip.filter(|&j| j < t.clips.len()) {
                 if t.clips[j].pat != self.pat && ui.key_button("Apply to clip").clicked() {

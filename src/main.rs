@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod arrange;
 mod backdrop;
+mod auto;
 mod rack;
 mod roll;
 mod automation;
@@ -19,6 +20,7 @@ mod editors;
 mod engine;
 mod flp;
 mod host;
+mod ideas;
 mod inserts;
 mod keys;
 mod legacy;
@@ -251,6 +253,8 @@ struct Studio {
     exit: bool,
     nav: navigation::Navigation,
     fx: inserts::Rack,
+    ideas: ideas::Panel,
+    auto: auto::Auto,
 
 }
 fn open_dialog() -> FileDialog {
@@ -389,6 +393,8 @@ impl Studio {
             exit: false,
             nav: Default::default(),
             fx: Default::default(),
+            ideas: Default::default(),
+            auto: Default::default(),
 
         };
         if let Some(x) = initial {
@@ -795,6 +801,8 @@ impl Studio {
         self.p = p;
         self.nav = Default::default();
         self.fx = Default::default();
+        self.ideas = Default::default();
+        self.auto = Default::default();
         self.pitch_editor = None;
         self.video = None;
         self.preparing = None;
@@ -925,6 +933,7 @@ impl Studio {
             dst.push(std::mem::replace(&mut self.p, p));
             self.pitch_editor = None;
             self.fx.editing = None;
+            self.auto.touched();
             self.nav.auto = None;
             self.history = false;
             self.changed = false;
@@ -1069,8 +1078,9 @@ impl Studio {
         if let Some(a) = &self.a {
             let step = 15. * a.hz as f64 / self.p.bpm as f64;
             let (l, r) = self
-                .zone
-                .filter(|_| !self.pattern_mode && a.rec.is_none())
+                .idea_range()
+                .or(self.zone.filter(|_| !self.pattern_mode))
+                .filter(|_| a.rec.is_none())
                 .unwrap_or_default();
             a.state
                 .range_start

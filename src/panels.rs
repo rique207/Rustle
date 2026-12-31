@@ -2519,6 +2519,15 @@ impl Studio {
                     self.tab = 1;
                 }
                 80..=95 => crate::backdrop::scene(self, n - 80, ctx),
+                110 => {
+                    self.landing = false;
+                    self.open_ideas();
+                }
+                111 => self.open_auto(0),
+                112 => {
+                    self.prefs.skin.source = crate::backdrop::SCENE;
+                    self.prefs.skin.scene = 1;
+                }
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }

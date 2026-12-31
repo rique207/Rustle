@@ -249,7 +249,9 @@ impl Studio {
         self.fx_dialogs(ctx);
         self.shortcuts_window(ctx);
         self.export_window(ctx);
+        self.auto_window(ctx);
         self.updates_window(ctx);
+        self.ideas_window(ctx);
     }
     fn settings_window(&mut self, ctx: &Context) {
         let ac = self.accent();

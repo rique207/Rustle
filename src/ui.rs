@@ -264,6 +264,11 @@ impl Studio {
               for (index,title) in [("Undo","undo"),("Redo","redo"),("Rename track","rename")].iter().map(|(text,id)|crate::binds::item(&self.prefs.keys,text,id)).collect::<Vec<_>>().iter().enumerate(){
                  if ui.key_button(title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
               }
+              ui.separator();
+              if ui.key_button("Ideas…").clicked(){self.open_ideas();ui.close_menu();}
+              for (mode,title) in ["Auto Mix…","Auto Master…"].into_iter().enumerate(){
+                 if ui.key_button(title).clicked(){self.open_auto(mode);ui.close_menu();}
+              }
             });
             if ui.key_button("Settings").clicked(){self.settings=true;self.config_tab=0;}
             if ui.key_button("Help").clicked(){self.nav.guide=true;}
@@ -1163,6 +1168,7 @@ impl eframe::App for Studio {
         self.watch_editor(ctx);
 
         if self.changed {
+            self.auto.touched();
             if !self.history {
                 self.undo.push(self.prev.clone());
                 if self.undo.len() > 30 {
@@ -1185,8 +1191,11 @@ impl eframe::App for Studio {
             && (!self.playing() || !self.history || self.last_sync.elapsed().as_millis() >= 42)
         {
             self.last_sync = std::time::Instant::now();
+            let idea = self.idea_project();
             if let Some(a) = &mut self.a {
-                self.sync = if self.pattern_mode {
+                self.sync = if let Some(p) = idea {
+                    !a.sync(&p)
+                } else if self.pattern_mode {
                     !a.sync(&self.p.pattern(self.sel, self.pat))
                 } else {
                     !a.sync(&self.p)

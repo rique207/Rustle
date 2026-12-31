@@ -34,8 +34,14 @@ struct Lane {
     synth: Option<Unit>,
     peak: Arc<AtomicU32>,
 }
+// The last block in parts, for measuring a mix. It is only filled on request.
+struct Tap {
+    tracks: Vec<[Frame; N]>,
+    sum: [Frame; N],
+}
 pub struct Engine {
     pub latency: usize,
+    tap: Option<Box<Tap>>,
     bus: Fx,
     bus_units: Vec<Option<Unit>>,
     cache: [Frame; N],
@@ -52,6 +58,8 @@ pub struct Engine {
     pub len: u64,
     // Set while the master volume has an automation clip.
     fader: bool,
+    // Level of the master strip without that clip.
+    strip: f32,
     gain: [f32; 2],
 }
 impl Engine {
@@ -215,12 +223,14 @@ impl Engine {
         // Outside its automation clip the master returns to the fader.
         master.level = p.master;
         Self {
+            tap: None,
             fader: p
                 .bus
                 .native
                 .lanes
                 .iter()
                 .any(|l| l.0 == "Volume" && !l.3.is_empty()),
+            strip: p.bus.level,
             gain: [p.master; 2],
             bus: Fx::new(&master, hz as f32, p.bpm),
             bus_units: units(&p.bus),
@@ -248,6 +258,20 @@ impl Engine {
             step,
             len: (p.bars as f64 * 16. * step).round() as u64,
         }
+    }
+    pub fn listen_in(&mut self) {
+        self.tap = Some(Box::new(Tap {
+            tracks: vec![[[0.; 2]; N]; self.lanes.len()],
+            sum: [[0.; 2]; N],
+        }));
+    }
+    // A track after its own effects, and what its subtracks and sends brought in.
+    pub fn heard(&self, i: usize) -> (&[Frame; N], &[Frame; N]) {
+        (&self.tap.as_ref().unwrap().tracks[i], &self.inputs[i])
+    }
+    // All tracks before the master, and the master effects before the last fader.
+    pub fn mixed(&self) -> (&[Frame; N], &[Frame; N]) {
+        (&self.tap.as_ref().unwrap().sum, &self.cache)
     }
     // Built-in effect and synth state follows an edited graph, playing or not.
     fn carry_units(&mut self, old: &mut Self) {
@@ -280,6 +304,9 @@ impl Engine {
             self.cache.fill([0.; 2]);
             self.inputs.fill([[0.; 2]; N]);
             self.keys.fill([0.; N]);
+            if let Some(tap) = &mut self.tap {
+                tap.tracks.fill([[0.; 2]; N]);
+            }
             for &idx in &self.order {
                 let l = &mut self.lanes[idx];
                 let t = &mut self.p.tracks[idx];
@@ -497,6 +524,9 @@ impl Engine {
                         }
                     }
                 }
+                if let Some(tap) = self.tap.as_mut().filter(|_| !l.ghost) {
+                    tap.tracks[idx] = block;
+                }
                 let mut peak = 0f32;
                 for (j, (out, mut v)) in self.cache.iter_mut().zip(block).enumerate() {
                     let (fresh, at) = (v, l.delay_at);
@@ -534,6 +564,9 @@ impl Engine {
                 }
                 l.peak.fetch_max(peak.to_bits(), Relaxed);
             }
+            if let Some(tap) = &mut self.tap {
+                tap.sum = self.cache;
+            }
             let t = &mut self.p.bus;
             if self.fader {
                 // The master fader glides across each block while its automation plays.
@@ -544,6 +577,10 @@ impl Engine {
                 self.gain = [at(frame), at(frame + N as u64)];
             }
             self.bus.automate(t, (frame as f64 / self.step) as f32);
+            if self.fader {
+                // The glide above already carries the clip, so it must not count twice.
+                t.level = self.strip;
+            }
             for frame in &mut self.cache {
                 *frame = self.bus.apply(t, *frame)
             }

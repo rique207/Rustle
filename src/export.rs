@@ -43,6 +43,10 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str, c: Color32) -> Response {
     let p = ui.painter();
     let s = Rect::from_center_size(r.left_center() + vec2(17., 0.), vec2(32., 18.));
     p.rect_filled(s, 9, ui.visuals().extreme_bg_color);
+    if !ui.visuals().dark_mode {
+        // White on white does not show without this.
+        p.rect_filled(s, 9, ui.visuals().text_color().gamma_multiply(0.3 * (1. - t)));
+    }
     p.rect_filled(s, 9, c.gamma_multiply(t));
     p.circle_filled(
         pos2(s.left() + 9. + 14. * t, s.center().y),

@@ -18,6 +18,8 @@ A Windows x64 digital audio workstation written in Rust. This is the stable rele
 - Pitch editor for vocals with tuning, center, variation and transition.
 - Track presets: save a track with its instrument and effects as `.rst` and drag it onto another track.
 - Your own picture as the background of the whole program, with blur, transparency and glass.
+- Auto Mix balances your tracks and Auto Master sets the final loudness. Both compare before and after, and one Undo takes them back.
+- Ideas writes melodies, chords, bass, drums and arpeggios in many styles, on your computer and without internet.
 - The mouse wheel turns any knob. Hold Shift for fine steps.
 - Drag tracks and effects to reorder them. Shortcuts can be changed in Settings.
 - Flux, a preset synthesizer with keys, bass, lead, pad, pluck and more. Every sound can be edited.

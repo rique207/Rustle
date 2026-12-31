@@ -11,7 +11,6 @@ pub struct Rack {
     pub touched: Option<crate::automation::Touched>,
     pub watched: Option<Instant>,
     pub master: bool,
-    pub band: usize,
     pub replace: Option<(usize, usize)>,
 
     pub original: bool,
@@ -20,7 +19,6 @@ pub struct Rack {
     pub onto: Option<usize>,
     pub synths: (Vec<PathBuf>, Option<Instant>),
     pub filter: String,
-    pub native: bool,
     pub search: String,
     pub loading: Option<(
         usize,
@@ -32,7 +30,6 @@ pub struct Rack {
     pub window: Option<host::Editor>,
     pub rename: bool,
     pub focus: bool,
-    pub selected_fx: usize,
     pub catalog: Vec<PathBuf>,
     pub refreshed: Option<Instant>,
     // A track preset being read, and the track it goes to.
@@ -478,7 +475,6 @@ impl Studio {
                 }
                 self.fx.editing = Some((i, k));
                 self.fx.original = true;
-                self.fx.native = false;
                 self.plugins = false;
                 self.fx.search.clear();
             }
@@ -724,6 +720,18 @@ impl Studio {
                     }
                 });
             }
+            // The channel strip is gone. Songs that used it keep their sound until it is
+            // taken away here.
+            if t.old_strip() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Old channel strip").size(12.).color(sub(ui)))
+                        .on_hover_text("Tone settings from an earlier version still color this track");
+                    if ui.key_button("Remove").clicked() {
+                        t.clear_strip();
+                        self.changed = true;
+                    }
+                });
+            }
             ui.add_space(4.);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
@@ -750,164 +758,6 @@ impl Studio {
                 }
             });
         });
-        if self.fx.native {
-            let mut open = true;
-            let title = ["Equalizer", "Voice", "Dynamics", "Space", "Stereo"][self.fx.selected_fx];
-            crate::dialogs::Sheet::new("native-rack", egui_phosphor::regular::SLIDERS, title)
-                .note(&t.name)
-                .show(ui.ctx(), PAL[t.color], &mut open, |ui| {
-                    ui.set_min_width(370.);
-                    ui.horizontal(|ui| {
-                        for (k, n) in ["EQ", "Voice", "Dynamics", "Space", "Stereo"]
-                            .iter()
-                            .enumerate()
-                        {
-                            ui.choice(&mut self.fx.selected_fx, k, *n);
-                        }
-                    });
-                    let tint = PAL[[0, 3, 1, 4, 6][self.fx.selected_fx]];
-                    let (r, _) = ui.allocate_exact_size(vec2(370., 80.), Sense::hover());
-                    ui.painter().rect_filled(r, 5, crate::looks::deep(ui));
-                    let level = if i == usize::MAX {
-                        self.meter
-                    } else {
-                        self.peaks.get(i).copied().unwrap_or_default()
-                    };
-                    let phase = ui.input(|a| a.time) as f32;
-                    let pts = (0..=120)
-                        .map(|k| {
-                            let x = k as f32 / 120.;
-                            let y = match self.fx.selected_fx {
-                                0 => {
-                                    let b = (x * 2.) as usize;
-                                    let v = t.eq[b.min(2)];
-                                    let hz = 25. * 720f32.powf(x);
-                                    let response = t
-                                        .native
-                                        .bands
-                                        .iter()
-                                        .map(|[f, g, q]| g / (1. + ((hz / f - f / hz) * q).powi(2)))
-                                        .sum::<f32>();
-                                    ((v + (t.eq[(b + 1).min(2)] - v) * (x * 2.).fract() + response)
-                                        / 20.)
-                                        .clamp(-1., 1.)
-                                }
-                                2 => 2. * x.powf(1. / (1. + t.comp * 3.)) - 1.,
-                                3 => {
-                                    (x * 38. + phase * 2.).sin()
-                                        * (1. - x).powf(1. + t.room)
-                                        * (0.4 + level.min(0.6))
-                                }
-                                4 => (x * 12. + phase).sin() * t.width * 0.45,
-                                _ => {
-                                    (x * 24. + phase * 4.).sin() * (x * 3.14).sin() * level.min(1.)
-                                }
-                            };
-                            pos2(r.left() + x * r.width(), r.center().y - y * 34.)
-                        })
-                        .collect();
-                    ui.painter().add(Shape::line(pts, (2., tint)));
-                    ui.horizontal_wrapped(|ui| {
-                        macro_rules! slider {
-                            ($v:expr,$a:expr,$b:expr,$name:expr) => {
-                                self.changed |= dial(
-                                    ui,
-                                    $name,
-                                    $v,
-                                    $a,
-                                    $b,
-                                    match $name {
-                                        "Cutoff Hz" => 20000.,
-                                        "Clipper" | "Width" => 1.,
-                                        _ => 0.,
-                                    },
-                                    tint,
-                                )
-                            };
-                        }
-                        match self.fx.selected_fx {
-                            0 => {
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        for n in 0..7 {
-                                            ui.choice(&mut self.fx.band, n, format!("{}", n + 1));
-                                        }
-                                    });
-                                    let band = &mut t.native.bands[self.fx.band];
-                                    self.changed |= ui
-                                        .add(
-                                            Slider::new(&mut band[0], 25.0..=18000.)
-                                                .logarithmic(true)
-                                                .suffix(" Hz")
-                                                .text("Frequency"),
-                                        )
-                                        .changed();
-                                    self.changed |= ui
-                                        .add(
-                                            Slider::new(&mut band[1], -18.0..=18.)
-                                                .suffix(" dB")
-                                                .text("Gain"),
-                                        )
-                                        .changed();
-                                    self.changed |= ui
-                                        .add(Slider::new(&mut band[2], 0.25..=10.).text("Q"))
-                                        .changed();
-                                });
-                                ui.end_row();
-                                txt(ui, "Tone");
-                                for (j, n) in ["Low", "Mid", "High"].into_iter().enumerate() {
-                                    slider!(&mut t.eq[j], -18., 18., n);
-                                }
-                                slider!(&mut t.cutoff, 80., 20000., "Cutoff Hz");
-                                if ui.key_button("Reset EQ").clicked() {
-                                    t.native.bands = Native::default().bands;
-                                    t.eq = [0.; 3];
-                                    t.cutoff = 20000.;
-                                    self.changed = true
-                                }
-                            }
-                            1 => {
-                                txt(ui, "RUSTLE VOICE");
-                                slider!(&mut t.tune, 0., 1., "Tuning");
-                                slider!(&mut t.deess, 0., 1., "De-esser");
-                                slider!(&mut t.gate, 0., 0.25, "Gate");
-                                ui.small(
-                                    "Experimental chromatic correction for monophonic vocals.",
-                                );
-                                if ui.key_button("Clean vocal").clicked() {
-                                    t.deess = 0.36;
-                                    t.gate = 0.006;
-                                    t.comp = 0.41;
-                                    t.eq = [-2., 1., 1.5];
-                                    t.room = 0.09;
-                                    self.changed = true
-                                }
-                            }
-                            2 => {
-                                txt(ui, "RUSTLE DYNAMICS");
-                                slider!(&mut t.comp, 0., 1., "Compressor");
-                                slider!(&mut t.drive, 0., 1., "Drive");
-                                slider!(&mut t.limit, 0.05, 1., "Clipper");
-                                slider!(&mut t.gate, 0., 0.25, "Gate");
-                            }
-                            3 => {
-                                txt(ui, "RUSTLE SPACE");
-                                slider!(&mut t.echo, 0., 1., "Delay");
-                                slider!(&mut t.room, 0., 1., "Room");
-                                slider!(&mut t.native.pulse, 0., 1., "Pulse");
-                            }
-                            _ => {
-                                txt(ui, "RUSTLE STEREO");
-                                slider!(&mut t.pan, -1., 1., "Pan");
-                                slider!(&mut t.width, 0., 2., "Width");
-                                self.changed |=
-                                    ui.checkbox(&mut t.flip, "Invert polarity").changed();
-                            }
-                        }
-                    });
-                });
-            self.fx.native = open;
-        }
         match preset {
             Some(false) => return self.save_preset(i),
             Some(true) => return self.browse_preset(i),
@@ -1090,26 +940,6 @@ impl Studio {
                             }
                         }
                         ui.add_space(4.);
-                        CollapsingHeader::new("Channel strip")
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                for (j, name) in
-                                    ["Equalizer", "Voice", "Dynamics", "Space", "Stereo"]
-                                        .iter()
-                                        .enumerate()
-                                {
-                                    if format!("rustle {name}")
-                                        .to_lowercase()
-                                        .contains(&self.fx.filter.to_lowercase())
-                                        && ui.tab_button(false, *name).clicked()
-                                    {
-                                        self.fx.native = true;
-                                        self.fx.selected_fx = j;
-                                        self.plugins = false;
-                                        self.fx.replace = None;
-                                    }
-                                }
-                            });
                         let mut by = std::collections::BTreeMap::new();
                         for x in &self.fx.catalog {
                             if !x

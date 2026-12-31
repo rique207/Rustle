@@ -907,110 +907,8 @@ impl View<'_> {
                 self.tabs(ui, 1, 300.);
             }
             Kind::Tune => self.tune(ui),
-            Kind::Delay => {
-                let (r, _, p) = canvas(ui, 480., 112.);
-                let gap = [
-                    0.5, 1., 1.333, 1.5, 2., 2.667, 3., 4., 6., 8., 16.,
-                ][self.v[0] as usize];
-                let span = (gap * 7.5f32).max(16.);
-                let x = |s: f32| r.left() + 14. + s / span * (r.width() - 24.);
-                for k in 0..=(span / 4.) as usize {
-                    p.vline(
-                        x(k as f32 * 4.),
-                        r.y_range(),
-                        (1., Color32::from_white_alpha(12)),
-                    );
-                }
-                p.hline(r.x_range(), r.center().y, (1., Color32::from_white_alpha(20)));
-                let beat = (time * self.bpm / 15.) % (gap * 8.);
-                for k in 0..14 {
-                    let level = if k == 0 {
-                        1.
-                    } else {
-                        self.v[6].sqrt() * self.v[1].powi(k - 1)
-                    };
-                    let at = k as f32 * gap;
-                    if at > span || level < 0.02 {
-                        break;
-                    }
-                    let lit = (1. - (beat - at).abs() * 1.5).clamp(0., 1.);
-                    let h = level * r.height() * 0.42;
-                    let c = if k == 0 { rgb(236, 240, 246) } else { self.c };
-                    let c = c.gamma_multiply(0.6 + 0.4 * lit);
-                    let pong = self.v[2] > 0.5 && k > 0;
-                    let (up, down) = (!pong || k % 2 == 1, !pong || k % 2 == 0);
-                    let y = r.center().y;
-                    p.rect_filled(
-                        Rect::from_min_max(
-                            pos2(x(at) - 3., if up { y - h } else { y }),
-                            pos2(x(at) + 3., if down { y + h } else { y }),
-                        ),
-                        3,
-                        c,
-                    );
-                }
-                ui.add_space(6.);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(104.);
-                        ui.add_space(10.);
-                        self.pick(ui, 0);
-                        self.pick(ui, 2);
-                    });
-                    self.knobs(
-                        ui,
-                        &[
-                            (1, "Feedback"),
-                            (3, "Low cut"),
-                            (4, "High cut"),
-                            (5, "Wobble"),
-                            (6, "Mix"),
-                        ],
-                        42.,
-                    );
-                });
-            }
-            Kind::Reverb => {
-                let (r, _, p) = canvas(ui, 540., 118.);
-                let decay = self.v[1];
-                let span = 6f32;
-                let lines = 90;
-                let level = self.scope.read()[SCOPE - 1024..]
-                    .iter()
-                    .fold(0f32, |m, v| m.max(v.abs()));
-                let start = self.v[2] / 1000.;
-                for k in 0..lines {
-                    let s = k as f32 / lines as f32 * span;
-                    let x = r.left() + 10. + k as f32 / lines as f32 * (r.width() - 16.);
-                    let env = if s < start {
-                        0.
-                    } else {
-                        10f32.powf(-3. * (s - start) / decay * 0.6)
-                    };
-                    let grain = 0.7 + 0.3 * (k as f32 * 12.9898).sin();
-                    let breathe = 1. + level * 0.35 * (time * 5. - k as f32 * 0.25).sin();
-                    let h = env * grain * breathe * self.v[0].sqrt() * r.height() * 0.44;
-                    p.vline(
-                        x,
-                        r.center().y - h..=r.center().y + h.max(0.5),
-                        (3., self.c.gamma_multiply(0.35 + 0.65 * env)),
-                    );
-                }
-                ui.add_space(6.);
-                self.knobs(
-                    ui,
-                    &[
-                        (0, "Size"),
-                        (1, "Decay"),
-                        (2, "Pre-delay"),
-                        (3, "Damping"),
-                        (4, "Low cut"),
-                        (5, "Width"),
-                        (6, "Mix"),
-                    ],
-                    44.,
-                );
-            }
+            Kind::Delay => self.echo(ui, time),
+            Kind::Reverb => self.hall(ui, time),
             Kind::Chorus => {
                 let (r, _, p) = canvas(ui, 340., 100.);
                 for j in 0..3 {
@@ -1116,6 +1014,348 @@ impl View<'_> {
             FontId::proportional(13.),
             ink,
         );
+    }
+    // Small title over a few knobs that belong together.
+    fn bunch(&mut self, ui: &mut Ui, title: &str, list: &[(usize, &str)], size: f32) {
+        ui.vertical(|ui| {
+            let w = list.len() as f32 * (size + 34.) - 4.;
+            let (r, _) = ui.allocate_exact_size(vec2(w, 20.), Sense::hover());
+            let p = ui.painter();
+            let name = p.text(
+                r.left_center() + vec2(8., 0.),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(10.5),
+                self.c,
+            );
+            p.hline(
+                name.right() + 8.0..=r.right() - 6.,
+                r.center().y,
+                (1., self.c.gamma_multiply(0.25)),
+            );
+            self.knobs(ui, list, size);
+        });
+    }
+    // A wide switch that glows while it is on.
+    fn switch(&mut self, ui: &mut Ui, i: usize, glyph: &str, name: &str, hint: &str) {
+        let (r, b) = ui.allocate_exact_size(vec2(96., 34.), Sense::click());
+        let t = ui.ctx().animate_bool_with_time(b.id, self.v[i] > 0.5, 0.15);
+        let p = ui.painter();
+        p.rect_filled(r, 17, crate::looks::deep(ui));
+        p.rect_filled(r, 17, self.c.gamma_multiply(t));
+        let edge = if b.hovered() { 0.9 } else { 0.35 };
+        p.rect_stroke(r, 17, (1.2, self.c.gamma_multiply(edge)), StrokeKind::Inside);
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            format!("{glyph}  {name}"),
+            FontId::proportional(13.5),
+            if t > 0.5 { rgb(20, 22, 26) } else { rgb(214, 219, 228) },
+        );
+        if b.on_hover_text(hint).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.v[i] = 1. - self.v[i];
+            self.act = Act::Changed;
+        }
+    }
+    // Dark picture lit in the color of the current mode.
+    fn stage(&self, ui: &mut Ui, w: f32, h: f32) -> (Rect, Painter) {
+        let (r, _, p) = canvas(ui, w, h);
+        let mut m = Mesh::default();
+        for (x, y, k) in [(0., 0., 0.05), (1., 0., 0.16), (0., 1., 0.22), (1., 1., 0.05)] {
+            let at = r.min + r.size() * vec2(x, y);
+            m.colored_vertex(at, self.c.gamma_multiply(k));
+        }
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(1, 2, 3);
+        p.add(m);
+        (r, p)
+    }
+    fn seen(&self, i: usize) -> f32 {
+        f32::from_bits(self.scope.bands[i].load(Relaxed))
+    }
+    // Eases a level so that pictures swell instead of flickering.
+    fn swell(&self, ui: &Ui, i: usize) -> f32 {
+        let id = ui.id().with(("swell", i));
+        let old = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
+        let new = self.seen(i).min(1.5).sqrt();
+        let v = old + (new - old) * if new > old { 0.45 } else { 0.07 };
+        ui.data_mut(|d| d.insert_temp(id, v));
+        v
+    }
+    fn hall(&mut self, ui: &mut Ui, time: f32) {
+        use native::space::{hall::*, MODES};
+        const WIDE: f32 = 760.;
+        self.c = [
+            rgb(255, 176, 96),
+            rgb(240, 132, 104),
+            rgb(104, 214, 226),
+            rgb(158, 142, 255),
+            rgb(102, 152, 255),
+            rgb(94, 222, 170),
+            rgb(246, 124, 178),
+        ][self.v[MODE] as usize];
+        self.tabs(ui, MODE, WIDE);
+        ui.add_space(6.);
+        let (r, p) = self.stage(ui, WIDE, 186.);
+        let (dry, wet) = (self.swell(ui, 0), self.swell(ui, 1));
+        let frozen = self.v[FREEZE] > 0.5;
+        let decay = self.v[DECAY];
+        let late = self.v[PRE] * 0.001;
+        let span = (decay * 1.15 + late).max(0.6);
+        let (left, right) = (r.left() + 34., r.right() - 10.);
+        let x = |s: f32| left + s / span * (right - left);
+        let mid = r.center().y;
+        let tall = r.height() * 0.43;
+        let step = [0.1, 0.25, 0.5, 1., 2., 5.]
+            .into_iter()
+            .find(|s| span / s <= 8.)
+            .unwrap_or(5.);
+        for k in 1..=(span / step) as usize {
+            let s = k as f32 * step;
+            p.vline(x(s), r.y_range(), (1., Color32::from_white_alpha(9)));
+            p.text(
+                pos2(x(s) + 4., r.bottom() - 5.),
+                Align2::LEFT_BOTTOM,
+                if step < 1. { format!("{s:.2} s") } else { format!("{s:.0} s") },
+                FontId::proportional(10.),
+                Color32::from_white_alpha(70),
+            );
+        }
+        // Lows, middle and highs each fade at their own pace, as moving sheets of light.
+        let grown = 0.55 + 0.45 * self.v[SIZE];
+        let rise = if self.v[MODE] == 5. { 0.22 } else { 0.012 };
+        for (layer, (last, high, light)) in [
+            (decay * self.v[BASS], 1., 0.16),
+            (decay, 0.8, 0.26),
+            (decay * 0.24 * (self.v[DAMP] / 6500.).sqrt().clamp(0.4, 4.), 0.56, 0.42),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = 150;
+            let edge: Vec<(f32, f32)> = (0..=n)
+                .map(|k| {
+                    let s = late + k as f32 / n as f32 * (span - late);
+                    let age = s - late;
+                    let fall = if frozen { 1. } else { 10f32.powf(-1.35 * age / last.max(0.05)) };
+                    let env = fall * (1. - (-age / rise).exp());
+                    let l = layer as f32;
+                    let speed = 0.5 + self.v[RATE].sqrt() * 1.6;
+                    let wave = (age / span * (19. + l * 11.) - time * speed * (1. + l * 0.4)).sin()
+                        + 0.6 * (age / span * (43. + l * 17.) + time * speed * 1.7 + l).sin();
+                    let live = 0.62 + 0.5 * wet + wave * (0.05 + 0.13 * self.v[DEPTH] + 0.12 * wet);
+                    (x(s), env * high * grown * live * tall)
+                })
+                .collect();
+            let c = if layer == 2 { self.c.lerp_to_gamma(Color32::WHITE, 0.45) } else { self.c };
+            for side in [-1., 1.] {
+                let line: Vec<_> = edge.iter().map(|e| pos2(e.0, mid + side * e.1)).collect();
+                fill_under(&p, &line, mid, c.gamma_multiply(light));
+                p.add(Shape::line(line, (1.3, c.gamma_multiply(light + 0.3))));
+            }
+        }
+        // First reflections.
+        let far = [0.024, 0.034, 0.006, 0.062, 0.098, 0., 0.045][self.v[MODE] as usize];
+        if far > 0. && self.v[EARLY] > 0. {
+            for (k, at) in [0.11, 0.25, 0.37, 0.55, 0.68, 0.81, 1.].into_iter().enumerate() {
+                let h = self.v[EARLY] * tall * (0.95 - k as f32 * 0.11);
+                let at = x(late + at * far * self.v[SIZE]);
+                p.vline(at, mid - h..=mid + h, (1.6, Color32::from_white_alpha(120)));
+            }
+        }
+        // The sound that goes in.
+        let h = tall * (0.5 + 0.5 * dry);
+        let at = Rect::from_center_size(pos2(left - 13., mid), vec2(5., h * 2.));
+        p.rect_filled(at.expand(4.), 6, Color32::from_white_alpha((12. + 34. * dry) as u8));
+        p.rect_filled(at, 3, rgb(236, 240, 246));
+        p.text(
+            r.right_top() + vec2(-14., 10.),
+            Align2::RIGHT_TOP,
+            if frozen { "∞".into() } else { self.spec[DECAY].text(decay) },
+            FontId::proportional(25.),
+            Color32::from_white_alpha(225),
+        );
+        p.text(
+            r.right_top() + vec2(-14., 41.),
+            Align2::RIGHT_TOP,
+            MODES[self.v[MODE] as usize],
+            FontId::proportional(12.),
+            self.c,
+        );
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            self.knob(ui, MIX, "Mix", 84.);
+            self.knob(ui, DECAY, "Decay", 84.);
+            self.knob(ui, SIZE, "Size", 84.);
+            self.knob(ui, PRE, "Pre-delay", 84.);
+            ui.add_space(8.);
+            self.knob(ui, SHIMMER, "Shimmer", 56.);
+            self.knob(ui, DUCK, "Duck", 56.);
+            self.switch(ui, FREEZE, icon::SNOWFLAKE, "Freeze", "Holds the tail for as long as this is on");
+        });
+        ui.add_space(6.);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            self.bunch(
+                ui,
+                "TONE",
+                &[(LOW, "Low cut"), (HIGH, "High cut"), (DAMP, "Damping"), (BASS, "Bass decay"), (CROSS, "Bass below")],
+                40.,
+            );
+            self.bunch(ui, "SPACE", &[(EARLY, "Early"), (DIFFUSE, "Diffusion"), (WIDTH, "Width")], 40.);
+            self.bunch(ui, "MOVEMENT", &[(RATE, "Rate"), (DEPTH, "Depth")], 40.);
+        });
+    }
+    fn echo(&mut self, ui: &mut Ui, time: f32) {
+        use native::space::echo::*;
+        const WIDE: f32 = 760.;
+        let style = self.v[STYLE] as usize;
+        self.c = [
+            rgb(98, 204, 240),
+            rgb(255, 164, 92),
+            rgb(238, 116, 108),
+            rgb(176, 214, 96),
+            rgb(190, 138, 255),
+        ][style];
+        self.tabs(ui, STYLE, WIDE);
+        ui.add_space(6.);
+        let (r, p) = self.stage(ui, WIDE, 168.);
+        let (dry, wet) = (self.swell(ui, 0), self.swell(ui, 1));
+        let free = self.v[FREE] > 0.5;
+        let beat = 60. / self.bpm;
+        let gap = if free {
+            self.v[MILLIS] * 0.001
+        } else {
+            [0.5, 1., 1.3333, 1.5, 2., 2.6667, 3., 4., 6., 8., 16.][self.v[TIME] as usize] * beat / 4.
+        };
+        let span = gap * 8.6;
+        let x = |s: f32| r.left() + 26. + s / span * (r.width() - 40.);
+        let mid = r.center().y;
+        let mut lines = beat;
+        while span / lines > 16. {
+            lines *= 4.;
+        }
+        for k in 0..=(span / lines) as usize {
+            let on = k % 4 == 0;
+            p.vline(x(k as f32 * lines), r.y_range(), (1., Color32::from_white_alpha(if on { 20 } else { 9 })));
+        }
+        p.hline(r.x_range(), mid, (1., Color32::from_white_alpha(22)));
+        for (y, name) in [(r.top() + 11., "L"), (r.bottom() - 11., "R")] {
+            p.text(pos2(r.left() + 9., y), Align2::CENTER_CENTER, name, FontId::proportional(10.), Color32::from_white_alpha(90));
+        }
+        // A light runs along the repeats, one after the other.
+        let run = (time / gap.max(0.06)) % 9.;
+        let hold = self.v[HOLD] > 0.5;
+        for k in 0..=8 {
+            let n = k as f32;
+            let level = if k == 0 {
+                0.9
+            } else if hold {
+                0.75
+            } else {
+                0.95 * self.v[FEEDBACK].powf(n - 1.) * (0.4 + 0.6 * self.v[MIX].sqrt())
+            };
+            if level < 0.015 {
+                break;
+            }
+            let lit = (1. - (run - n).abs() * 1.6).clamp(0., 1.) * (0.35 + wet.min(1.) * 0.65);
+            let c = if k == 0 {
+                rgb(236, 240, 246)
+            } else {
+                // Every round is darker, or dirtier.
+                self.c.lerp_to_gamma(rgb(70, 62, 78), (n * if style == 2 { 0.075 } else { 0.035 }).min(0.6))
+            };
+            let pong = self.v[PONG] > 0.5 && k > 0;
+            for side in [0, 1] {
+                if pong && (k % 2 == 1) != (side == 0) {
+                    continue;
+                }
+                let late = if side == 1 { 1. + self.v[SPREAD] * 0.12 } else { 1. };
+                let sway = if k > 0 { (time * (1. + self.v[RATE]) + n * 1.3).sin() * self.v[DEPTH] * 5. } else { 0. };
+                let at = x(n * gap * late) + sway;
+                let swell = if k == 0 { 0.75 + 0.25 * dry } else { 0.9 + 0.2 * lit };
+                let h = level * (r.height() * 0.5 - 14.) * swell;
+                let sign = if side == 0 { -1. } else { 1. };
+                let smear = if k > 0 { self.v[DIFFUSE] * (5. + n * 5.) } else { 0. };
+                // Soft halo, wider for smeared repeats.
+                for ring in (1..=4).rev() {
+                    let w = 3. + ring as f32 * (2.5 + smear * 0.6);
+                    let hh = h * (1. - ring as f32 * 0.07);
+                    p.rect_filled(
+                        Rect::from_two_pos(pos2(at - w, mid), pos2(at + w, mid + sign * hh)),
+                        w.min(12.),
+                        c.gamma_multiply(0.05 + 0.09 * lit),
+                    );
+                }
+                let core = 3.5 - (smear * 0.05).min(1.5);
+                if style == 4 && k > 0 {
+                    // Backwards: each repeat grows and stops.
+                    let w = (gap / span * (r.width() - 40.) * 0.62).min(42.);
+                    p.add(Shape::convex_polygon(
+                        vec![pos2(at - w, mid), pos2(at + 2., mid + sign * h), pos2(at + 2., mid)],
+                        c.gamma_multiply(0.45 + 0.45 * lit),
+                        Stroke::NONE,
+                    ));
+                } else if style == 3 && k > 0 {
+                    let blocks = (h / 8.).ceil().max(1.) as usize;
+                    for b in 0..blocks {
+                        let y = mid + sign * (b as f32 * 8. + 4.5);
+                        p.rect_filled(
+                            Rect::from_center_size(pos2(at, y), vec2(9., 6.)),
+                            1,
+                            c.gamma_multiply(0.6 + 0.4 * lit),
+                        );
+                    }
+                } else {
+                    p.rect_filled(
+                        Rect::from_two_pos(pos2(at - core, mid), pos2(at + core, mid + sign * h)),
+                        3,
+                        c.gamma_multiply(0.7 + 0.3 * lit),
+                    );
+                }
+            }
+        }
+        p.text(
+            r.right_top() + vec2(-14., 9.),
+            Align2::RIGHT_TOP,
+            if free { self.spec[MILLIS].text(self.v[MILLIS]) } else { self.spec[TIME].text(self.v[TIME]) },
+            FontId::proportional(25.),
+            Color32::from_white_alpha(225),
+        );
+        if !free {
+            p.text(
+                r.right_top() + vec2(-14., 40.),
+                Align2::RIGHT_TOP,
+                format!("{:.0} ms", gap * 1000.),
+                FontId::proportional(12.),
+                self.c,
+            );
+        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            self.knob(ui, MIX, "Mix", 84.);
+            self.knob(ui, if free { MILLIS } else { TIME }, "Time", 84.);
+            self.knob(ui, FEEDBACK, "Feedback", 84.);
+            ui.add_space(6.);
+            ui.vertical(|ui| {
+                ui.add_space(16.);
+                self.tabs(ui, FREE, 164.);
+                ui.add_space(7.);
+                self.tabs(ui, PONG, 164.);
+            });
+            ui.add_space(6.);
+            self.knob(ui, DUCK, "Duck", 56.);
+            self.switch(ui, HOLD, icon::INFINITY, "Hold", "Repeats what is in the delay for as long as this is on");
+        });
+        ui.add_space(6.);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            self.bunch(ui, "TONE", &[(LOW, "Low cut"), (HIGH, "High cut"), (DRIVE, "Drive")], 56.);
+            self.bunch(ui, "SPACE", &[(DIFFUSE, "Diffusion"), (SPREAD, "Spread"), (WIDTH, "Width")], 56.);
+            self.bunch(ui, "MOVEMENT", &[(RATE, "Rate"), (DEPTH, "Depth")], 56.);
+        });
     }
     fn tune(&mut self, ui: &mut Ui) {
         use native::tune::{self, *};
@@ -2130,6 +2370,30 @@ impl Studio {
                     self.fx.panels.open.clear();
                     self.prefs.wear(13);
                     self.show_launch();
+                }
+                56..=62 => {
+                    self.landing = false;
+                    self.sel = 3;
+                    let (kind, k) = [
+                        (Kind::Reverb, 3),
+                        (Kind::Reverb, 0),
+                        (Kind::Reverb, 6),
+                        (Kind::Delay, 0),
+                        (Kind::Delay, 2),
+                        (Kind::Delay, 4),
+                        (Kind::Delay, 5),
+                    ][n - 56];
+                    let mut v = kind.values(&[]);
+                    for (i, x) in native::starts(kind)[k].1 {
+                        v[*i] = *x;
+                    }
+                    let mut slot = kind.insert();
+                    slot.data = native::encode(&v);
+                    self.p.tracks[3].inserts = vec![slot];
+                    self.changed = true;
+                    self.fx.panels.open.clear();
+                    self.seek(64.);
+                    self.open_panel(3, 0);
                 }
                 55 => {
                     self.prefs.wear(0);

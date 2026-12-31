@@ -350,7 +350,6 @@ impl Studio {
             return;
         };
         let track = match r.track {
-            SHOWN if self.fx.master && self.fx.native => usize::MAX,
             SHOWN => self.sel,
             i => i,
         };

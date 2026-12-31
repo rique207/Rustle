@@ -5,6 +5,7 @@ use crate::project::Frame;
 use std::f32::consts::{PI, TAU};
 mod classics;
 pub mod eq;
+pub mod space;
 pub mod tune;
 pub mod warp;
 pub use classics::tube_curve;
@@ -187,24 +188,6 @@ static GLOW: &[Param] = &[
         Choice(&["Warm", "Bright", "Loud", "Air"]),
     ),
 ];
-static DELAY: &[Param] = &[
-    param("Time", 0., 10., 6., Choice(TIMES)),
-    param("Feedback", 0., 0.95, 0.4, Percent),
-    param("Mode", 0., 1., 1., Choice(&["Stereo", "Ping-pong"])),
-    param("Low cut", 20., 2000., 180., Hz),
-    param("High cut", 500., 20000., 6500., Hz),
-    param("Wobble", 0., 1., 0.1, Percent),
-    param("Mix", 0., 1., 0.3, Percent),
-];
-static REVERB: &[Param] = &[
-    param("Size", 0.2, 1., 0.65, Percent),
-    param("Decay", 0.2, 20., 2.2, Seconds),
-    param("Pre-delay", 0., 200., 15., Ms),
-    param("Damping", 800., 20000., 6500., Hz),
-    param("Low cut", 20., 1000., 160., Hz),
-    param("Width", 0., 1., 1., Percent),
-    param("Mix", 0., 1., 0.28, Percent),
-];
 static CHORUS: &[Param] = &[
     param("Rate", 0.05, 8., 0.6, Hz),
     param("Depth", 0., 1., 0.45, Percent),
@@ -307,8 +290,8 @@ impl Kind {
             Kind::Clip => ("clip", "Soft Clip", "Rounded peaks and gentle saturation"),
             Kind::Glow => ("glow", "Glow", "One knob for fuller, brighter sound"),
             Kind::Tune => ("tune", "Voice Tune", "Pitch correction for solo vocals"),
-            Kind::Delay => ("delay", "Echo Delay", "Tempo-synced stereo repeats"),
-            Kind::Reverb => ("reverb", "Reverb", "From small rooms to long halls"),
+            Kind::Delay => ("delay", "Echo Delay", "Clean, tape, analog, lo-fi and reverse repeats"),
+            Kind::Reverb => ("reverb", "Reverb", "Seven spaces, from a small room to endless clouds"),
             Kind::Chorus => ("chorus", "Chorus", "Width and movement"),
             Kind::Flux => ("flux", "Flux", "Preset synthesizer"),
             Kind::Opto => ("opto", "Opto Leveler", "Smooth optical tube leveling for vocals"),
@@ -332,8 +315,8 @@ impl Kind {
             Kind::Clip => CLIP,
             Kind::Glow => GLOW,
             Kind::Tune => tune::PARAMS,
-            Kind::Delay => DELAY,
-            Kind::Reverb => REVERB,
+            Kind::Delay => space::DELAY,
+            Kind::Reverb => space::REVERB,
             Kind::Chorus => CHORUS,
             Kind::Flux => FLUX,
             Kind::Opto => classics::OPTO,
@@ -1059,8 +1042,8 @@ enum Dsp {
     Clip([f64; 2]),
     Glow(Glow),
     Tune(Box<tune::Tune>),
-    Delay(Echo),
-    Reverb(Box<Reverb>),
+    Delay(Box<space::Repeats>),
+    Reverb(Box<space::Hall>),
     Chorus(Ensemble),
     Flux(Box<Flux>),
     Classic(Box<Classic>),
@@ -1074,7 +1057,6 @@ pub struct Unit {
     sr: f32,
     step: f32,
     dsp: Dsp,
-    hall: ReverbCoeff,
     flux: FluxCoeff,
     gain: f32,
     dry: Line,
@@ -1103,14 +1085,13 @@ impl Unit {
                 Kind::Clip => Dsp::Clip([0.; 2]),
                 Kind::Glow => Dsp::Glow(Default::default()),
                 Kind::Tune => Dsp::Tune(Box::new(tune::Tune::new(sr))),
-                Kind::Delay => Dsp::Delay(Echo::new(sr, bpm)),
-                Kind::Reverb => Dsp::Reverb(Box::new(Reverb::new(sr))),
+                Kind::Delay => Dsp::Delay(Box::new(space::Repeats::new(sr, bpm))),
+                Kind::Reverb => Dsp::Reverb(Box::new(space::Hall::new(sr))),
                 Kind::Chorus => Dsp::Chorus(Ensemble::new(sr)),
                 Kind::Flux => Dsp::Flux(Box::new(Flux::new(sr, bpm))),
                 Kind::Warp => Dsp::Warp(Box::new(warp::Warp::new(sr * 15. / bpm))),
                 _ => Dsp::Classic(Box::new(Classic::new(kind, sr))),
             },
-            hall: Default::default(),
             flux: Default::default(),
             gain: 1.,
             dry: Line::new(if lag > 0 { lag + 3 } else { 0 }),
@@ -1120,7 +1101,9 @@ impl Unit {
             // Longest gap between two repeats, before a silent effect may sleep.
             tail: (sr * if kind == Kind::Warp {
                 480. / bpm
-            } else if matches!(kind, Kind::Delay | Kind::Flux) {
+            } else if kind == Kind::Delay {
+                (240. / bpm).max(2.) * 2.3 + 0.5
+            } else if kind == Kind::Flux {
                 240. / bpm + 0.5
             } else {
                 0.5
@@ -1208,7 +1191,8 @@ impl Unit {
         let (v, sr) = (&self.now, self.sr);
         match &mut self.dsp {
             Dsp::Eq(bank) => bank.set(v, sr),
-            Dsp::Reverb(_) => self.hall = ReverbCoeff::new(v, sr),
+            Dsp::Reverb(r) => r.set(v, sr),
+            Dsp::Delay(e) => e.set(v, self.step, sr),
             Dsp::Classic(c) => c.set(v),
             Dsp::Flux(_) => {
                 let unison = (v[4] as usize).clamp(1, 7);
@@ -1245,8 +1229,8 @@ impl Unit {
         let silent = frames.iter().all(|f| *f == [0.; 2]);
         if silent && self.quiet > self.tail {
             slot.scope.level.store(0, Relaxed);
-            if matches!(self.dsp, Dsp::Limiter(_)) {
-                slot.scope.bands[0].store(0, Relaxed);
+            if matches!(self.dsp, Dsp::Limiter(_) | Dsp::Reverb(_) | Dsp::Delay(_)) {
+                slot.scope.bands[..2].iter().for_each(|b| b.store(0, Relaxed));
             }
             slot.scope.write(frames);
             return;
@@ -1280,12 +1264,6 @@ impl Unit {
             ],
             Kind::Clip => [db(v[2]), 0., 0., 0.],
             Kind::Glow => [pole(180., sr), pole(3200., sr), pole(60., sr), pole(2., sr)],
-            Kind::Delay => [
-                STEPS[(v[0] as usize).min(10)] * self.step,
-                pole(v[3], sr),
-                pole(v[4], sr),
-                0.,
-            ],
             _ => [0.; 4],
         };
         for (i, f) in frames.iter_mut().enumerate() {
@@ -1362,11 +1340,11 @@ impl Unit {
                 Dsp::Glow(g) => g.run(x, v[0], v[1] as usize, coeff),
                 Dsp::Tune(t) => t.run(x, v),
                 Dsp::Delay(e) => {
-                    let wet = e.run(x, v, [coeff[0], coeff[1], coeff[2]], sr);
+                    let wet = e.run(x, v, sr);
                     [x[0] + wet[0] * v[6], x[1] + wet[1] * v[6]]
                 }
                 Dsp::Reverb(r) => {
-                    let wet = r.run(x, v, &self.hall, sr);
+                    let wet = r.run(x, v, sr);
                     let clear = 1. - v[6] * v[6];
                     [x[0] * clear + wet[0] * v[6], x[1] * clear + wet[1] * v[6]]
                 }
@@ -1400,6 +1378,14 @@ impl Unit {
                 to.store(v.to_bits(), Relaxed);
             }
         }
+        let seen = match &mut self.dsp {
+            Dsp::Reverb(r) => Some(std::mem::take(&mut r.seen)),
+            Dsp::Delay(e) => Some(std::mem::take(&mut e.seen)),
+            _ => None,
+        };
+        for (to, v) in slot.scope.bands.iter().zip(seen.into_iter().flatten()) {
+            to.store(v.to_bits(), Relaxed);
+        }
         if let Dsp::Limiter(_) = &self.dsp {
             // The editor draws what the other track sends.
             let key = if keyed { self.key.iter().copied().fold(0., f32::max) } else { 0. };
@@ -1431,6 +1417,26 @@ pub fn starts(kind: Kind) -> &'static [(&'static str, &'static [(usize, f32)])] 
             ("Clear vocal", &[(0, 3.), (1, 90.), (3, 0.7), (6, 0.), (10, -2.5), (9, 350.), (18, 2.), (17, 3200.), (26, 3.)]),
             ("Clean lows", &[(0, 3.), (1, 35.), (3, 0.7), (6, 0.), (10, -3.), (9, 300.), (26, 0.)]),
             ("Bright mix", &[(2, 1.), (10, -1.), (14, 0.), (22, 1.), (26, 2.5)]),
+        ],
+        Kind::Reverb => &[
+            ("Vocal plate", &[(7, 2.), (0, 0.6), (1, 1.8), (2, 35.), (3, 9000.), (4, 250.), (6, 0.24), (14, 0.2)]),
+            ("Small room", &[(7, 0.), (0, 0.5), (1, 0.5), (2, 3.), (6, 0.22), (14, 0.7)]),
+            ("Warm chamber", &[(7, 1.), (0, 0.7), (1, 1.4), (2, 12.), (3, 4500.), (11, 1.4), (6, 0.25)]),
+            ("Concert hall", &[(7, 3.), (0, 0.85), (1, 3.2), (2, 25.), (3, 5500.), (6, 0.3)]),
+            ("Cathedral", &[(7, 4.), (0, 1.), (1, 7.), (2, 40.), (3, 4000.), (11, 1.4), (6, 0.35)]),
+            ("Ambient cloud", &[(7, 5.), (0, 1.), (1, 12.), (4, 220.), (10, 0.6), (6, 0.5)]),
+            ("Shimmer", &[(7, 5.), (0, 0.9), (1, 7.), (4, 300.), (15, 0.6), (3, 9000.), (6, 0.42)]),
+            ("Old digital", &[(7, 6.), (0, 0.8), (1, 2.6), (2, 20.), (9, 0.9), (10, 0.6), (6, 0.3)]),
+            ("Tucked behind", &[(7, 2.), (0, 0.7), (1, 2.8), (2, 20.), (16, 0.7), (4, 250.), (6, 0.4)]),
+        ],
+        Kind::Delay => &[
+            ("Vocal eighths", &[(0, 6.), (2, 1.), (1, 0.35), (3, 300.), (4, 5000.), (15, 0.5), (6, 0.3)]),
+            ("Slapback", &[(8, 1.), (9, 110.), (1, 0.1), (2, 0.), (7, 1.), (6, 0.35)]),
+            ("Tape dub", &[(0, 6.), (1, 0.68), (2, 0.), (7, 1.), (12, 0.35), (5, 0.35), (3, 220.), (6, 0.35)]),
+            ("Dark analog", &[(0, 7.), (1, 0.55), (2, 0.), (7, 2.), (12, 0.25), (5, 0.2), (6, 0.35)]),
+            ("Dusty sampler", &[(0, 4.), (1, 0.5), (7, 3.), (12, 0.3), (3, 300.), (6, 0.3)]),
+            ("Backwards", &[(0, 7.), (1, 0.35), (2, 0.), (7, 4.), (11, 0.4), (6, 0.45)]),
+            ("Echo cloud", &[(0, 6.), (1, 0.72), (11, 0.9), (5, 0.4), (3, 250.), (10, 0.5), (6, 0.35)]),
         ],
         Kind::Tune => &[
             ("Natural", &[(2, 110.), (3, 0.9), (5, 0.85), (6, 0.25), (7, 0.4)]),

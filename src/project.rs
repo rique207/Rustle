@@ -1092,6 +1092,32 @@ impl Project {
     }
 }
 impl Track {
+    // Tone settings that only the removed channel strip could change.
+    pub fn old_strip(&self) -> bool {
+        self.eq != [0.; 3]
+            || self.cutoff < 19999.
+            || self.limit < 1.
+            || self.native.bands.iter().any(|b| b[1] != 0.)
+            || [
+                self.drive, self.comp, self.echo, self.room, self.gate, self.tune, self.deess,
+                self.native.pulse,
+            ]
+            .iter()
+            .any(|v| *v > 0.)
+    }
+    pub fn clear_strip(&mut self) {
+        self.eq = [0.; 3];
+        self.cutoff = 20000.;
+        self.limit = 1.;
+        self.native.bands = Native::default().bands;
+        self.native.pulse = 0.;
+        for v in [
+            &mut self.drive, &mut self.comp, &mut self.echo, &mut self.room, &mut self.gate,
+            &mut self.tune, &mut self.deess,
+        ] {
+            *v = 0.;
+        }
+    }
     pub fn sample_source(&self, pat: usize) -> Arc<Self> {
         let mut src = Self::new(Sound::Sample, self.color);
         src.name = self.name.clone();

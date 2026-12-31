@@ -3,6 +3,11 @@
 use crate::host::{Insert, N};
 use crate::project::Frame;
 use std::f32::consts::{PI, TAU};
+mod classics;
+pub mod eq;
+pub mod warp;
+pub use classics::tube_curve;
+use classics::Classic;
 use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
     Arc,
@@ -20,6 +25,17 @@ pub enum Kind {
     Reverb,
     Chorus,
     Flux,
+    Opto,
+    Fet,
+    Glue,
+    TubeEq,
+    Tape,
+    Deess,
+    Gate,
+    Width,
+    Crush,
+    Phaser,
+    Warp,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Scale {
@@ -91,6 +107,7 @@ impl Param {
             Scale::Hz if v >= 1000. => format!("{:.1} kHz", v / 1000.),
             Scale::Hz if v < 20. => format!("{v:.2} Hz"),
             Scale::Hz => format!("{v:.0} Hz"),
+            Scale::Ms if v < 1. => format!("{:.0} µs", v * 1000.),
             Scale::Ms if v < 10. => format!("{v:.1} ms"),
             Scale::Ms => format!("{v:.0} ms"),
             Scale::Seconds if v < 1. => format!("{:.0} ms", v * 1000.),
@@ -111,6 +128,7 @@ pub const SHAPES: &[&str] = &[
     "Low cut",
     "High cut",
     "Notch",
+    "Tilt",
 ];
 pub const KEYS: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -125,14 +143,14 @@ const WAVES: &[&str] = &["Saw", "Square", "Triangle", "Sine"];
 macro_rules! band {
     ($($n:literal $shape:literal $hz:literal $q:literal),*) => {
         &[$(
-            param(concat!("Band ", $n, " shape"), 0., 5., $shape, Choice(SHAPES)),
+            param(concat!("Band ", $n, " shape"), 0., 6., $shape, Choice(SHAPES)),
             param(concat!("Band ", $n, " frequency"), 20., 20000., $hz, Hz),
             param(concat!("Band ", $n, " gain"), -18., 18., 0., Db),
             param(concat!("Band ", $n, " Q"), 0.2, 12., $q, Factor),
         )* param("Output", -18., 18., 0., Db)]
     };
 }
-static EQ: &[Param] = band!(
+static BASIC: &[Param] = band!(
     1 1. 70. 0.7, 2 0. 180. 1., 3 0. 450. 1., 4 0. 1100. 1.,
     5 0. 2600. 1., 6 0. 6000. 1., 7 2. 11000. 0.7
 );
@@ -143,11 +161,15 @@ static COMPRESSOR: &[Param] = &[
     param("Release", 5., 2000., 120., Ms),
     param("Knee", 0., 24., 6., Db),
     param("Makeup", -12., 24., 0., Db),
+    param("Sidechain", 0., 1., 0., Choice(&["Off", "On"])),
 ];
 static LIMITER: &[Param] = &[
     param("Gain", -12., 24., 0., Db),
     param("Ceiling", -24., 0., -0.3, Db),
     param("Release", 1., 1000., 80., Ms),
+    param("Sidechain", 0., 1., 0., Choice(&["Off", "On"])),
+    param("Duck above", -60., 0., -30., Db),
+    param("Duck depth", 0., 36., 12., Db),
 ];
 static CLIP: &[Param] = &[
     param("Drive", 0., 24., 3., Db),
@@ -167,9 +189,10 @@ static GLOW: &[Param] = &[
 static TUNE: &[Param] = &[
     param("Key", 0., 11., 0., Choice(KEYS)),
     param("Scale", 0., 4., 0., Choice(SCALES)),
-    param("Retune", 1., 400., 20., Ms),
+    param("Retune", 1., 400., 70., Ms),
     param("Amount", 0., 1., 1., Percent),
     param("Shift", -12., 12., 0., Semitones),
+    param("Keep vibrato", 0., 1., 0.7, Percent),
 ];
 static DELAY: &[Param] = &[
     param("Time", 0., 10., 6., Choice(TIMES)),
@@ -223,7 +246,7 @@ pub static FLUX: &[Param] = &[
     param("Volume", 0., 1., 0.7, Percent),
     param("Preset", 0., 255., 0., Count),
 ];
-pub const EFFECTS: [Kind; 9] = [
+pub const EFFECTS: [Kind; 20] = [
     Kind::Eq,
     Kind::Compressor,
     Kind::Limiter,
@@ -233,11 +256,59 @@ pub const EFFECTS: [Kind; 9] = [
     Kind::Delay,
     Kind::Reverb,
     Kind::Chorus,
+    Kind::Opto,
+    Kind::Fet,
+    Kind::Glue,
+    Kind::TubeEq,
+    Kind::Tape,
+    Kind::Deess,
+    Kind::Gate,
+    Kind::Width,
+    Kind::Crush,
+    Kind::Phaser,
+    Kind::Warp,
+];
+// How the list of effects is divided.
+pub const GROUPS: [(&str, &[Kind]); 5] = [
+    (
+        "Dynamics",
+        &[
+            Kind::Compressor,
+            Kind::Opto,
+            Kind::Fet,
+            Kind::Glue,
+            Kind::Limiter,
+            Kind::Gate,
+        ],
+    ),
+    ("Voice", &[Kind::Tune, Kind::Deess]),
+    ("Rhythm", &[Kind::Warp]),
+    (
+        "Tone and color",
+        &[
+            Kind::Eq,
+            Kind::TubeEq,
+            Kind::Tape,
+            Kind::Clip,
+            Kind::Glow,
+            Kind::Crush,
+        ],
+    ),
+    (
+        "Space and movement",
+        &[
+            Kind::Reverb,
+            Kind::Delay,
+            Kind::Chorus,
+            Kind::Phaser,
+            Kind::Width,
+        ],
+    ),
 ];
 impl Kind {
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Kind::Eq => ("eq", "Parametric EQ", "Seven bands with a live spectrum"),
+            Kind::Eq => ("eq", "Parametric EQ", "Seven simple bands, or sixteen with dynamics"),
             Kind::Compressor => ("compressor", "Compressor", "Even out dynamics"),
             Kind::Limiter => ("limiter", "Limiter", "Lookahead peak control for loud mixes"),
             Kind::Clip => ("clip", "Soft Clip", "Rounded peaks and gentle saturation"),
@@ -247,11 +318,22 @@ impl Kind {
             Kind::Reverb => ("reverb", "Reverb", "From small rooms to long halls"),
             Kind::Chorus => ("chorus", "Chorus", "Width and movement"),
             Kind::Flux => ("flux", "Flux", "Preset synthesizer"),
+            Kind::Opto => ("opto", "Opto Leveler", "Smooth optical tube leveling for vocals"),
+            Kind::Fet => ("fet", "FET Punch", "Very fast, aggressive compression"),
+            Kind::Glue => ("glue", "Bus Glue", "Holds drums or a whole mix together"),
+            Kind::TubeEq => ("tube-eq", "Tube EQ", "Broad, musical lows and air"),
+            Kind::Tape => ("tape", "Tape Machine", "Warm saturation with gentle wow"),
+            Kind::Deess => ("deess", "De-esser", "Softens sharp S sounds"),
+            Kind::Gate => ("gate", "Noise Gate", "Silences noise between phrases"),
+            Kind::Width => ("width", "Stereo Width", "Wider sides with solid mono bass"),
+            Kind::Crush => ("crush", "Bit Crusher", "Lo-fi grit from old samplers"),
+            Kind::Phaser => ("phaser", "Phaser", "Slow sweeping movement"),
+            Kind::Warp => ("warp", "Beat Warp", "Repeats, half time, stops and gates in time with the song"),
         }
     }
     pub fn params(self) -> &'static [Param] {
         match self {
-            Kind::Eq => EQ,
+            Kind::Eq => &eq::PARAMS,
             Kind::Compressor => COMPRESSOR,
             Kind::Limiter => LIMITER,
             Kind::Clip => CLIP,
@@ -261,6 +343,25 @@ impl Kind {
             Kind::Reverb => REVERB,
             Kind::Chorus => CHORUS,
             Kind::Flux => FLUX,
+            Kind::Opto => classics::OPTO,
+            Kind::Fet => classics::FET_76,
+            Kind::Glue => classics::GLUE,
+            Kind::TubeEq => classics::TUBE_EQ,
+            Kind::Tape => classics::TAPE,
+            Kind::Deess => classics::DEESS,
+            Kind::Gate => classics::GATE,
+            Kind::Width => classics::WIDTH,
+            Kind::Crush => classics::CRUSH,
+            Kind::Phaser => classics::PHASER,
+            Kind::Warp => &warp::PARAMS,
+        }
+    }
+    // The switch that makes an effect react to another track instead of its own.
+    pub fn sidechain(self) -> Option<usize> {
+        match self {
+            Kind::Compressor => Some(6),
+            Kind::Limiter => Some(3),
+            _ => None,
         }
     }
     pub fn of(path: &std::path::Path) -> Option<Self> {
@@ -324,6 +425,8 @@ pub struct Scope {
     ring: Vec<AtomicU32>,
     at: AtomicU32,
     pub level: AtomicU32,
+    // How far each dynamic band of the equalizer is moving.
+    pub bands: [AtomicU32; eq::BANDS],
 }
 pub const SCOPE: usize = 4096;
 impl Scope {
@@ -421,25 +524,6 @@ impl Biquad {
         })
     }
 }
-fn band_active(v: &[f32], band: usize) -> bool {
-    v[band * 4] >= 3. || v[band * 4 + 2].abs() > 0.01
-}
-// Exact response of the filters in use, so the drawn curve is the one you hear.
-pub fn eq_curve(v: &[f32], hz: f32, sr: f32) -> f32 {
-    let w = TAU * hz.min(sr * 0.49) / sr;
-    let mut total = v[28];
-    for i in (0..7).filter(|&i| band_active(v, i)) {
-        let b = &v[i * 4..];
-        let [b0, b1, b2, a1, a2] = Biquad::design(b[0] as usize, b[1], b[2], b[3], sr);
-        let power = |c0: f32, c1: f32, c2: f32| {
-            let re = c0 + c1 * w.cos() + c2 * (2. * w).cos();
-            let im = c1 * w.sin() + c2 * (2. * w).sin();
-            re * re + im * im
-        };
-        total += 10. * (power(b0, b1, b2) / power(1., a1, a2)).max(1e-9).log10();
-    }
-    total
-}
 pub fn compressor_gain(v: &[f32], level: f32) -> f32 {
     let over = level - v[0];
     let knee = v[4].max(0.01);
@@ -505,6 +589,21 @@ impl Line {
         };
         let (a, b) = (get(i), get(i + 1));
         [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+    }
+    // Four-point curve. Keeps the top end that a straight line between samples would dull.
+    fn smooth(&self, back: f32) -> Frame {
+        let len = self.buf.len();
+        let back = back.clamp(1., len as f32 - 4.);
+        let i = back as usize;
+        let u = back - i as f32;
+        let [a, b, c, d] =
+            [i - 1, i, i + 1, i + 2].map(|k| self.buf[(self.at + len - k) % len]);
+        std::array::from_fn(|k| {
+            let m = (c[k] - a[k]) * 0.5;
+            let n = (d[k] - b[k]) * 0.5;
+            let s = b[k] - c[k];
+            ((2. * s + m + n) * u - 3. * s - 2. * m - n) * u * u + m * u + b[k]
+        })
     }
 }
 
@@ -724,6 +823,10 @@ struct Tune {
     target: f32,
     size: f32,
     phase: f32,
+    // The last three readings, the note being sung without its vibrato, and where it goes.
+    heard: [f32; 3],
+    center: f32,
+    goal: f32,
 }
 impl Tune {
     fn new(sr: f32) -> Self {
@@ -743,6 +846,9 @@ impl Tune {
             target: 0.,
             size: sr * 0.036,
             phase: 0.5,
+            heard: [0.; 3],
+            center: 0.,
+            goal: 0.,
         }
     }
     // Normalized autocorrelation at about 12 kHz, refined between lags.
@@ -800,11 +906,34 @@ impl Tune {
         self.n += 1;
         if self.n >= (self.sr * 0.01) as usize {
             self.n = 0;
-            self.hz = self.detect();
+            // The middle of three readings ignores single octave slips and dropouts.
+            self.heard.rotate_left(1);
+            self.heard[2] = self.detect();
+            let mut sorted = self.heard;
+            sorted.sort_unstable_by(f32::total_cmp);
+            self.hz = sorted[1];
             self.target = v[4];
             if self.hz > 0. {
                 let note = 69. + 12. * (self.hz / 440.).log2();
-                self.target += (nearest(note, v[0] as i32, v[1] as usize) - note) * v[3];
+                let fresh = self.center == 0. || (note - self.center).abs() > 0.9;
+                let follow = 1. - (-0.01 / (0.001 + 0.22 * v[5])).exp();
+                self.center = if fresh {
+                    note
+                } else {
+                    self.center + (note - self.center) * follow
+                };
+                let near = |x| nearest(x, v[0] as i32, v[1] as usize);
+                let next = near(self.center);
+                // Stay on a note until the voice clearly leaves it.
+                if fresh
+                    || near(self.goal) != self.goal
+                    || (self.center - next).abs() + 0.15 < (self.center - self.goal).abs()
+                {
+                    self.goal = next;
+                }
+                self.target += (self.goal - self.center) * v[3];
+            } else {
+                self.center = 0.;
             }
         }
         self.shift += (self.target - self.shift) * (1. - (-1000. / (v[2] * self.sr)).exp());
@@ -823,7 +952,7 @@ impl Tune {
         }
         let tap = |q: f32| {
             let w = 0.5 - 0.5 * (TAU * q).cos();
-            self.line.read(q * self.size).map(|s| s * w)
+            self.line.smooth(q * self.size).map(|s| s * w)
         };
         let (a, b) = (tap(self.phase), tap((self.phase + 0.5).fract()));
         [a[0] + b[0], a[1] + b[1]]
@@ -1095,7 +1224,7 @@ struct FluxCoeff {
 }
 
 enum Dsp {
-    Eq([Biquad; 7]),
+    Eq(Box<eq::Bank>),
     Compressor(f32),
     Limiter(Box<Limiter>),
     Clip([f64; 2]),
@@ -1105,6 +1234,8 @@ enum Dsp {
     Reverb(Box<Reverb>),
     Chorus(Ensemble),
     Flux(Box<Flux>),
+    Classic(Box<Classic>),
+    Warp(Box<warp::Warp>),
 }
 pub struct Unit {
     kind: Kind,
@@ -1118,6 +1249,8 @@ pub struct Unit {
     flux: FluxCoeff,
     gain: f32,
     dry: Line,
+    key: [f32; N],
+    duck: f32,
     quiet: usize,
     tail: usize,
     ready: bool,
@@ -1145,14 +1278,20 @@ impl Unit {
                 Kind::Reverb => Dsp::Reverb(Box::new(Reverb::new(sr))),
                 Kind::Chorus => Dsp::Chorus(Ensemble::new(sr)),
                 Kind::Flux => Dsp::Flux(Box::new(Flux::new(sr, bpm))),
+                Kind::Warp => Dsp::Warp(Box::new(warp::Warp::new(sr * 15. / bpm))),
+                _ => Dsp::Classic(Box::new(Classic::new(kind, sr))),
             },
             hall: Default::default(),
             flux: Default::default(),
             gain: 1.,
             dry: Line::new(if lag > 0 { lag + 3 } else { 0 }),
+            key: [0.; N],
+            duck: 0.,
             quiet: 0,
             // Longest gap between two repeats, before a silent effect may sleep.
-            tail: (sr * if matches!(kind, Kind::Delay | Kind::Flux) {
+            tail: (sr * if kind == Kind::Warp {
+                480. / bpm
+            } else if matches!(kind, Kind::Delay | Kind::Flux) {
                 240. / bpm + 0.5
             } else {
                 0.5
@@ -1170,7 +1309,15 @@ impl Unit {
         std::mem::swap(&mut self.now, &mut old.now);
         self.gain = old.gain;
         self.quiet = old.quiet;
+        self.duck = old.duck;
         self.ready = false;
+    }
+    pub fn listens(&self) -> bool {
+        self.kind.sidechain().is_some_and(|i| self.base[i] > 0.5)
+    }
+    // Loudness of the sidechain for the next block.
+    pub fn listen(&mut self, key: &[f32; N]) {
+        self.key = *key;
     }
     pub fn note(&mut self, key: u8, vel: f32) {
         self.note_at(0, key, vel);
@@ -1231,13 +1378,9 @@ impl Unit {
         self.ready = true;
         let (v, sr) = (&self.now, self.sr);
         match &mut self.dsp {
-            Dsp::Eq(bands) => {
-                for (i, b) in bands.iter_mut().enumerate() {
-                    let p = &v[i * 4..];
-                    b.c = Biquad::design(p[0] as usize, p[1], p[2], p[3], sr);
-                }
-            }
+            Dsp::Eq(bank) => bank.set(v, sr),
             Dsp::Reverb(_) => self.hall = ReverbCoeff::new(v, sr),
+            Dsp::Classic(c) => c.set(v),
             Dsp::Flux(_) => {
                 let unison = (v[4] as usize).clamp(1, 7);
                 let mid = (unison - 1) as f32 * 0.5;
@@ -1278,6 +1421,7 @@ impl Unit {
         }
         self.prepare(slot, pos);
         let (v, sr) = (&self.now, self.sr);
+        let keyed = self.kind.sidechain().is_some_and(|i| v[i] > 0.5);
         let lag = self.kind.latency(sr as u32);
         let mut level = 0f32;
         let mut loudest = 0f32;
@@ -1296,7 +1440,12 @@ impl Unit {
                 0.,
                 0.,
             ],
-            Kind::Limiter => [db(v[1]), 1. - (-1000. / (v[2] * sr)).exp(), 0., 0.],
+            Kind::Limiter => [
+                db(v[1]),
+                1. - (-1000. / (v[2] * sr)).exp(),
+                1. - (-1000. / sr).exp(),
+                0.,
+            ],
             Kind::Clip => [db(v[2]), 0., 0., 0.],
             Kind::Glow => [pole(180., sr), pole(3200., sr), pole(60., sr), pole(2., sr)],
             Kind::Delay => [
@@ -1319,17 +1468,14 @@ impl Unit {
                 [x[0] + (wet[0] - x[0]) * mix, x[1] + (wet[1] - x[1]) * mix]
             };
             let y = match &mut self.dsp {
-                Dsp::Eq(bands) => {
-                    let mut y = x;
-                    for (j, b) in bands.iter_mut().enumerate() {
-                        if band_active(v, j) {
-                            y = b.run(y);
-                        }
-                    }
-                    y.map(|s| s * gain)
-                }
+                Dsp::Eq(bank) => bank.run(x, v, sr).map(|s| s * gain),
                 Dsp::Compressor(env) => {
-                    let peak = 20. * x[0].abs().max(x[1].abs()).max(1e-6).log10();
+                    let heard = if keyed {
+                        self.key[i]
+                    } else {
+                        x[0].abs().max(x[1].abs())
+                    };
+                    let peak = 20. * heard.max(1e-6).log10();
                     let want = compressor_gain(v, peak);
                     *env += (want - *env) * if want < *env { coeff[0] } else { coeff[1] };
                     level = level.min(*env);
@@ -1337,8 +1483,23 @@ impl Unit {
                     x.map(|s| s * g)
                 }
                 Dsp::Limiter(l) => {
-                    let (y, g) = l.run(x.map(|s| s * gain), coeff[0], coeff[1]);
-                    level = level.min(20. * g.max(1e-6).log10());
+                    let (mut y, g) = l.run(x.map(|s| s * gain), coeff[0], coeff[1]);
+                    let mut change = 20. * g.max(1e-6).log10();
+                    let want = if keyed {
+                        let over = 20. * self.key[i].max(1e-6).log10() - v[4];
+                        -over.clamp(0., v[5])
+                    } else {
+                        0.
+                    };
+                    // Down in about a millisecond, back up with the release knob.
+                    let rate = if want < self.duck { coeff[2] } else { coeff[1] };
+                    self.duck = snap(self.duck + (want - self.duck) * rate);
+                    if self.duck < -1e-3 {
+                        let g = db(self.duck);
+                        y = y.map(|s| s * g);
+                        change += self.duck;
+                    }
+                    level = level.min(change);
                     y
                 }
                 Dsp::Clip(last) => {
@@ -1354,6 +1515,17 @@ impl Unit {
                         };
                         y as f32 * coeff[0]
                     })
+                }
+                Dsp::Classic(c) => {
+                    let (y, change) = c.run(x, v);
+                    level = level.min(change);
+                    y
+                }
+                Dsp::Warp(w) => {
+                    let place = (pos + i as f32 / self.step).rem_euclid(warp::length(v) as f32);
+                    // The editor shows where the pattern is.
+                    level = place;
+                    w.run(x, v, place, self.step, sr)
                 }
                 Dsp::Glow(g) => g.run(x, v[0], v[1] as usize, coeff),
                 Dsp::Tune(t) => t.run(x, v),
@@ -1391,6 +1563,11 @@ impl Unit {
         if let Dsp::Flux(s) = &mut self.dsp {
             s.queue.clear();
         }
+        if let Dsp::Eq(bank) = &self.dsp {
+            for (to, v) in slot.scope.bands.iter().zip(bank.deltas()) {
+                to.store(v.to_bits(), Relaxed);
+            }
+        }
         if let Dsp::Tune(t) = &self.dsp {
             // The editor shows the detected note instead of a gain.
             level = if t.hz > 0. {
@@ -1410,6 +1587,60 @@ impl Unit {
     }
 }
 
+// Starting points for the effects that have clear jobs.
+pub fn starts(kind: Kind) -> &'static [(&'static str, &'static [(usize, f32)])] {
+    match kind {
+        Kind::Eq => &[
+            ("Clear vocal", &[(0, 3.), (1, 90.), (3, 0.7), (6, 0.), (10, -2.5), (9, 350.), (18, 2.), (17, 3200.), (26, 3.)]),
+            ("Clean lows", &[(0, 3.), (1, 35.), (3, 0.7), (6, 0.), (10, -3.), (9, 300.), (26, 0.)]),
+            ("Bright mix", &[(2, 1.), (10, -1.), (14, 0.), (22, 1.), (26, 2.5)]),
+        ],
+        Kind::Tune => &[
+            ("Natural", &[(2, 110.), (3, 0.85), (5, 0.85)]),
+            ("Modern", &[(2, 35.), (3, 1.), (5, 0.45)]),
+            ("Robot", &[(2, 1.), (3, 1.), (5, 0.)]),
+        ],
+        Kind::Opto => &[
+            ("Soft vocal", &[(0, 0.35), (1, 3.), (2, 0.)]),
+            ("Lead vocal", &[(0, 0.6), (1, 8.), (2, 0.), (3, 0.2)]),
+            ("Bass", &[(0, 0.5), (1, 6.), (2, 1.)]),
+        ],
+        Kind::Fet => &[
+            ("Rap vocal", &[(0, 12.), (1, -5.), (2, 0.25), (3, 120.), (4, 0.)]),
+            ("Snare", &[(0, 10.), (1, -4.), (2, 0.8), (3, 80.), (4, 1.)]),
+            ("Crushed room", &[(0, 24.), (1, -12.), (2, 0.05), (3, 60.), (4, 4.)]),
+        ],
+        Kind::Glue => &[
+            ("Mix", &[(0, -12.), (1, 0.), (2, 5.), (3, 4.), (4, 1.)]),
+            ("Drums", &[(0, -20.), (1, 1.), (2, 4.), (3, 0.), (4, 3.)]),
+            ("Parallel", &[(0, -32.), (1, 2.), (2, 1.), (3, 0.), (4, 8.), (6, 0.4)]),
+        ],
+        Kind::TubeEq => &[
+            ("Low trick", &[(0, 2.), (1, 5.), (2, 4.)]),
+            ("Vocal air", &[(3, 5.), (4, 3.5), (5, 0.9), (2, 1.)]),
+            ("Warm", &[(1, 2.5), (6, 2.), (8, 0.6)]),
+        ],
+        Kind::Tape => &[
+            ("Mix", &[(0, 3.), (1, 2.), (2, 0.05), (3, 0.)]),
+            ("Warm", &[(0, 9.), (1, 1.), (2, 0.15)]),
+            ("Old cassette", &[(0, 13.), (1, 0.), (2, 0.75), (3, 0.35)]),
+        ],
+        Kind::Deess => &[
+            ("Low voice", &[(0, 5000.), (1, -32.), (2, 7.)]),
+            ("High voice", &[(0, 7000.), (1, -34.), (2, 8.)]),
+        ],
+        Kind::Gate => &[
+            ("Voice", &[(0, -48.), (1, 2.), (2, 120.), (3, 220.), (4, -24.)]),
+            ("Drums", &[(0, -30.), (1, 0.1), (2, 30.), (3, 60.), (4, -60.)]),
+        ],
+        Kind::Compressor => &[
+            ("Voice", &[(0, -22.), (1, 3.), (2, 8.), (3, 120.), (5, 4.)]),
+            ("Drums", &[(0, -16.), (1, 4.), (2, 20.), (3, 80.), (5, 3.)]),
+            ("Bass", &[(0, -20.), (1, 5.), (2, 15.), (3, 160.), (5, 4.)]),
+        ],
+        _ => &[],
+    }
+}
 pub struct Preset {
     pub name: &'static str,
     pub group: &'static str,
@@ -1552,7 +1783,7 @@ mod checks {
         for hz in [200., 1000., 5000.] {
             let out = drive(&slot, 200, sine(hz, 0.1));
             let got = 20. * (rms(&out[25600..]) / (0.1 / 2f32.sqrt())).log10();
-            let want = eq_curve(&Kind::Eq.values(&slot.data), hz, 48000.);
+            let want = eq::curve(&Kind::Eq.values(&slot.data), &[0.; eq::BANDS], hz, 48000.);
             assert!((got - want).abs() < 0.1, "{hz} {got} {want}");
         }
     }
@@ -1584,6 +1815,76 @@ mod checks {
         assert!(rms(&out[48000..]) > 0.2);
         assert_eq!(nearest(61.2, 0, 1), 62.);
         assert_eq!(nearest(63.4, 0, 2), 63.);
+    }
+    #[test]
+    fn tune_keeps_vibrato_unless_asked() {
+        // A3 with 40 cents of vibrato, five times a second.
+        let voice = |i: usize| {
+            let t = i as f64 / 48000.;
+            // The phase is the integral of a slowly bending frequency.
+            let depth = 220. * 0.0231 / 5.;
+            ((std::f64::consts::TAU * 220. * t
+                - depth * (std::f64::consts::TAU * 5. * t).cos())
+            .sin()
+                * 0.4) as f32
+        };
+        let sway = |v: &[Frame]| {
+            let ups: Vec<usize> = (1..v.len())
+                .filter(|&i| v[i - 1][0] < 0. && v[i][0] >= 0.)
+                .collect();
+            let cents: Vec<f32> = ups
+                .windows(5)
+                .map(|w| 1200. * (48000. * 4. / (w[4] - w[0]) as f32 / 220.).log2())
+                .collect();
+            let mean = cents.iter().sum::<f32>() / cents.len() as f32;
+            (cents.iter().map(|c| (c - mean).powi(2)).sum::<f32>() / cents.len() as f32).sqrt()
+        };
+        let natural = drive(&with(Kind::Tune, starts(Kind::Tune)[0].1), 900, voice);
+        let robot = drive(&with(Kind::Tune, starts(Kind::Tune)[2].1), 900, voice);
+        let (natural, robot) = (sway(&natural[48000..]), sway(&robot[48000..]));
+        assert!(natural > 20. && robot < natural * 0.75, "{natural} {robot}");
+    }
+    #[test]
+    fn classics_do_their_job() {
+        let gain = |slot: &Insert, hz: f32, a: f32| {
+            20. * (rms(&drive(slot, 900, sine(hz, a))[57600..]) * 2f32.sqrt() / a).log10()
+        };
+        // Leveling: loud parts come down, quiet ones stay.
+        for (kind, set) in [
+            (Kind::Opto, &[(0, 0.7), (1, 0.)][..]),
+            (Kind::Fet, &[(0, 0.), (1, 0.)]),
+            (Kind::Glue, &[(0, -20.), (1, 1.)]),
+        ] {
+            let slot = with(kind, set);
+            let (loud, quiet) = (gain(&slot, 1000., 0.8), gain(&slot, 1000., 0.01));
+            assert!(loud < -5. && quiet.abs() < 0.7, "{kind:?} {loud} {quiet}");
+        }
+        let slot = with(Kind::Deess, &[(1, -40.), (2, 10.)]);
+        assert!(gain(&slot, 9000., 0.3) < -4.8 && gain(&slot, 300., 0.3).abs() < 0.3);
+        let slot = Kind::Gate.insert();
+        assert!(gain(&slot, 500., 0.001) < -45. && gain(&slot, 500., 0.2).abs() < 0.2);
+        let v = Kind::TubeEq.values(&with(Kind::TubeEq, &[(1, 5.), (4, 5.), (8, 0.)]).data);
+        let slot = Kind::TubeEq.restore(&encode(&v));
+        for hz in [60., 1000., 10000.] {
+            let (got, want) = (gain(&slot, hz, 0.1), tube_curve(&v, hz, 48000.));
+            assert!((got - want).abs() < 0.15, "{hz} {got} {want}");
+        }
+        // A mono sound stays mono until it is spread, and always sums back to itself.
+        let out = drive(&with(Kind::Width, &[(2, 1.)]), 60, sine(700., 0.2));
+        assert!(out[9000..].iter().any(|f| (f[0] - f[1]).abs() > 0.05));
+        let plain = sine(700., 0.2);
+        assert!((9000..12000).all(|i| ((out[i][0] + out[i][1]) * 0.5 - plain(i)).abs() < 1e-4));
+        for kind in EFFECTS {
+            for (name, set) in starts(kind) {
+                let out = drive(&with(kind, set), 300, sine(220., 0.5));
+                let top = out.iter().fold(0f32, |m, f| m.max(f[0].abs()));
+                assert!((0.05..2.5).contains(&top), "{kind:?} {name} {top}");
+            }
+        }
+        // Every effect is offered exactly once.
+        let listed: Vec<_> = GROUPS.iter().flat_map(|g| g.1).collect();
+        assert_eq!(listed.len(), EFFECTS.len());
+        assert!(EFFECTS.iter().all(|k| listed.contains(&k)));
     }
     #[test]
     fn delay_repeats_on_the_grid() {

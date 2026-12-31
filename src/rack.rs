@@ -5,7 +5,7 @@ use crate::ui::{rgb, sub, StudioButton as _, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 
-const AUDIO: [&str; 4] = ["wav", "ogg", "mp3", "flac"];
+pub const AUDIO: [&str; 4] = ["wav", "ogg", "mp3", "flac"];
 // Space for mute, pan, volume and the name before the first step.
 pub const SIDE: f32 = 254.;
 
@@ -20,6 +20,7 @@ enum Edit {
 enum Job {
     Replace(PathBuf),
     Browse,
+    Instrument,
     Fill(usize),
     Clear,
     Effects,
@@ -52,6 +53,7 @@ fn small_knob(ui: &Ui, center: Pos2, u: f32, zero: f32, c: Color32, id: Id) -> R
     );
     r
 }
+use crate::moves::{dragged, Spot, TrackDrag};
 impl Studio {
     pub fn add_sampler(&mut self, path: &std::path::Path) {
         match library::decode(path, self.p.bpm, 0.) {
@@ -78,29 +80,6 @@ impl Studio {
         }
         self.pat = pat;
     }
-    fn add_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(200.);
-        if ui
-            .key_button(format!("{}   Sample…", icon::WAVEFORM))
-            .clicked()
-        {
-            ui.close_menu();
-            for path in FileDialog::new()
-                .add_filter("Sample", &AUDIO)
-                .pick_files()
-                .unwrap_or_default()
-            {
-                self.add_sampler(&path);
-            }
-        }
-        let pat = self.pat;
-        let count = self.p.tracks.len();
-        self.choose_generator(ui, None);
-        if self.p.tracks.len() > count {
-            self.tab = 0;
-            self.show_pattern(count, pat);
-        }
-    }
     pub fn rack(&mut self, ui: &mut Ui) {
         let channels: Vec<usize> = (0..self.p.tracks.len())
             .filter(|&i| self.p.tracks[i].is_channel())
@@ -122,6 +101,7 @@ impl Studio {
         dropped.retain(|p| {
             p.extension()
                 .is_some_and(|e| AUDIO.iter().any(|a| e.eq_ignore_ascii_case(a)))
+                || crate::preset::is_preset(p)
         });
         if channels.is_empty() {
             ui.vertical_centered(|ui| {
@@ -134,12 +114,16 @@ impl Studio {
                 ui.label(RichText::new("Add a sound to start a beat").size(17.));
                 ui.weak("Drop a sample here, or choose one below");
                 ui.add_space(8.);
-                ui.menu_button(format!("{}   Add channel", icon::PLUS), |ui| {
-                    self.add_menu(ui)
-                });
+                if ui.key_button(format!("{}   Add channel", icon::PLUS)).clicked() {
+                    self.choose_instrument(None);
+                }
             });
             for path in dropped {
+                if crate::preset::is_preset(&path) {
+                self.load_preset(path, None);
+            } else {
                 self.add_sampler(&path);
+            }
             }
             return;
         }
@@ -155,6 +139,7 @@ impl Studio {
         let mut edit = None;
         let mut job = None;
         let mut command = None;
+        let mut place = None;
         let mut hovered = false;
         ScrollArea::both()
             .auto_shrink([false, false])
@@ -240,9 +225,10 @@ impl Studio {
 
                     let plate = boxr(o, 96., 4., SIDE - 106., h - 8.);
                     let name = ui
-                        .interact(plate, id.with("name"), Sense::click())
+                        .interact(plate, id.with("name"), Sense::click_and_drag())
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text("Click to select  ·  Double-click for the Piano Roll  ·  Right-click for options");
+                    name.dnd_set_drag_payload(TrackDrag(i));
                     p.rect_filled(
                         plate,
                         5,
@@ -296,6 +282,9 @@ impl Studio {
                         if pick(ui, "Effects") {
                             job = Some((i, Job::Effects));
                         }
+                        if pick(ui, "Change instrument…") {
+                            job = Some((i, Job::Instrument));
+                        }
                         if pick(ui, "Load another sample…") {
                             job = Some((i, Job::Browse));
                         }
@@ -312,6 +301,8 @@ impl Studio {
                         for (label, cmd) in [
                             ("Rename", C::Rename),
                             ("Duplicate", C::Duplicate),
+                            ("Save preset…", C::SavePreset),
+                            ("Load preset…", C::LoadPreset),
                             ("Move up", C::Up),
                             ("Move down", C::Down),
                             ("Delete channel", C::Delete),
@@ -390,6 +381,17 @@ impl Studio {
                             }
                         }
                     }
+                    if let Some(d) = dragged::<TrackDrag>(ui.ctx()).filter(|d| d.0 != i) {
+                        let at = ui.ctx().pointer_interact_pos().unwrap_or_default();
+                        if r.contains(at) {
+                            let below = at.y > r.center().y;
+                            let spot = if below { Spot::After(i) } else { Spot::Before(i) };
+                            crate::moves::mark(&p, r, spot, false, c);
+                            if ui.input(|i| i.pointer.any_released()) {
+                                place = Some((d.0, spot));
+                            }
+                        }
+                    }
                     let over = ui.rect_contains_pointer(r);
                     hovered |= over;
                     if over && DragAndDrop::has_payload_of_type::<PathBuf>(ui.ctx()) {
@@ -401,11 +403,13 @@ impl Studio {
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(96.);
-                    ui.menu_button(format!("{}   Add channel", icon::PLUS), |ui| {
-                        self.add_menu(ui)
-                    })
-                    .response
-                    .on_hover_text("Sample or synthesizer");
+                    if ui
+                        .key_button(format!("{}   Add channel", icon::PLUS))
+                        .on_hover_text("Sample, synthesizer or VST3 instrument")
+                        .clicked()
+                    {
+                        self.choose_instrument(None);
+                    }
                     ui.weak("or drop samples here");
                 });
             });
@@ -414,7 +418,15 @@ impl Studio {
                 .rect_stroke(bounds, 6, (2., self.accent()), StrokeKind::Inside);
         }
         for path in dropped {
-            self.add_sampler(&path);
+            if crate::preset::is_preset(&path) {
+                self.load_preset(path, None);
+            } else {
+                self.add_sampler(&path);
+            }
+        }
+        if let Some((i, spot)) = place {
+            self.place_track(i, spot);
+            return;
         }
         if let Some((i, cmd)) = command {
             self.track_command(i, cmd);
@@ -427,7 +439,11 @@ impl Studio {
             let pat = self.pat;
             self.show_pattern(i, pat);
             match job {
+                Job::Replace(path) if crate::preset::is_preset(&path) => {
+                    self.load_preset(path, Some(i))
+                }
                 Job::Replace(path) => self.replace_sample(i, path),
+                Job::Instrument => self.choose_instrument(Some(i)),
                 Job::Browse => {
                     if let Some(path) = FileDialog::new()
                         .add_filter("Sample", &AUDIO)
@@ -463,9 +479,10 @@ impl Studio {
     }
     // Position inside the pattern while it plays, in steps.
     pub fn pattern_step(&self, i: usize) -> Option<f32> {
-        if !self.playing() {
-            return None;
-        }
+        self.playing().then(|| self.cursor_step(i))?
+    }
+    // Where the playhead sits inside the pattern, also while stopped.
+    pub fn cursor_step(&self, i: usize) -> Option<f32> {
         let t = &self.p.tracks[i];
         if self.pattern_mode {
             return Some(self.head % t.size.max(1.));

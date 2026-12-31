@@ -161,6 +161,7 @@ fn fader(
     resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
 }
+use crate::moves::{dragged, SlotDrag, Spot, TrackDrag};
 impl Studio {
     pub fn console(&mut self, ui: &mut Ui) {
         let ac = self.accent();
@@ -181,6 +182,10 @@ impl Studio {
         let mut rename = false;
         let mut reorder = None;
         let mut track_cmd = None;
+        let mut marked = None;
+        let mut place = None;
+        let mut slot_to = None;
+        let mut preset = None;
         let mut route = None;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(busw, h + 8.), Layout::top_down(Align::Min), |ui| {
@@ -275,12 +280,13 @@ impl Studio {
                                     .interact(
                                         Rect::from_min_size(r.min, vec2(w - 3., 25.)),
                                         id.with("name"),
-                                        Sense::click(),
+                                        Sense::click_and_drag(),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
                                     .on_hover_text(
-                                        "Double-click or F2 to rename • Shift + wheel to move",
+                                        "Drag to move, or onto another track to put it inside  ·  Double-click to rename",
                                     );
+                                head.dnd_set_drag_payload(TrackDrag(i - 1));
                                 if head.clicked() || head.secondary_clicked() {
                                     pick = Some(i - 1);
                                     rename = head.double_clicked()
@@ -293,6 +299,43 @@ impl Studio {
                                 if ui.rect_contains_pointer(r) {
                                     if let Some(d) = crate::navigation::shift_wheel(ui) {
                                         reorder = Some((i - 1, d))
+                                    }
+                                }
+                            }
+                            let at = ui.ctx().pointer_interact_pos().unwrap_or_default();
+                            if r.contains(at) {
+                                let done = ui.input(|i| i.pointer.any_released());
+                                let own = if master { usize::MAX } else { i - 1 };
+                                if let (Some(d), false) = (dragged::<TrackDrag>(ui.ctx()), master) {
+                                    let f = (at.x - r.left()) / r.width();
+                                    if let Some(spot) = self.p.spot(d.0, own, f) {
+                                        marked = Some((r, spot, c));
+                                        if done {
+                                            place = Some((d.0, spot));
+                                        }
+                                    }
+                                }
+                                let mut file = dragged::<PathBuf>(ui.ctx())
+                                    .filter(|f| crate::preset::is_preset(f))
+                                    .map(|f| (*f).clone());
+                                if file.is_some() {
+                                    marked = Some((r, Spot::Into(own), c));
+                                }
+                                file = file.filter(|_| done).or_else(|| {
+                                    ui.input(|i| i.raw.dropped_files.clone())
+                                        .into_iter()
+                                        .filter_map(|f| f.path)
+                                        .find(|f| crate::preset::is_preset(f))
+                                });
+                                if let Some(file) = file {
+                                    preset = Some((file, own));
+                                }
+                                if let Some(d) = dragged::<SlotDrag>(ui.ctx()) {
+                                    if d.0 != own {
+                                        marked = Some((r, Spot::Into(own), c));
+                                        if done {
+                                            slot_to = Some((d.0, d.1, own));
+                                        }
                                     }
                                 }
                             }
@@ -572,6 +615,9 @@ impl Studio {
                                 ));
                             }
                         }
+                        if let Some((r, spot, c)) = marked {
+                            crate::moves::mark(ui.painter(), r, spot, true, c);
+                        }
                         if area.width() + 62. < busw {
                             let r =
                                 Rect::from_min_size(area.right_top() + vec2(10., 0.), vec2(44., h));
@@ -606,6 +652,18 @@ impl Studio {
                 self.slots(ui, fxw);
             });
         });
+        if let Some((file, i)) = preset {
+            self.load_preset(file, Some(i));
+            return;
+        }
+        if let Some((i, spot)) = place {
+            self.place_track(i, spot);
+            return;
+        }
+        if let Some((i, j, dest)) = slot_to {
+            self.send_slot(i, j, dest);
+            return;
+        }
         if let Some((i, cmd)) = track_cmd {
             self.track_command(i, cmd);
             return;

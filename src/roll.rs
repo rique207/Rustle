@@ -26,6 +26,7 @@ pub enum Grab {
     Resize,
     Velocity,
     Erase,
+    View,
 }
 #[derive(Default)]
 pub struct Roll {
@@ -34,6 +35,8 @@ pub struct Roll {
     zoom: f32,
     shown: Option<(usize, usize)>,
     grab: Option<Grab>,
+    // 0 draws, 1 selects, 2 moves the view.
+    pub tool: usize,
     // The notes under the pointer drag, as they were when it started.
     from: Vec<(usize, Note)>,
     length: f32,
@@ -112,6 +115,22 @@ impl Studio {
                 [120., 24.],
                 Label::new(RichText::new(&t.name).color(PAL[t.color]).size(15.)).truncate(),
             );
+            let ac = PAL[t.color];
+            for (i, (glyph, hint)) in [
+                (icon::PENCIL_SIMPLE, "Draw  ·  Click to add, drag to move"),
+                (icon::SELECTION, "Select  ·  Also Ctrl + drag"),
+                (icon::HAND, "Move the view  ·  Also by holding the mouse wheel"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if crate::ui::button(ui, glyph, self.nav.roll.tool == i, ac)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.nav.roll.tool = i;
+                }
+            }
             txt(ui, "SNAP");
             ComboBox::from_id_salt("roll-snap")
                 .width(58.)
@@ -270,8 +289,6 @@ impl Studio {
         }
         let (sel, pat) = (self.sel, self.pat);
         let size = self.p.tracks[sel].size;
-        // One spare bar at the end: writing there makes the pattern longer.
-        let total = (size + 16.).min(512.);
         let fit = grid.width() / size.clamp(16., 128.);
         if self.nav.roll.shown != Some((sel, pat)) {
             // Open on the notes, not on some fixed octave.
@@ -303,16 +320,32 @@ impl Studio {
                 roll.scroll.y -= d * self.cell * 3.;
             }
         }
-        if inside && ui.input(|s| s.pointer.middle_down()) {
+        let moving = self.nav.roll.grab == Some(Grab::View);
+        // Hold the wheel to move the view, like in the playlist, even past the edges.
+        let wheel_drag = ui.input(|s| {
+            s.pointer.middle_down() && s.pointer.press_origin().is_some_and(|x| r.contains(x))
+        });
+        if wheel_drag || moving {
             self.nav.roll.scroll -= ui.input(|s| s.pointer.delta());
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         let dx = fit * self.nav.roll.zoom;
         let cell = self.cell;
+        // Spare room at the end: writing there makes the pattern longer.
+        let total = (size + (grid.width() * 0.55 / dx).max(16.)).min(512.);
         let limit = vec2(
             (total * dx - grid.width()).max(0.),
             (128. * cell - grid.height()).max(0.),
         );
+        // Turn the page when the playhead leaves the view.
+        if self.playing() && self.nav.roll.grab.is_none() && !ui.input(|s| s.pointer.any_down()) {
+            if let Some(x) = self.pattern_step(sel).map(|at| at * dx) {
+                let from = self.nav.roll.scroll.x;
+                if x < from || x > from + grid.width() {
+                    self.nav.roll.scroll.x = x - 24.;
+                }
+            }
+        }
         self.nav.roll.scroll = self.nav.roll.scroll.clamp(Vec2::ZERO, limit);
         let scroll = self.nav.roll.scroll;
         self.nav.roll.grid = Some((grid, dx));
@@ -424,7 +457,34 @@ impl Studio {
             .interact(lane, ui.id().with("roll-velocity"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeVertical);
         let kb = ui.interact(rail, ui.id().with("roll-keys"), Sense::click_and_drag());
-        let rb = ui.interact(ruler, ui.id().with("roll-ruler"), Sense::click_and_drag());
+        let rb = ui
+            .interact(ruler, ui.id().with("roll-ruler"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text_at_pointer("Drag to move the playhead  ·  Right-drag to scroll");
+        // Scroll bars. They come last, so they win over the grid below them.
+        let side = Rect::from_min_max(pos2(grid.right() - 11., grid.top()), grid.max);
+        let foot = Rect::from_min_max(
+            pos2(grid.left(), grid.bottom() - 11.),
+            pos2(grid.right() - 11., grid.bottom()),
+        );
+        let mut hot = [false; 2];
+        for (k, (area, on)) in [(foot, limit.x > 0.), (side, limit.y > 0.)]
+            .into_iter()
+            .enumerate()
+        {
+            if !on {
+                continue;
+            }
+            let bar = ui
+                .interact(area, ui.id().with(("roll-bar", k)), Sense::drag())
+                .on_hover_cursor(CursorIcon::Default);
+            hot[k] = bar.hovered() || bar.dragged();
+            if bar.dragged() {
+                let whole = [total * dx, 128. * cell][k];
+                let shown = [grid.width(), grid.height()][k];
+                self.nav.roll.scroll[k] += bar.drag_delta()[k] * whole / shown;
+            }
+        }
         let (origin, pressed, down, right, right_down, ctrl, shift, alt) = ui.input(|s| {
             (
                 s.pointer.press_origin().unwrap_or_default(),
@@ -437,25 +497,28 @@ impl Studio {
                 s.modifiers.alt,
             )
         });
+        let cells = self.grid;
         let near = |x: f32| {
             if alt {
                 x
             } else {
-                snap(x, self.grid)
+                snap(x, cells)
             }
         };
         if b.hovered() {
             self.nav.note_hover = Some(snap(at_of(mouse.x), self.grid).max(0.));
         }
-        if rb.is_pointer_button_down_on() {
-            // Seek inside the clip that plays this pattern.
-            let clip = self.p.tracks[sel]
-                .clips
-                .iter()
-                .find(|c| c.pat == pat && c.source.is_none())
-                .map_or(0., |c| c.at - c.offset);
-            let base = if self.pattern_mode { 0. } else { clip };
-            self.seek(base + near(at_of(mouse.x)).clamp(0., size));
+        if rb.dragged_by(PointerButton::Secondary) {
+            self.nav.roll.scroll.x -= rb.drag_delta().x;
+        } else if rb.is_pointer_button_down_on() && down {
+            if mouse.x > grid.right() - 16. {
+                self.nav.roll.scroll.x += 9.;
+                ui.ctx().request_repaint();
+            } else if mouse.x < grid.left() + 4. {
+                self.nav.roll.scroll.x -= 9.;
+                ui.ctx().request_repaint();
+            }
+            self.roll_seek(near(at_of(mouse.x)).clamp(0., size));
         }
         let mut hear = self.nav.roll.heard.map(|h| h.0).filter(|_| down);
         if kb.is_pointer_button_down_on() && down {
@@ -470,7 +533,11 @@ impl Studio {
             let q = rect(&notes[j]);
             q.right() - mouse.x < (q.width() * 0.4).min(8.)
         });
-        if b.hovered() && self.nav.roll.grab.is_none() && !ctrl {
+        let tool = self.nav.roll.tool;
+        let hand = tool == 2;
+        if b.hovered() && hand {
+            ui.ctx().set_cursor_icon(if down { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        } else if b.hovered() && self.nav.roll.grab.is_none() && !ctrl {
             ui.ctx().set_cursor_icon(match (hit, edge) {
                 (Some(_), true) => CursorIcon::ResizeHorizontal,
                 (Some(_), false) => CursorIcon::Grab,
@@ -478,7 +545,9 @@ impl Studio {
             });
         }
         if b.is_pointer_button_down_on() && pressed {
-            if ctrl {
+            if hand {
+                self.nav.roll.grab = Some(Grab::View);
+            } else if ctrl || hit.is_none() && tool == 1 {
                 self.nav.note_box = Some(mouse);
                 self.nav.roll.grab = None;
             } else if b.double_clicked() && hit.is_some() {
@@ -542,6 +611,7 @@ impl Studio {
             self.nav.roll.grab = Some(Grab::Velocity);
         }
         match self.nav.roll.grab {
+            Some(Grab::View) if down => {}
             Some(Grab::Erase) if right_down => {
                 let list = &mut self.p.tracks[sel].patterns[pat];
                 if let Some(j) = hit.filter(|&j| j < list.len()) {
@@ -631,13 +701,25 @@ impl Studio {
         let notes = &self.p.tracks[sel].patterns[pat];
         if let Some(start) = self.nav.note_box {
             let area = Rect::from_two_pos(start, mouse).intersect(grid);
-            self.nav.note_ids = notes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| area.intersects(rect(n)))
-                .map(|(j, _)| j)
-                .collect();
-            self.note = self.nav.note_ids.first().copied();
+            if start.distance(mouse) > 3. {
+                self.nav.note_ids = notes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| area.intersects(rect(n)))
+                    .map(|(j, _)| j)
+                    .collect();
+                self.note = self.nav.note_ids.first().copied();
+            } else if !down {
+                // A click without a drag adds one note to the selection or takes it out.
+                self.nav.note_ids.extend(self.note.take());
+                match notes.iter().rposition(|n| rect(n).contains(mouse)) {
+                    Some(j) if self.nav.note_ids.remove(&j) => {}
+                    Some(j) => {
+                        self.nav.note_ids.insert(j);
+                    }
+                    None => self.nav.note_ids.clear(),
+                }
+            }
             if !down {
                 self.nav.note_box = None;
             }
@@ -695,8 +777,18 @@ impl Studio {
             FontId::proportional(11.),
             muted,
         );
-        if let Some(x) = self.pattern_step(sel) {
-            playhead(&p, x_of(x), grid, col);
+        if let Some(at) = self.cursor_step(sel) {
+            let x = x_of(at);
+            playhead(&p, x, grid, col);
+            marks.add(Shape::convex_polygon(
+                vec![
+                    pos2(x - 6., ruler.bottom() - 10.),
+                    pos2(x + 6., ruler.bottom() - 10.),
+                    pos2(x, ruler.bottom()),
+                ],
+                col,
+                Stroke::NONE,
+            ));
             if self.playing() {
                 ui.ctx().request_repaint();
             }
@@ -706,23 +798,58 @@ impl Studio {
             let h = grid.height() * grid.height() / (128. * cell);
             let y = grid.top() + (grid.height() - h) * scroll.y / limit.y;
             p.rect_filled(
-                Rect::from_min_size(pos2(grid.right() - 5., y), vec2(4., h)),
-                2,
-                muted.gamma_multiply(0.5),
+                Rect::from_min_max(
+                    pos2(grid.right() - if hot[1] { 9. } else { 6. }, y),
+                    pos2(grid.right() - 1., y + h),
+                ),
+                3,
+                muted.gamma_multiply(if hot[1] { 0.9 } else { 0.5 }),
             );
         }
         if limit.x > 0. {
             let w = grid.width() * grid.width() / (total * dx);
             let x = grid.left() + (grid.width() - w) * scroll.x / limit.x;
             p.rect_filled(
-                Rect::from_min_size(pos2(x, grid.bottom() - 5.), vec2(w, 4.)),
-                2,
-                muted.gamma_multiply(0.5),
+                Rect::from_min_max(
+                    pos2(x, grid.bottom() - if hot[0] { 9. } else { 6. }),
+                    pos2(x + w, grid.bottom() - 1.),
+                ),
+                3,
+                muted.gamma_multiply(if hot[0] { 0.9 } else { 0.5 }),
             );
         }
         if inspect {
             self.inspect = true;
         }
+    }
+    // Move the playhead to a place in this pattern. In a song that place belongs to a clip;
+    // without one the pattern plays on its own.
+    fn roll_seek(&mut self, at: f32) {
+        if self.taping() {
+            return;
+        }
+        let holds = |c: &&Clip| {
+            c.pat == self.pat && c.source.is_none() && at >= c.offset && at < c.offset + c.len
+        };
+        let clips = &self.p.tracks[self.sel].clips;
+        let here = clips
+            .iter()
+            .filter(holds)
+            .find(|c| self.head >= c.at && self.head < c.at + c.len)
+            .or(clips.iter().find(holds))
+            .map(|c| c.at + at - c.offset);
+        let to = match here {
+            Some(x) if !self.pattern_mode => x,
+            _ => {
+                if !self.pattern_mode {
+                    self.pattern_mode = true;
+                    self.sync = true;
+                }
+                at.min(self.p.tracks[self.sel].size - 0.01).max(0.)
+            }
+        };
+        self.seek(to);
+        self.head = to;
     }
     fn originals(&self) -> Vec<(usize, Note)> {
         let notes = &self.p.tracks[self.sel].patterns[self.pat];
@@ -838,6 +965,35 @@ mod tests {
         let a = h.at(4., 66);
         h.drag(a, a, Secondary, none);
         assert_eq!(h.notes(), [(7., 66, 3.)]);
+    }
+    #[test]
+    fn holding_the_wheel_moves_the_view_and_the_ruler_seeks() {
+        use PointerButton::{Middle, Primary};
+        let mut h = Hand::new();
+        h.s.p.tracks[0].patterns[0] = vec![Note::new(2., 60)];
+        h.s.p.tracks[0].clips = vec![Clip::new(32., 8., 0)];
+        h.frame(vec![], Modifiers::NONE);
+        let before = h.s.nav.roll.scroll;
+        let a = h.at(6., 64);
+        h.drag(a, a - vec2(120., 40.), Middle, Modifiers::NONE);
+        assert_eq!(h.s.nav.roll.scroll - before, vec2(120., 40.));
+        assert_eq!(h.notes().len(), 1, "no note appears");
+        // Ctrl + click picks notes one by one.
+        let a = h.at(2.3, 60);
+        h.drag(a, a, Primary, Modifiers::CTRL);
+        assert_eq!(h.s.nav.note_ids.len(), 1);
+        h.drag(a, a, Primary, Modifiers::CTRL);
+        assert!(h.s.nav.note_ids.is_empty());
+        let (grid, _) = h.s.nav.roll.grid.unwrap();
+        let mark = |h: &Hand, step: f32| pos2(h.at(step, 60).x, grid.top() - 9.);
+        let a = mark(&h, 5.);
+        h.drag(a, a, Primary, Modifiers::NONE);
+        assert!((h.s.head - 37.).abs() < 0.01 && !h.s.pattern_mode);
+        assert!((h.s.cursor_step(0).unwrap() - 5.).abs() < 0.01);
+        // The clip ends at step 8, so later places play the pattern alone.
+        let a = mark(&h, 12.);
+        h.drag(a, a, Primary, Modifiers::NONE);
+        assert!((h.s.head - 12.).abs() < 0.01 && h.s.pattern_mode);
     }
     #[test]
     fn notes_past_the_end_extend_the_pattern() {

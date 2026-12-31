@@ -13,6 +13,7 @@ struct Event {
     until: f64,
     n: Note,
     c: usize,
+    grain: std::cell::Cell<Grain>,
 }
 struct Lane {
     notes: Vec<(u64, u8, u8)>,
@@ -127,6 +128,7 @@ impl Engine {
                                         until: 0.,
                                         n: *n,
                                         c: i,
+                                        grain: Default::default(),
                                     })
                                 }
                             }
@@ -239,6 +241,10 @@ impl Engine {
             }
         }
     }
+    #[cfg(test)]
+    pub fn lane_peak(&self, i: usize) -> f32 {
+        f32::from_bits(self.lanes[i].peak.swap(0, Relaxed))
+    }
     pub fn frame(&mut self, frame: u64, metro: bool) -> Frame {
         if frame.wrapping_sub(self.at) >= N as u64 || self.at == u64::MAX {
             self.at = frame;
@@ -276,7 +282,14 @@ impl Engine {
                             && t.native.pulse == 0.
                             && t.native.bands.iter().all(|b| b[1] == 0.)
                             && t.native.lanes.is_empty()));
-                let ducking = l.duck > 0.000001 || self.keys[idx].iter().any(|k| *k != 0.);
+                // An effect that takes the sidechain replaces the simple volume duck.
+                let taken = !t.bypass
+                    && l.units
+                        .iter()
+                        .zip(&t.inserts)
+                        .any(|(u, s)| s.enabled && u.as_ref().is_some_and(|u| u.listens()));
+                let ducking =
+                    l.duck > 0.000001 || !taken && self.keys[idx].iter().any(|k| *k != 0.);
                 if clean
                     && events.is_empty()
                     && l.delay.is_empty()
@@ -390,6 +403,7 @@ impl Engine {
                     let duration = ((e.end - e.at) / self.sr) as f32;
                     let steady = c.fade <= 0. && c.out <= 0.;
                     let first = (e.at - frame as f64).ceil().max(0.) as usize;
+                    let mut grain = e.grain.get();
                     for (j, v) in block.iter_mut().enumerate().skip(first) {
                         let f = (frame + j as u64) as f64;
                         if f >= e.end {
@@ -400,10 +414,12 @@ impl Engine {
                             continue;
                         }
                         let gain = if steady { c.gain } else { c.envelope(pos) };
-                        let s = tuned(source, pitch, e.n, (f - e.at) / self.sr, duration);
+                        let time = (f - e.at) / self.sr;
+                        let s = tuned(source, pitch, e.n, time, duration, Some(&mut grain));
                         v[0] += s[0] * gain;
                         v[1] += s[1] * gain;
                     }
+                    e.grain.set(grain);
                 }
                 for (j, sample) in block.iter_mut().enumerate() {
                     let pos = ((frame + j as u64) as f64 / self.step) as f32;
@@ -419,7 +435,7 @@ impl Engine {
                         *sample = [v[0] * t.level, v[1] * t.level];
                         continue;
                     }
-                    let key = self.keys[idx][j];
+                    let key = if taken { 0. } else { self.keys[idx][j] };
                     l.duck += (key - l.duck)
                         * if key > l.duck {
                             500. / self.sr as f32
@@ -444,7 +460,10 @@ impl Engine {
                     let pos = (frame as f64 / self.step) as f32;
                     for (insert, unit) in t.inserts.iter().zip(&mut l.units) {
                         match unit {
-                            Some(unit) => unit.process(insert, &mut block, pos),
+                            Some(unit) => {
+                                unit.listen(&self.keys[idx]);
+                                unit.process(insert, &mut block, pos)
+                            }
                             None => insert.process(&mut block, &mut self.buf, pos),
                         }
                     }
@@ -760,6 +779,27 @@ impl Audio {
             for _ in 0..incoming.len() {
                 let Some(event) = incoming.pop() else { break };
                 let (key, velocity, track) = event;
+                if key >= crate::keys::CONTROL {
+                    if let Some(mut plug) = e
+                        .p
+                        .tracks
+                        .get(track)
+                        .and_then(|t| t.instrument.as_ref())
+                        .and_then(|i| i.live.as_ref())
+                        .and_then(|p| p.try_lock().ok())
+                    {
+                        let channel = vst3_host::midi::MidiChannel::Ch1;
+                        let _ = if key == crate::keys::BEND {
+                            plug.send_midi_event(vst3_host::midi::MidiEvent::PitchBend {
+                                channel,
+                                value: (velocity as u16) << 7,
+                            })
+                        } else {
+                            plug.send_midi_cc(key - crate::keys::CONTROL, velocity, channel)
+                        };
+                    }
+                    continue;
+                }
                 if let Some(synth) = e.lanes.get_mut(track).and_then(|l| l.synth.as_mut()) {
                     synth.note(key, velocity as f32 / 127.);
                     if !running {

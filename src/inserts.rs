@@ -15,6 +15,10 @@ pub struct Rack {
     pub replace: Option<(usize, usize)>,
 
     pub original: bool,
+    // The window that adds an instrument, or changes the one on a track.
+    pub adding: bool,
+    pub onto: Option<usize>,
+    pub synths: (Vec<PathBuf>, Option<Instant>),
     pub filter: String,
     pub native: bool,
     pub search: String,
@@ -31,13 +35,25 @@ pub struct Rack {
     pub selected_fx: usize,
     pub catalog: Vec<PathBuf>,
     pub refreshed: Option<Instant>,
+    // A track preset being read, and the track it goes to.
+    pub preset: Option<(usize, String, Receiver<crate::preset::Loaded>)>,
+    // Reload in the background without opening the editor.
+    pub quiet: bool,
+    pub checked: Option<Instant>,
+    // Error count per plugin at the last check, and recent restarts per file.
+    pub health: std::collections::HashMap<usize, u32>,
+    pub restarts: std::collections::HashMap<PathBuf, (u8, Instant)>,
 }
 fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
+    let (_, name, hint) = kind.info();
+    let c = crate::panels::tint(kind);
+    tile(ui, w, crate::panels::icon_of(kind), name, hint, c)
+}
+fn tile(ui: &mut Ui, w: f32, glyph: &str, name: &str, hint: &str, c: Color32) -> Response {
     let (r, b) = ui.allocate_exact_size(vec2(w, 68.), Sense::click());
     let hot = ui
         .ctx()
         .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
-    let c = crate::panels::tint(kind);
     let p = ui.painter_at(r.expand(2.));
     p.rect_filled(r, 7, ui.visuals().extreme_bg_color);
     p.rect_filled(r, 7, c.gamma_multiply(0.05 + 0.13 * hot));
@@ -50,19 +66,20 @@ fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
     p.text(
         r.left_center() + vec2(23., 0.),
         Align2::CENTER_CENTER,
-        crate::panels::icon_of(kind),
+        glyph,
         FontId::proportional(22. + 2. * hot),
         c,
     );
-    p.text(
-        r.left_top() + vec2(44., 12.),
-        Align2::LEFT_TOP,
-        kind.info().1,
+    let mut title = text::LayoutJob::simple_singleline(
+        name.to_owned(),
         FontId::proportional(13.5),
         ui.visuals().text_color(),
     );
+    title.wrap = text::TextWrapping::truncate_at_width(w - 52.);
+    let title = p.layout_job(title);
+    p.galley(r.left_top() + vec2(44., 11.), title, ui.visuals().text_color());
     let hint = p.layout(
-        kind.info().2.into(),
+        hint.to_owned(),
         FontId::proportional(10.5),
         sub(ui),
         w - 50.,
@@ -71,44 +88,242 @@ fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
         .galley(r.left_top() + vec2(44., 30.), hint, sub(ui));
     b.on_hover_cursor(CursorIcon::PointingHand)
 }
-impl Studio {
-    pub fn rename_track(&mut self) {
-        self.fx.rename = true;
-        self.fx.focus = true
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(5.);
+    ui.label(RichText::new(text).size(12.).strong().color(sub(ui)));
+}
+// Folder of the maker, as shown under a plugin's name.
+fn maker(path: &std::path::Path) -> String {
+    let name = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    if name.eq_ignore_ascii_case("vst3") {
+        "VST3".into()
+    } else {
+        name
     }
-    pub fn reorder(&mut self, i: usize, d: isize) {
+}
+type Generator = (Sound, u8, &'static str, &'static str, &'static str);
+const GENERATORS: [Generator; 9] = {
+    use egui_phosphor::regular as i;
+    [
+        (Sound::Keys, 0, "Prism Keys", "Soft keys", i::PIANO_KEYS),
+        (Sound::Keys, 1, "Prism FM", "Bell-like FM", i::PIANO_KEYS),
+        (Sound::Keys, 2, "Prism Pad", "Wide pad", i::PIANO_KEYS),
+        (Sound::Keys, 3, "Prism Organ", "Organ", i::PIANO_KEYS),
+        (Sound::Bass, 0, "Bass", "Round bass", i::WAVE_SINE),
+        (Sound::Pluck, 0, "Pluck", "Short pluck", i::GUITAR),
+        (Sound::Kick, 0, "Kick", "Drum", i::RECORD),
+        (Sound::Clap, 0, "Clap", "Drum", i::HANDS_CLAPPING),
+        (Sound::Hat, 0, "Hat", "Drum", i::DISC),
+    ]
+};
+impl Studio {
+    pub fn choose_instrument(&mut self, onto: Option<usize>) {
+        self.fx.adding = true;
+        self.fx.onto = onto;
+        self.fx.filter.clear();
+        self.fx.synths.1 = None;
+        self.status = "Ready".into();
+    }
+    // Shows a new channel where the user was looking: the rack stays open if it was in use.
+    fn place_channel(&mut self, new: Option<Track>, onto: Option<usize>) -> usize {
+        let (rack, pat) = (self.tab == 0, self.pat);
+        let i = onto.unwrap_or(self.p.tracks.len());
+        if let Some(t) = new {
+            self.push(t);
+        }
+        self.select(i);
+        if rack && onto.is_none() {
+            self.show_pattern(i, pat);
+        } else {
+            self.tab = 1;
+        }
+        self.expanded = false;
+        self.changed = true;
+        i
+    }
+    pub fn add_plugin(&mut self, path: PathBuf, onto: Option<usize>) {
+        if self.fx.loading.is_some() {
+            return;
+        }
+        let new = onto.is_none().then(|| {
+            let mut t = Track::new(Sound::Keys, self.p.tracks.len());
+            t.name = path.file_stem().unwrap_or_default().to_string_lossy().into();
+            t
+        });
+        let i = self.place_channel(new, onto);
+        self.load_for(i, path, Some(crate::panels::SYNTH));
+    }
+    pub fn add_generator(&mut self, sound: Sound, patch: u8, name: &str, onto: Option<usize>) {
+        let flux = name == "Flux";
+        let new = onto.is_none().then(|| {
+            let mut t = Track::new(sound, self.p.tracks.len());
+            t.name = name.into();
+            t
+        });
+        let i = self.place_channel(new, onto);
+        let t = &mut self.p.tracks[i];
+        t.sound = sound;
+        t.patch = patch;
+        t.instrument = flux.then(|| {
+            let mut slot = crate::native::Kind::Flux.insert();
+            slot.data = crate::native::encode(&crate::native::preset(0));
+            slot
+        });
+        if t.clips.is_empty() {
+            t.clips.push(Clip::new(0., t.size, 0));
+        }
+        if flux {
+            self.open_panel(i, crate::panels::SYNTH);
+        }
+    }
+    fn instruments_window(&mut self, ctx: &Context) {
+        use egui_phosphor::regular as icon;
+        let mut open = self.fx.adding;
+        if !open && !crate::dialogs::Sheet::closing(ctx, "instruments") {
+            return;
+        }
+        if self.fx.synths.1.is_none_or(|t| t.elapsed().as_secs() > 1) {
+            self.fx.synths = (catalog::instruments(), Some(Instant::now()));
+        }
+        let ac = self.accent();
+        let onto = self.fx.onto.filter(|&i| i < self.p.tracks.len());
+        let tall = (ctx.screen_rect().height() - 200.).clamp(200., 470.);
+        let (title, note) = match onto {
+            Some(i) => ("Change instrument", format!("on {}", self.p.tracks[i].name)),
+            None => ("Add instrument", "to a new channel".into()),
+        };
+        let mut built = None;
+        let mut plugin = None;
+        let mut samples = vec![];
+        crate::dialogs::Sheet::new("instruments", icon::PIANO_KEYS, title)
+            .note(note)
+            .width(600.)
+            .show(ctx, ac, &mut open, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.fx.filter)
+                            .hint_text("Search instruments")
+                            .margin(vec2(9., 5.))
+                            .desired_width(230.),
+                    );
+                    if onto.is_none()
+                        && ui
+                            .key_button(format!("{}  Sample…", icon::WAVEFORM))
+                            .on_hover_text("Turn an audio file into a channel")
+                            .clicked()
+                    {
+                        samples = FileDialog::new()
+                            .add_filter("Sample", &crate::rack::AUDIO)
+                            .pick_files()
+                            .unwrap_or_default();
+                    }
+                    if ui
+                        .enabled_button(!catalog::busy(), Button::new("Scan"))
+                        .on_hover_text("Look for new plug-ins on this computer")
+                        .clicked()
+                    {
+                        catalog::launch();
+                    }
+                    if ui
+                        .key_button("Other file…")
+                        .on_hover_text("Open a VST3 from an unusual place")
+                        .clicked()
+                    {
+                        plugin = FileDialog::new()
+                            .set_directory(r"C:\Program Files\Common Files\VST3")
+                            .add_filter("VST3 instrument", &["vst3"])
+                            .pick_file();
+                    }
+                });
+                let filter = self.fx.filter.to_lowercase();
+                ScrollArea::vertical()
+                    .max_height(tall)
+                    .auto_shrink([false, true])
+                    .id_salt("instruments")
+                    .show(ui, |ui| {
+                        let w = ((ui.available_width() - 24.) / 3.).max(150.);
+                        heading(ui, "YOUR PLUG-INS");
+                        let found: Vec<_> = self
+                            .fx
+                            .synths
+                            .0
+                            .iter()
+                            .filter(|p| p.to_string_lossy().to_lowercase().contains(&filter))
+                            .collect();
+                        for row in found.chunks(3) {
+                            ui.horizontal(|ui| {
+                                for path in row {
+                                    let name = path.file_stem().unwrap_or_default();
+                                    let name = name.to_string_lossy();
+                                    if tile(ui, w, icon::PLUG, &name, &maker(path), PAL[4])
+                                        .on_hover_text(path.display().to_string())
+                                        .clicked()
+                                    {
+                                        plugin = Some(path.to_path_buf());
+                                    }
+                                }
+                            });
+                        }
+                        if catalog::busy() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.weak("Looking for VST3 instruments…");
+                            });
+                        } else if self.fx.synths.0.is_empty() {
+                            ui.weak("No VST3 instruments found. Press Scan after installing one.");
+                        } else if found.is_empty() {
+                            ui.weak("Nothing with that name");
+                        }
+                        heading(ui, "MADE FOR RUSTLE");
+                        let hint = "Synthesizer with 38 ready sounds";
+                        let all: Vec<Generator> =
+                            std::iter::once((Sound::Keys, 0, "Flux", hint, icon::SPARKLE))
+                                .chain(GENERATORS)
+                                .filter(|g| {
+                                    format!("rustle {} {}", g.2, g.3)
+                                        .to_lowercase()
+                                        .contains(&filter)
+                                })
+                                .collect();
+                        for row in all.chunks(3) {
+                            ui.horizontal(|ui| {
+                                for &(sound, patch, name, hint, glyph) in row {
+                                    let c = match name {
+                                        "Flux" => PAL[0],
+                                        _ if hint == "Drum" => PAL[7],
+                                        _ => PAL[3],
+                                    };
+                                    if tile(ui, w, glyph, name, hint, c).clicked() {
+                                        built = Some((sound, patch, name));
+                                    }
+                                }
+                            });
+                        }
+                    });
+            });
         if self.recording() {
             return;
         }
-        // Trade places with the next track on the same level, not with a hidden subtrack.
-        let Some(t) = self.p.tracks.get(i) else { return };
-        let level = t.routing.parent;
-        let same = |k: &usize| self.p.tracks[*k].routing.parent == level;
-        let j = if d < 0 {
-            (0..i).rev().find(same)
-        } else {
-            (i + 1..self.p.tracks.len()).find(same)
-        };
-        if let Some(j) = j {
-            self.pitch_editor = None;
-            self.nav.folded.clear();
-            self.fx.panels.open.clear();
-            self.p.tracks.swap(i, j);
-            for t in &mut self.p.tracks {
-                t.routing.remap(|k| {
-                    Some(if k == i {
-                        j
-                    } else if k == j {
-                        i
-                    } else {
-                        k
-                    })
-                });
-            }
-            self.select(j);
-            self.changed = true;
-            self.fx.editing = None;
+        let done = built.is_some() || plugin.is_some() || !samples.is_empty();
+        for path in samples {
+            self.add_sampler(&path);
         }
+        if let Some((sound, patch, name)) = built {
+            self.add_generator(sound, patch, name, onto);
+        }
+        if let Some(path) = plugin {
+            self.add_plugin(path, onto);
+        }
+        self.fx.adding = open && !done;
+    }
+    pub fn rename_track(&mut self) {
+        self.fx.rename = true;
+        self.fx.focus = true
     }
     fn load_insert(&mut self, path: PathBuf, j: Option<usize>) {
         if self.fx.loading.is_some() {
@@ -117,18 +332,80 @@ impl Studio {
         let i = if self.fx.master { usize::MAX } else { self.sel };
         self.load_for(i, path, j);
     }
-    fn load_for(&mut self, i: usize, path: PathBuf, j: Option<usize>) {
+    // Restart plugins whose process ended, with their last saved settings.
+    fn watch_plugins(&mut self) {
+        if self.fx.loading.is_some()
+            || self.recording()
+            || self.job.is_some()
+            || self
+                .fx
+                .checked
+                .is_some_and(|t| t.elapsed().as_millis() < 1000)
+        {
+            return;
+        }
+        self.fx.checked = Some(Instant::now());
+        let mut dead = None;
+        let mut health = std::collections::HashMap::new();
+        for i in (0..self.p.tracks.len()).chain([usize::MAX]) {
+            let Some(t) = self.p.channel(i) else { continue };
+            let slots = t.inserts.iter().enumerate();
+            for (j, slot) in slots.chain(t.instrument.iter().map(|s| (crate::panels::SYNTH, s))) {
+                let Some(live) = &slot.live else { continue };
+                let id = std::sync::Arc::as_ptr(live) as usize;
+                let errors = slot.errors.load(Relaxed);
+                let before = self.fx.health.get(&id).copied().unwrap_or(errors);
+                health.insert(id, errors);
+                if errors.wrapping_sub(before) > 20 {
+                    // A stuck audio connection is only noticed by the next command.
+                    if let Ok(plug) = live.try_lock() {
+                        plug.latency_samples();
+                    }
+                }
+                if dead.is_none() && slot.disconnected() {
+                    dead = Some((i, j, slot.path.clone(), slot.name.clone()));
+                }
+            }
+        }
+        self.fx.health = health;
+        let Some((i, j, path, name)) = dead else {
+            return;
+        };
+        let entry = self
+            .fx
+            .restarts
+            .entry(path.clone())
+            .or_insert((0, Instant::now()));
+        if entry.1.elapsed().as_secs() > 60 {
+            *entry = (0, Instant::now());
+        }
+        // A plugin that keeps failing waits for a click instead of restarting forever.
+        if entry.0 >= 2 {
+            return;
+        }
+        entry.0 += 1;
+        self.load_for(i, path, Some(j));
+        self.fx.quiet = true;
+        self.status = format!("{name} stopped. Starting it again…");
+    }
+    pub fn load_for(&mut self, i: usize, path: PathBuf, j: Option<usize>) {
         if self.fx.loading.is_some() {
             return;
         }
         let Some(t) = self.p.channel(i) else { return };
-        let data = j
-            .and_then(|k| t.inserts.get(k))
+        let instrument = j == Some(crate::panels::SYNTH);
+        let old = if instrument {
+            t.instrument.as_ref()
+        } else {
+            j.and_then(|k| t.inserts.get(k))
+        };
+        let data = old
             .filter(|x| x.path == path)
             .map(|x| x.data.clone())
             .unwrap_or_default();
         let hz = self.a.as_ref().map_or(self.hz, |a| a.hz);
         let (tx, rx) = channel();
+        self.fx.quiet = false;
         self.fx.loading = Some((i, t.name.clone(), j, rx));
         self.status = if crate::native::Kind::of(&path).is_some() {
             "Adding effect…".into()
@@ -136,7 +413,7 @@ impl Studio {
             "Opening VST3 in a separate process…".into()
         };
         std::thread::spawn(move || {
-            let _ = tx.send(Insert::load(&path, hz, &data));
+            let _ = tx.send(Insert::load_role(&path, hz, &data, instrument));
         });
     }
     fn collect_insert(&mut self) {
@@ -154,7 +431,15 @@ impl Studio {
                 } else {
                     format!("{}  /  {}  /  {} samples", fx.vendor, fx.name, fx.latency)
                 };
-                let k = if let Some(k) = j {
+                let k = if j == Some(crate::panels::SYNTH) {
+                    if let Some(old) = t.instrument.as_ref().filter(|s| s.path == fx.path) {
+                        fx.curves = old.curves.clone();
+                        fx.enabled = old.enabled;
+                    }
+                    t.sound = Sound::Keys;
+                    t.instrument = Some(fx);
+                    crate::panels::SYNTH
+                } else if let Some(k) = j {
                     if k >= t.inserts.len() {
                         t.inserts.resize_with(k + 1, Insert::default);
                     }
@@ -178,6 +463,18 @@ impl Studio {
                     }
                 };
                 self.changed = true;
+                let foreign = self
+                    .p
+                    .channel_mut(i)
+                    .and_then(|t| t.slot_mut(k))
+                    .is_some_and(|s| s.native().is_none());
+                if std::mem::take(&mut self.fx.quiet) {
+                    return;
+                }
+                if foreign && self.prefs.quiet_plugins {
+                    self.plugins = false;
+                    return;
+                }
                 self.fx.editing = Some((i, k));
                 self.fx.original = true;
                 self.fx.native = false;
@@ -197,6 +494,9 @@ impl Studio {
         let mut remove = None;
         let mut move_slot = None;
         let mut transfer = None;
+        let mut dropped = None;
+        let mut preset = None;
+        let carried = crate::moves::dragged::<crate::moves::SlotDrag>(ui.ctx()).filter(|d| d.0 == i);
         let targets = self
             .p
             .tracks
@@ -282,7 +582,8 @@ impl Studio {
                         .horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.;
                             let (slot_rect, resp) =
-                                ui.allocate_exact_size(vec2(w - 85., 31.), Sense::click());
+                                ui.allocate_exact_size(vec2(w - 85., 31.), Sense::click_and_drag());
+                            resp.dnd_set_drag_payload(crate::moves::SlotDrag(i, j));
                             let p = ui.painter_at(slot_rect);
                             p.rect_filled(slot_rect, 3, ui.visuals().extreme_bg_color);
 
@@ -346,7 +647,7 @@ impl Studio {
                                 .on_hover_text(if offline {
                                     "Click to reactivate • Right-click for options"
                                 } else {
-                                    "Open editor • Right-click for options"
+                                    "Click to open  ·  Drag to move  ·  Right-click for options"
                                 })
                                 .clicked()
                             {
@@ -403,6 +704,18 @@ impl Studio {
                             );
                         })
                         .response;
+                    if let Some(d) = carried.as_ref().filter(|d| d.1 != j) {
+                        let at = ui.ctx().pointer_interact_pos().unwrap_or_default();
+                        if r.rect.expand(1.).contains(at) {
+                            use crate::moves::Spot;
+                            let below = at.y > r.rect.center().y;
+                            let spot = if below { Spot::After(j) } else { Spot::Before(j) };
+                            crate::moves::mark(ui.painter(), r.rect, spot, false, ac);
+                            if ui.input(|i| i.pointer.any_released()) {
+                                dropped = Some((d.1, j + usize::from(below)));
+                            }
+                        }
+                    }
                     if r.hovered() || ui.rect_contains_pointer(r.rect) {
                         if let Some(d) = crate::navigation::shift_wheel(ui) {
                             move_slot = Some((j, d))
@@ -410,6 +723,31 @@ impl Studio {
                     }
                 });
             }
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                let size = vec2((w - 25.) / 2., 27.);
+                for (load, icon, label, hint) in [
+                    (
+                        false,
+                        egui_phosphor::regular::FLOPPY_DISK,
+                        "Save preset",
+                        "Keeps these effects, the mixer settings and the instrument in an .rst file",
+                    ),
+                    (
+                        true,
+                        egui_phosphor::regular::FOLDER_OPEN,
+                        "Load preset",
+                        "You can also drag an .rst file onto the track",
+                    ),
+                ] {
+                    let text = RichText::new(format!("{icon}  {label}")).size(12.);
+                    let button = Button::new(text).min_size(size);
+                    if ui.enabled_button(true, button).on_hover_text(hint).clicked() {
+                        preset = Some(load);
+                    }
+                }
+            });
         });
         if self.fx.native {
             let mut open = true;
@@ -569,17 +907,17 @@ impl Studio {
                 });
             self.fx.native = open;
         }
+        match preset {
+            Some(false) => return self.save_preset(i),
+            Some(true) => return self.browse_preset(i),
+            None => {}
+        }
         if let Some((j, dest)) = transfer {
-            self.fx.panels.open.clear();
-            let fx = std::mem::take(&mut t.inserts[j]);
-            let dest = &mut self.p.channel_mut(dest).unwrap().inserts;
-            if let Some(empty) = dest.iter_mut().find(|x| x.path.as_os_str().is_empty()) {
-                *empty = fx;
-            } else {
-                dest.push(fx);
-            }
-            self.fx.editing = None;
-            self.changed = true;
+            self.send_slot(i, j, dest);
+            return;
+        }
+        if let Some((from, to)) = dropped {
+            self.place_slot(i, from, to);
             return;
         }
         if let Some(j) = remove {
@@ -613,6 +951,8 @@ impl Studio {
     }
     pub fn fx_dialogs(&mut self, ctx: &Context) {
         self.collect_insert();
+        self.collect_preset();
+        self.watch_plugins();
         self.native_panels(ctx);
         if self.p.tracks.is_empty() {
             self.fx.master = true;
@@ -656,8 +996,9 @@ impl Studio {
                 });
             self.fx.rename = open && !done
         }
+        self.instruments_window(ctx);
         let mut open = self.plugins;
-        if open {
+        if open || crate::dialogs::Sheet::closing(ctx, "picker") {
             if self.fx.refreshed.is_none_or(|d| d.elapsed().as_secs() > 2) {
                 self.fx.catalog = fs::read_to_string(home().join("inventory"))
                     .unwrap_or_default()
@@ -730,14 +1071,22 @@ impl Studio {
                             })
                             .collect();
                         let w = ((ui.available_width() - 24.) / 3.).max(150.);
-                        for row in cards.chunks(3) {
-                            ui.horizontal(|ui| {
-                                for &kind in row {
-                                    if card(ui, kind, w).clicked() {
-                                        choice = Some(kind.insert().path);
+                        for (title, kinds) in crate::native::GROUPS {
+                            let kinds: Vec<_> =
+                                kinds.iter().filter(|k| cards.contains(k)).collect();
+                            if kinds.is_empty() {
+                                continue;
+                            }
+                            heading(ui, &title.to_uppercase());
+                            for row in kinds.chunks(3) {
+                                ui.horizontal(|ui| {
+                                    for kind in row {
+                                        if card(ui, **kind, w).clicked() {
+                                            choice = Some(kind.insert().path);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
                         }
                         ui.add_space(4.);
                         CollapsingHeader::new("Channel strip")
@@ -912,12 +1261,7 @@ impl Studio {
                 if slot.disconnected() {
                     let path = slot.path.clone();
                     self.fx.editing = None;
-                    if j == crate::panels::SYNTH {
-                        self.notice =
-                            Some("This instrument stopped. Load it again to continue.".into());
-                    } else {
-                        self.load_for(i, path, Some(j));
-                    }
+                    self.load_for(i, path, Some(j));
                     return;
                 }
                 match host::Editor::open(live.clone()) {
@@ -928,7 +1272,10 @@ impl Studio {
                     }
                     Err(_) if live.lock().map_or(true, |p| p.isolation_pid().is_none()) => {
                         self.fx.editing = None;
-                        self.notice=Some("The plugin closed while opening its editor. Click the insert to restart it from its last snapshot.".into());
+                        self.notice = Some(
+                            "The plugin closed while opening its window. It restarts with its last saved settings."
+                                .into(),
+                        );
                     }
                     Err(e) => self.notice = Some(err(e)),
                 }
@@ -997,4 +1344,92 @@ fn restore_effect() {
     assert!(!slot.disconnected());
     assert_eq!(slot.wet, 0.37);
     assert_eq!(slot.curves.len(), 1);
+}
+
+#[test]
+#[ignore = "VST3 local"]
+fn a_late_block_does_not_lose_the_plugin() {
+    let path = PathBuf::from(std::env::var("RUSTLE_TEST_FX").unwrap());
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    // Force the failure: no plugin answers within a microsecond.
+    std::env::set_var("RUSTLE_TEST_LIMIT", "1");
+    let mut slot = Insert::load(&path, 48000, &[]).unwrap();
+    std::env::remove_var("RUSTLE_TEST_LIMIT");
+    slot.wet = 0.37;
+    let run = |slot: &Insert| {
+        let mut buf = vst3_host::AudioBuffers::new(2, 2, host::N, 48000.);
+        for _ in 0..60 {
+            slot.process(&mut [[0.1; 2]; host::N], &mut buf, 0.);
+        }
+        slot.errors.load(Relaxed)
+    };
+    s.p.tracks[0].inserts.push(slot);
+    s.watch_plugins();
+    assert!(run(&s.p.tracks[0].inserts[0]) > 20);
+    for _ in 0..200 {
+        s.watch_plugins();
+        s.collect_insert();
+        std::thread::sleep(Duration::from_millis(25));
+        let slot = &s.p.tracks[0].inserts[0];
+        if s.fx.loading.is_none() && slot.errors.load(Relaxed) == 0 && !slot.disconnected() {
+            break;
+        }
+    }
+    let slot = &s.p.tracks[0].inserts[0];
+    assert!(!slot.disconnected());
+    assert_eq!(slot.wet, 0.37);
+    assert_eq!(run(slot), 0);
+    assert!(s.fx.editing.is_none(), "no window opens by itself");
+}
+
+#[test]
+#[ignore = "Requires local synth"]
+fn a_stopped_instrument_comes_back() {
+    let path = PathBuf::from(std::env::var("RUSTLE_SYNTH").unwrap());
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    let wait = |s: &mut Studio| {
+        for _ in 0..800 {
+            s.watch_plugins();
+            s.collect_insert();
+            let slot = s.p.tracks[0].instrument.as_ref();
+            if s.fx.loading.is_none() && slot.is_some_and(|i| !i.disconnected()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("{:?}", s.notice);
+    };
+    s.load_for(0, path, Some(crate::panels::SYNTH));
+    wait(&mut s);
+    assert_eq!(s.fx.editing.take(), Some((0, crate::panels::SYNTH)));
+    let pid = {
+        let slot = s.p.tracks[0].instrument.as_ref().unwrap();
+        let live = slot.live.as_ref().unwrap().lock().unwrap();
+        live.isolation_pid().unwrap()
+    };
+    let ended = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(ended.status.success());
+    std::thread::sleep(Duration::from_millis(300));
+    s.fx.checked = None;
+    let slot = s.p.tracks[0].instrument.as_ref().unwrap();
+    assert!(slot.disconnected());
+    wait(&mut s);
+    assert!(s.fx.editing.is_none());
+
+    let mut note = Note::new(0., 60);
+    note.len = 8.;
+    s.p.tracks[0].patterns[0].push(note);
+    s.p.tracks[0].clips = vec![Clip::new(0., 16., 0)];
+    let mut e = engine::Engine::new(&s.p, 48000);
+    let peak = (0..24000)
+        .map(|i| e.frame(i, false)[0].abs())
+        .fold(0., f32::max);
+    assert!(peak > 0.001, "the synth plays again: {peak}");
 }

@@ -8,12 +8,119 @@ pub fn voice_pitch(t: &Track, tune: f32, n: Note, x: f32, duration: f32) -> Fram
     precise(t, tune, n, x as f64, duration)
 }
 pub fn precise(t: &Track, tune: f32, n: Note, seconds: f64, duration: f32) -> Frame {
-    tuned(t, ratio(n, tune), n, seconds, duration)
+    tuned(t, ratio(n, tune), n, seconds, duration, None)
 }
 pub fn ratio(n: Note, tune: f32) -> f32 {
     2f32.powf((n.key as f32 - 60. + tune) / 12.)
 }
-pub fn tuned(t: &Track, pitch: f32, n: Note, seconds: f64, duration: f32) -> Frame {
+// Where a transposed clip is reading. Kept between samples so the pitch can move freely.
+#[derive(Clone, Copy, Default)]
+pub struct Grain {
+    live: bool,
+    time: f64,
+    phase: f64,
+    a: f64,
+    b: f64,
+}
+impl Grain {
+    // Two crossfading readers run at the new pitch. Each new one starts where the waveform
+    // matches the old one, so voices keep a clean tone.
+    fn next(&mut self, time: f64, pitch: f64, hz: f64, read: &impl Fn(f64) -> Frame) -> Frame {
+        let hop = hz * 0.03;
+        let dt = time - self.time;
+        self.time = time;
+        if self.live && !(0. ..hop * 0.5).contains(&dt) {
+            self.live = false;
+        }
+        if self.live {
+            self.phase += dt;
+            self.a += dt * pitch;
+            self.b += dt * pitch;
+        } else {
+            if pitch == 1. {
+                return read(time);
+            }
+            *self = Self {
+                live: true,
+                time,
+                phase: hop,
+                a: time,
+                b: time,
+            };
+        }
+        if self.phase >= hop {
+            self.phase -= hop;
+            self.a = self.b;
+            if pitch == 1. && self.a == time {
+                self.live = false;
+                return read(time);
+            }
+            let from = time + (hop - self.phase) * (1. - pitch);
+            self.b = from + Self::lag(self.a, from, hz, read);
+        }
+        let w = 0.5 + 0.5 * (TAU * 0.5 * (self.phase / hop) as f32).cos();
+        let (a, b) = (read(self.a), read(self.b));
+        std::array::from_fn(|k| a[k] * w + b[k] * (1. - w))
+    }
+    fn lag(a: f64, b: f64, hz: f64, read: &impl Fn(f64) -> Frame) -> f64 {
+        let step = (hz / 11025.).floor().max(1.);
+        let reach = ((hz * 0.008 / step) as usize).min(200);
+        let size = ((hz * 0.016 / step) as usize).min(400);
+        let mono = |at: f64| {
+            let v = read(at.floor());
+            v[0] + v[1]
+        };
+        let mut old = [0f32; 400];
+        let mut new = [0f32; 800];
+        for (i, v) in old[..size].iter_mut().enumerate() {
+            *v = mono(a + i as f64 * step);
+        }
+        for (i, v) in new[..size + reach * 2].iter_mut().enumerate() {
+            *v = mono(b + (i as f64 - reach as f64) * step);
+        }
+        let old = &old[..size];
+        let power: f32 = old.iter().map(|v| v * v).sum();
+        if power < 1e-6 * size as f32 {
+            return 0.;
+        }
+        let score = |k: usize| {
+            let (mut both, mut own) = (0., 1e-9);
+            for (x, y) in old.iter().zip(&new[k..k + size]) {
+                both += x * y;
+                own += y * y;
+            }
+            both / (power * own).sqrt() - 0.03 * (k as f32 - reach as f32).abs() / reach as f32
+        };
+        let mut best = (0., reach);
+        for k in 0..reach * 2 {
+            let v = score(k);
+            if v > best.0 {
+                best = (v, k);
+            }
+        }
+        if best.0 < 0.4 {
+            return 0.;
+        }
+        // Settle between two coarse positions.
+        let mut shift = 0.;
+        if best.1 > 0 && best.1 + 1 < reach * 2 {
+            let (l, r) = (score(best.1 - 1), score(best.1 + 1));
+            let bend = l - 2. * best.0 + r;
+            if bend < -1e-6 {
+                shift = (0.5 * (l - r) / bend).clamp(-0.5, 0.5) as f64;
+            }
+        }
+        (best.1 as f64 - reach as f64 + shift) * step + a.fract() - b.fract()
+    }
+}
+pub fn tuned(
+    t: &Track,
+    pitch: f32,
+    n: Note,
+    seconds: f64,
+    duration: f32,
+    grain: Option<&mut Grain>,
+) -> Frame {
     let x = seconds as f32;
     if x < 0. || x >= duration {
         return [0.; 2];
@@ -83,7 +190,9 @@ pub fn tuned(t: &Track, pitch: f32, n: Note, seconds: f64, duration: f32) -> Fra
             };
             // Overlap two windowed grains on a fixed time grid. Their source clocks
             // advance at the pitch ratio while grain centers follow the original timeline.
-            let y = if pitch == 1. {
+            let y = if let Some(grain) = grain {
+                grain.next(time, pitch, t.hz as f64, &read)
+            } else if pitch == 1. {
                 read(time)
             } else {
                 let hop = t.hz as f64 * 0.035;

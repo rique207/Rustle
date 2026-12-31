@@ -74,7 +74,14 @@ fn synth_path() {
     let restored=crate::host::Insert::load_role(&slot.path,48000,&slot.data,true).unwrap();
     assert!(restored.live.is_some());
     drop(restored);
-    assert!(crate::host::Insert::load(&path, 48000, &[]).is_err());
+    // Some synthesizers also take audio and may serve as effects. The others are refused.
+    let inputs = p_inputs(&path);
+    assert_eq!(crate::host::Insert::load(&path, 48000, &[]).is_err(), inputs == 0);
+}
+fn p_inputs(path: &std::path::Path) -> u32 {
+    let slot = crate::host::Insert::load_role(path, 48000, &[], true).unwrap();
+    let live = slot.live.as_ref().unwrap().lock().unwrap();
+    live.info().audio_inputs
 }
 #[test]
 fn settings_and_export_dialogs() {

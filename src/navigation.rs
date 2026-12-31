@@ -54,15 +54,15 @@ pub fn shift_wheel(ui: &Ui) -> Option<isize> {
     (m.shift && d != 0.).then(|| if d > 0. { -1 } else { 1 })
 }
 pub const TOOLS: [(&str, &str, Key); 9] = [
-    (icon::PENCIL, "Draw • P", Key::P),
-    (icon::SCISSORS, "Slice • C", Key::C),
-    (icon::ERASER, "Delete • D", Key::D),
-    (icon::PAINT_BRUSH, "Paint • B", Key::B),
-    (icon::CURSOR, "Select • E", Key::E),
-    (icon::ARROWS_HORIZONTAL, "Slip • S", Key::S),
-    (icon::SPEAKER_X, "Mute • T", Key::T),
-    (icon::MAGNIFYING_GLASS, "Zoom • Z", Key::Z),
-    (icon::PLAY, "Play from here • Y", Key::Y),
+    (icon::PENCIL, "Draw", Key::P),
+    (icon::SCISSORS, "Slice", Key::C),
+    (icon::ERASER, "Erase", Key::D),
+    (icon::PAINT_BRUSH, "Paint", Key::B),
+    (icon::CURSOR, "Select", Key::E),
+    (icon::ARROWS_HORIZONTAL, "Slip", Key::S),
+    (icon::SPEAKER_X, "Mute", Key::T),
+    (icon::MAGNIFYING_GLASS, "Zoom", Key::Z),
+    (icon::PLAY, "Play from here", Key::Y),
 ];
 pub fn handles(r: Rect, c: &Clip, dx: f32) -> [Pos2; 5] {
     let mid = |len: f32, right: bool| {

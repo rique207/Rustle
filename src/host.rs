@@ -29,6 +29,25 @@ pub struct Insert {
     #[serde(skip)]
     pub scope: Arc<crate::native::Scope>,
 }
+// The library only notices a crashed helper at the next command, so ask Windows.
+fn running(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x100000;
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let ended = WaitForSingleObject(handle, 0) == 0;
+        CloseHandle(handle);
+        !ended
+    }
+}
 impl Insert {
     pub fn native(&self) -> Option<crate::native::Kind> {
         crate::native::Kind::of(&self.path)
@@ -78,7 +97,11 @@ impl Insert {
         );
         let mut host = builder
             .with_realtime_ipc(true)
-            .realtime_ipc_deadline(std::time::Duration::from_millis(12))
+            // One late block is only a click, but passing this limit ends the plugin's process.
+            // Large synthesizers need far more than one block when they load a sound.
+            .realtime_ipc_deadline(block_limit())
+            .response_timeout(std::time::Duration::from_secs(20))
+            .slow_command_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(err)?;
         let mut plug = if let Some((shell, id)) = shell_class(path) {
@@ -91,7 +114,11 @@ impl Insert {
             return Err("No helper process".into());
         }
         if instrument {
-            if plug.info().audio_inputs != 0
+            // Some synthesizers also take audio, for a sidechain or as an oscillator.
+            let declared = plug.info().audio_inputs == 0
+                || plug.info().category.contains("Instrument")
+                || crate::catalog::is_instrument(path);
+            if !declared
                 || plug.info().audio_outputs < 1
                 || plug
                     .event_bus_layout()
@@ -100,7 +127,9 @@ impl Insert {
                     .next()
                     .is_none()
             {
-                return Err("Choose a VST3 instrument with MIDI input and no audio input. Add effects in the mixer.".into());
+                return Err(
+                    "This plugin is an effect, not an instrument. Add it in the mixer.".into(),
+                );
             }
         } else if plug.info().audio_inputs == 0 || plug.info().audio_outputs < 1 {
             return Err("Choose an effect with an audio input".into());
@@ -172,7 +201,7 @@ impl Insert {
             return true;
         }
         self.live.as_ref().is_none_or(|live| match live.try_lock() {
-            Ok(p) => p.isolation_pid().is_none(),
+            Ok(p) => !p.isolation_pid().is_some_and(running),
             Err(std::sync::TryLockError::Poisoned(_)) => true,
             Err(_) => false,
         })
@@ -284,6 +313,14 @@ pub fn check(path: &std::path::Path) -> Result<String> {
     let pl = fx.live.as_ref().unwrap().lock().map_err(err)?;
     let params = pl.get_parameters().map_err(err)?;
     Ok(format!("{} / {} · {} params · {} state bytes · latency {} · energy {} diff {} errors {} · editor {}",fx.vendor,fx.name,params.len(),fx.data.len(),fx.latency,energy,diff,fx.errors.load(Relaxed),pl.has_editor()))
+}
+
+fn block_limit() -> std::time::Duration {
+    #[cfg(test)]
+    if let Ok(us) = std::env::var("RUSTLE_TEST_LIMIT") {
+        return std::time::Duration::from_micros(us.parse().unwrap());
+    }
+    std::time::Duration::from_millis(500)
 }
 
 pub struct Editor(pub Arc<Mutex<Plugin>>, EditorFocus);

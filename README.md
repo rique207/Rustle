@@ -1,4 +1,4 @@
-# Rustle 0.9.0
+# Rustle 0.9.1
 
 [Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
 
@@ -12,7 +12,10 @@ A Windows x64 digital audio workstation written in Rust. This is the regular rel
 - Shift + Up/Down moves the selected clips or notes to another track. Tracks left empty are removed.
 - Project notes with pages, headings, lists, to-dos and quotes, saved as a Markdown text file next to the project.
 - One window for updates, with the release notes. Nothing is installed until you click.
-- Built-in effects: Parametric EQ, Compressor, Limiter, Soft Clip, Glow, Voice Tune, Echo Delay, Reverb and Chorus. No plugins to install.
+- Twenty built-in effects, from a 16-band dynamic EQ to a De-esser, Voice Tune and Beat Warp. No plugins to install.
+- Pitch editor for vocals with tuning, center, variation and transition.
+- Track presets: save a track with its instrument and effects as `.rst` and drag it onto another track.
+- Drag tracks and effects to reorder them. Shortcuts can be changed in Settings.
 - Flux, a preset synthesizer with keys, bass, lead, pad, pluck and more. Every sound can be edited.
 - Export window with format cards, a size estimate, real progress and cancel.
 - Faster playback, saving and export, and animated windows, menus and panels.
@@ -33,7 +36,7 @@ cargo test --release --locked -- --test-threads=1
 
 For tests, set LOCALAPPDATA to an isolated disposable profile, never to a live profile. Some tests require optional local drivers, plugins and FFmpeg and are ignored by default.
 
-For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=0.9.0 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
+For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=0.9.1 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
 
 ## License
 Rustle is open source under the [MIT License](LICENSE). Anyone can use, change and share it, and contributions are welcome. Bundled third-party components keep their own licenses: see Licenses.txt and PortAudio-License.txt.

@@ -1,18 +1,23 @@
 // Every pop-up shares one window style: icon and title on top, content below, X or Esc to close.
 use super::*;
-use crate::export::{toggle, wide};
+use crate::export::{segments, toggle, wide};
 use crate::ui::{rgb, sub, StudioButton as _, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 
 const HEAD: f32 = 40.;
-const TABS: [(&str, &str); 5] = [
+pub const RECORDS: [&str; 3] = ["Microphone", "MIDI notes", "Both"];
+const TABS: [(&str, &str); 6] = [
     (icon::SPEAKER_HIGH, "Audio"),
     (icon::MICROPHONE, "Recording"),
     (icon::PIANO_KEYS, "MIDI"),
     (icon::FOLDER, "Files"),
     (icon::PALETTE, "Appearance"),
+    (icon::KEYBOARD, "Shortcuts"),
 ];
+fn fade(ctx: &Context, id: Id, open: bool) -> f32 {
+    ctx.animate_bool_with_time(id.with("life"), open, 0.15 * crate::panels::motion(ctx))
+}
 pub struct Sheet<'a> {
     pub id: Id,
     pub icon: &'a str,
@@ -33,6 +38,10 @@ impl<'a> Sheet<'a> {
             at: None,
         }
     }
+    // True while a window that was just closed is still fading away.
+    pub fn closing(ctx: &Context, id: &str) -> bool {
+        fade(ctx, Id::new(id), false) > 0.
+    }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = note.into();
         self
@@ -52,16 +61,25 @@ impl<'a> Sheet<'a> {
         open: &mut bool,
         add: impl FnOnce(&mut Ui) -> R,
     ) -> Option<R> {
-        if !*open {
+        let alive = *open;
+        let life = fade(ctx, self.id, alive);
+        if !alive && life <= 0. {
             return None;
         }
+        let life = if alive { 1. } else { life };
+        ctx.data_mut(|d| d.insert_temp(self.id.with("shrink"), life));
         let screen = ctx.screen_rect();
         let mut window = Window::new(&self.title)
             .id(self.id)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .frame(egui::Frame::window(&ctx.style()).inner_margin(0.));
+            .interactable(alive)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .inner_margin(0.)
+                    .multiply_with_opacity(life),
+            );
         window = match self.at {
             Some(pos) => window.default_pos(pos),
             None => window
@@ -70,6 +88,7 @@ impl<'a> Sheet<'a> {
         };
         let mut close = false;
         let out = window.show(ctx, |ui| {
+            ui.multiply_opacity(life);
             let back = ui.painter().add(Shape::Noop);
             ui.spacing_mut().item_spacing.y = 0.;
             ui.add_space(HEAD);
@@ -159,18 +178,19 @@ impl<'a> Sheet<'a> {
         })?;
         let layer = out.response.layer_id;
         let front = ctx.memory(|m| m.areas().top_layer_id(Order::Middle)) == Some(layer);
-        if front
+        if alive
+            && front
             && !ctx.memory(|m| m.any_popup_open())
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             close = true;
         }
-        *open = !close;
+        *open = alive && !close;
         out.inner
     }
 }
 // A titled block of related options.
-fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     if !title.is_empty() {
         ui.add_space(4.);
         ui.label(RichText::new(title).size(12.).strong().color(sub(ui)));
@@ -189,7 +209,7 @@ fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     out
 }
 // Name on the left, control on the right.
-fn field<R>(ui: &mut Ui, name: &str, hint: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn field<R>(ui: &mut Ui, name: &str, hint: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
         ui.vertical(|ui| {
@@ -298,12 +318,14 @@ impl Studio {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width() - 10.);
+                                crate::panels::enter(ui, "settings", self.config_tab, 14.);
                                 match self.config_tab {
                                     0 => self.audio_page(ui, ac),
                                     1 => self.recording_page(ui, ac),
                                     2 => self.midi_page(ui, ac),
-                                    3 => self.files_page(ui),
-                                    _ => self.look_page(ui, ac),
+                                    3 => self.files_page(ui, ac),
+                                    4 => self.look_page(ui, ac),
+                                    _ => self.shortcuts_page(ui, ac),
                                 }
                             });
                     });
@@ -472,7 +494,18 @@ impl Studio {
         }
     }
     fn recording_page(&mut self, ui: &mut Ui, ac: Color32) {
-        group(ui, "INPUT", |ui| {
+        group(ui, "RECORD BUTTON", |ui| {
+            field(ui, "What it records", "Also in the menu next to the button", |ui| {
+                let w = ui.available_width().min(290.);
+                if let Some(i) = segments(ui, &RECORDS, self.prefs.rec_mode.min(2), w, ac) {
+                    if !self.recording() {
+                        self.prefs.rec_mode = i;
+                    }
+                }
+            });
+            toggle(ui, &mut self.prefs.click, "Play the metronome while recording", ac);
+        });
+        group(ui, "MICROPHONE", |ui| {
             toggle(ui, &mut self.prefs.stereo, "Record in stereo", ac);
             toggle(
                 ui,
@@ -524,16 +557,73 @@ impl Studio {
             }
         });
         group(ui, "PLAYING", |ui| {
-            toggle(
-                ui,
-                &mut self.midi.record,
-                "Write played notes into the pattern",
-                ac,
-            )
-            .on_hover_text("Works while the song plays");
+            let to = self.midi_track();
+            let hint = match to {
+                Some(i) if i == self.sel => "The selected channel",
+                Some(_) => "The selected track has no instrument, so the nearest one plays",
+                None => "Add an instrument to hear the keyboard",
+            };
+            let to = to.map_or("Nothing".into(), |i| self.p.tracks[i].name.clone());
+            field(ui, "Keyboard plays", hint, |ui| ui.label(to));
+            let recent = self.midi.seen.as_ref().map(|s| s.1.elapsed().as_secs_f32());
+            field(ui, "Last input", "Press a key to test", |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(12., 12.), Sense::hover());
+                let on = recent.map_or(0., |t| (1. - t / 0.6).clamp(0., 1.));
+                ui.painter()
+                    .circle_filled(r.center(), 4., sub(ui).gamma_multiply(0.4));
+                ui.painter()
+                    .circle_filled(r.center(), 5., ac.gamma_multiply(on));
+                if on > 0. {
+                    ui.ctx().request_repaint();
+                }
+                ui.label(self.midi.seen.as_ref().map_or("Nothing yet", |s| &s.0));
+            });
+        });
+        group(ui, "KEYBOARD", |ui| {
+            field(ui, "Octave", "Shifts every key you play", |ui| {
+                let name = |n: i32| if n == 0 { "Normal".into() } else { format!("{n:+}") };
+                ComboBox::from_id_salt("octave")
+                    .width(120.)
+                    .selected_text(name(self.prefs.octave))
+                    .show_ui(ui, |ui| {
+                        for n in -3..=3 {
+                            ui.choice(&mut self.prefs.octave, n, name(n));
+                        }
+                    });
+            });
+            field(ui, "Touch", "How hard you need to play", |ui| {
+                ComboBox::from_id_salt("touch")
+                    .width(120.)
+                    .selected_text(keys::TOUCH[self.prefs.touch.min(3)])
+                    .show_ui(ui, |ui| {
+                        for (i, name) in keys::TOUCH.iter().enumerate() {
+                            ui.choice(&mut self.prefs.touch, i, *name);
+                        }
+                    });
+            });
+        });
+        group(ui, "RECORDED NOTES", |ui| {
+            field(ui, "Fix timing", "Moves recorded notes to the grid", |ui| {
+                ComboBox::from_id_salt("fix-timing")
+                    .width(120.)
+                    .selected_text(keys::GRIDS[self.prefs.fix_timing.min(4)].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (name, _)) in keys::GRIDS.iter().enumerate() {
+                            ui.choice(&mut self.prefs.fix_timing, i, *name);
+                        }
+                    });
+            });
+            if self.prefs.rec_mode == 0 {
+                ui.horizontal(|ui| {
+                    ui.weak("The record button only takes the microphone now.");
+                    if ui.key_button("Include MIDI").clicked() {
+                        self.prefs.rec_mode = 2;
+                    }
+                });
+            }
         });
     }
-    fn files_page(&mut self, ui: &mut Ui) {
+    fn files_page(&mut self, ui: &mut Ui, ac: Color32) {
         group(ui, "SAMPLES", |ui| {
             let folder = if self.prefs.folder.as_os_str().is_empty() {
                 "Not chosen yet".to_owned()
@@ -555,6 +645,9 @@ impl Studio {
                     self.plugins = true;
                 }
             });
+            let mut show = !self.prefs.quiet_plugins;
+            toggle(ui, &mut show, "Open the plug-in window when I add one", ac);
+            self.prefs.quiet_plugins = !show;
         });
         group(ui, "MP3 AND VIDEO", |ui| {
             let state = if self.prefs.ffmpeg.is_file() {
@@ -577,6 +670,14 @@ impl Studio {
                     self.prefs.ffmpeg = PathBuf::new();
                 }
             });
+        });
+        self.updates_group(ui, ac);
+    }
+    fn updates_group(&mut self, ui: &mut Ui, ac: Color32) {
+        group(ui, "UPDATES", |ui| {
+            let mut look = !self.prefs.skip_updates;
+            toggle(ui, &mut look, "Look for new versions by itself", ac);
+            self.prefs.skip_updates = !look;
         });
     }
     fn look_page(&mut self, ui: &mut Ui, ac: Color32) {
@@ -663,17 +764,24 @@ impl Studio {
                     }
                 }
             });
-            field(ui, "Interface size", "", |ui| {
-                let mut zoom = ctx.zoom_factor() / 0.9 * 100.;
-                let slider = ui.add(
-                    Slider::new(&mut zoom, 84.0..=166.)
-                        .fixed_decimals(0)
-                        .suffix("%"),
-                );
-                // Resizing under the pointer makes the slider run away, so wait for release.
-                if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-                    self.prefs.scale = zoom / 100. * 0.9;
-                    ctx.set_zoom_factor(self.prefs.scale);
+            field(ui, "Interface size", "Changes everything on the screen", |ui| {
+                let now = (ctx.zoom_factor() / 0.9 * 100.).round() as i32;
+                ComboBox::from_id_salt("size")
+                    .width(120.)
+                    .selected_text(format!("{now}%"))
+                    .show_ui(ui, |ui| {
+                        for size in [75, 80, 90, 100, 110, 125, 150, 175, 200] {
+                            if ui.tab_button(now == size, format!("{size}%")).clicked() {
+                                self.prefs.scale = size as f32 / 100. * 0.9;
+                                ctx.set_zoom_factor(self.prefs.scale);
+                            }
+                        }
+                    });
+            });
+            field(ui, "Animations", "", |ui| {
+                let names = ["Full", "Quick", "Off"];
+                if let Some(i) = segments(ui, &names, self.prefs.motion.min(2), 230., ac) {
+                    self.prefs.motion = i;
                 }
             });
         });
@@ -689,35 +797,43 @@ impl Studio {
                         (
                             "Playback",
                             &[
-                                ("Space", "Play or stop"),
-                                ("Ctrl R", "Record"),
-                                ("Ctrl L", "Pattern or song"),
+                                ("@play", "Play or stop"),
+                                ("@record", "Record"),
+                                ("@mode", "Pattern or song"),
                             ][..],
                         ),
                         (
                             "Windows",
                             &[
-                                ("F5", "Playlist only"),
-                                ("F6", "Channel Rack"),
-                                ("F7", "Piano Roll"),
-                                ("F8", "Add effect"),
-                                ("F9", "Mixer"),
-                                ("Ctrl E", "Export"),
+                                ("@wide", "Playlist only"),
+                                ("@rack", "Channel Rack"),
+                                ("@roll", "Piano Roll"),
+                                ("@effect", "Add effect"),
+                                ("@mixer", "Mixer"),
+                                ("@export", "Export"),
                             ],
                         ),
                         (
                             "Tools",
                             &[
-                                ("P  B", "Draw, paint"),
-                                ("C  D", "Slice, delete"),
-                                ("E  S", "Select, slip"),
-                                ("T  Z  Y", "Mute, zoom, play"),
+                                ("@draw", "Draw"),
+                                ("@paint", "Paint"),
+                                ("@slice", "Slice"),
+                                ("@erase", "Erase"),
+                                ("@select", "Select"),
+                                ("@slip", "Slip"),
+                                ("@mute", "Mute"),
+                                ("@zoom", "Zoom"),
+                                ("@from", "Play from here"),
                             ],
                         ),
                         (
                             "Piano Roll",
                             &[
                                 ("Shift + drag", "Copy notes"),
+                                ("Ctrl + drag", "Select notes"),
+                                ("Ctrl + click", "Add a note to the selection"),
+                                ("Hold the wheel", "Move the view"),
                                 ("Up  Down", "Transpose, Ctrl for an octave"),
                                 ("Shift + Up/Down", "Move notes to another track"),
                                 ("Alt + wheel", "Key height"),
@@ -740,7 +856,7 @@ impl Studio {
                             &[
                                 ("Ctrl + drag", "Select several"),
                                 ("Shift + Up/Down", "Move to another track"),
-                                ("Ctrl B", "Duplicate"),
+                                ("@again", "Duplicate"),
                                 ("Insert", "Split at cursor"),
                                 ("Alt + drag", "Move freely"),
                                 ("Top corners", "Fade in and out"),
@@ -750,9 +866,9 @@ impl Studio {
                         (
                             "Tracks",
                             &[
-                                ("F2", "Name and color"),
+                                ("@rename", "Name and color"),
                                 ("Alt + arrows", "Reorder"),
-                                ("Del", "Remove selected track"),
+                                ("@delete", "Remove selected track"),
                                 ("Mixer arrow", "Send, right-click for more"),
                             ],
                         ),
@@ -784,7 +900,7 @@ impl Studio {
                                             ui.painter().text(
                                                 r.center(),
                                                 Align2::CENTER_CENTER,
-                                                *key,
+                                                crate::binds::label(&self.prefs.keys, key),
                                                 FontId::proportional(12.),
                                                 ui.visuals().text_color(),
                                             );

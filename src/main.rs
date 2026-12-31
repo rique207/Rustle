@@ -3,6 +3,7 @@ mod arrange;
 mod rack;
 mod roll;
 mod automation;
+mod binds;
 mod catalog;
 mod console;
 mod dialogs;
@@ -17,12 +18,14 @@ mod keys;
 mod legacy;
 mod library;
 mod midi;
+mod moves;
 mod native;
 mod notes;
 mod export;
 mod panels;
 mod navigation;
 mod pitch;
+mod preset;
 mod project;
 mod render;
 mod splash;
@@ -67,8 +70,79 @@ struct Prefs {
     roots: Vec<PathBuf>,
     recent: Vec<PathBuf>,
     accent: usize,
+    // What the record button takes: 0 microphone, 1 MIDI notes, 2 both.
+    rec_mode: usize,
+    click: bool,
+    octave: i32,
+    touch: usize,
+    fix_timing: usize,
+    quiet_plugins: bool,
+    skip_updates: bool,
+    // 0 full animations, 1 quick, 2 none.
+    motion: usize,
+    // Shortcuts that differ from the original ones.
+    keys: binds::Binds,
+}
+// Starts the plug-ins of a file that was just read. Returns the names of those that failed.
+fn revive(p: &mut Project, hz: u32, note: &dyn Fn(String)) -> Vec<String> {
+    let mut failed = vec![];
+    let inventory = fs::read_to_string(home().join("inventory")).unwrap_or_default();
+    let trusted = PathBuf::from(r"C:\Program Files\Common Files\VST3");
+    let total = p
+        .tracks
+        .iter()
+        .chain(std::iter::once(&p.bus))
+        .flat_map(|t| t.instrument.iter().chain(&t.inserts))
+        .filter(|s| !s.path.as_os_str().is_empty())
+        .count();
+    let mut current = 0;
+    for (instrument, slot) in p
+        .tracks
+        .iter_mut()
+        .chain(std::iter::once(&mut p.bus))
+        .flat_map(|t| {
+            t.instrument
+                .iter_mut()
+                .map(|s| (true, s))
+                .chain(t.inserts.iter_mut().map(|s| (false, s)))
+        })
+    {
+        if slot.path.as_os_str().is_empty() {
+            continue;
+        }
+        if let Some(kind) = slot.native() {
+            slot.scope = kind.insert().scope;
+            continue;
+        }
+        let binary = host::shell_class(&slot.path).map_or(slot.path.as_path(), |x| x.0);
+        if !inventory
+            .lines()
+            .any(|x| std::path::Path::new(x) == slot.path)
+            || !binary.starts_with(&trusted)
+            || !binary.canonicalize().is_ok_and(|x| {
+                trusted.canonicalize().is_ok_and(|root| x.starts_with(root))
+            })
+        {
+            failed.push(slot.name.clone());
+            continue;
+        }
+        current += 1;
+        note(format!("{current}/{total}   ·   {}", slot.name));
+        match host::Insert::load_role(&slot.path, hz, &slot.data, instrument) {
+            Ok(mut loaded) => {
+                loaded.enabled = slot.enabled;
+                loaded.wet = slot.wet;
+                loaded.curves = std::mem::take(&mut slot.curves);
+                *slot = loaded;
+            }
+            Err(_) => failed.push(slot.name.clone()),
+        }
+    }
+    failed
 }
 struct Studio {
+    // The command whose new shortcut is about to be typed.
+    rebind: Option<&'static str>,
     pitch_editor: Option<pitch::Pitch>,
     video: Option<video::Screen>,
     preparing: Option<(PathBuf, Receiver<project::Result<PathBuf>>)>,
@@ -204,6 +278,7 @@ impl Studio {
         let backend = prefs.driver;
         let mut s = Self {
             pitch_editor: None,
+            rebind: None,
             video: None,
             preparing: None,
             demo: false,
@@ -294,8 +369,10 @@ impl Studio {
         s.remember();
         s.refresh();
         if !cfg!(test) {
-            s.check_update();
-            if !home().join("inventory").exists() {
+            if !s.prefs.skip_updates {
+                s.check_update();
+            }
+            if !home().join("inventory").exists() || !home().join("instruments").exists() {
                 catalog::launch();
             }
         }
@@ -333,7 +410,14 @@ impl Studio {
                             .to_string_lossy()
                             .to_lowercase()
                             .as_str(),
-                        "wav" | "flac" | "mp3" | "ogg" | "mid" | "midi" | "rustle" | "flp"
+                        "wav" | "flac"
+                            | "mp3"
+                            | "ogg"
+                            | "mid"
+                            | "midi"
+                            | "rustle"
+                            | "flp"
+                            | "rst"
                     )
             })
             .collect();
@@ -376,6 +460,10 @@ impl Studio {
         self.a.as_ref().is_some_and(|a| a.state.run.load(Relaxed))
     }
     fn recording(&self) -> bool {
+        self.midi.live || self.taping()
+    }
+    // Audio is being recorded, as opposed to only notes.
+    fn taping(&self) -> bool {
         self.a.as_ref().is_some_and(|a| a.rec.is_some())
     }
     fn pause_for_edit(&self) {
@@ -446,6 +534,7 @@ impl Studio {
         }
     }
     fn stop(&mut self) {
+        self.end_notes();
         if let Some(p) = &mut self.pitch_editor {
             p.silence();
         }
@@ -505,10 +594,6 @@ impl Studio {
         if let Some(p) = &mut self.pitch_editor {
             p.silence();
         }
-        if self.pattern_mode {
-            self.pattern_mode = false;
-            self.sync = true;
-        }
         if self.recording() {
             self.stop();
             return;
@@ -517,6 +602,15 @@ impl Studio {
             self.settings = true;
             self.config_tab = 0;
             return;
+        }
+        let notes = self.prefs.rec_mode > 0;
+        if self.prefs.rec_mode == 1 {
+            self.begin_notes();
+            return;
+        }
+        if self.pattern_mode {
+            self.pattern_mode = false;
+            self.sync = true;
         }
         if let Some(a) = &mut self.a {
             a.state.origin.store(a.state.pos.load(Relaxed), Relaxed);
@@ -547,7 +641,10 @@ impl Studio {
                     lane.level = 1.;
                     self.push(lane);
                 }
+                // Adding a take moves nothing, so the keyboard keeps its channel.
                 self.new_take();
+                self.begin_click();
+                self.midi.live = notes && self.midi_track().is_some();
             }
         }
     }
@@ -733,6 +830,10 @@ impl Studio {
             .to_lowercase()
             .as_str()
         {
+            "rst" => {
+                self.load_preset(x, dst);
+                return;
+            }
             "flp" => self.import_flp(&x),
             "rustle" | "bak" => {
                 self.open_async(x.clone());
@@ -955,59 +1056,9 @@ impl Studio {
         std::thread::spawn(move || {
             let result = (|| -> Result<_> {
                 let mut p = Project::load(&path)?;
-                let mut failed = vec![];
-                let inventory = fs::read_to_string(home().join("inventory")).unwrap_or_default();
-                let trusted = PathBuf::from(r"C:\Program Files\Common Files\VST3");
-                let total = p
-                    .tracks
-                    .iter()
-                    .chain(std::iter::once(&p.bus))
-                    .flat_map(|t| t.instrument.iter().chain(&t.inserts))
-                    .filter(|s| !s.path.as_os_str().is_empty())
-                    .count();
-                let mut current = 0;
-                for (instrument, slot) in p
-                    .tracks
-                    .iter_mut()
-                    .chain(std::iter::once(&mut p.bus))
-                    .flat_map(|t| {
-                        t.instrument
-                            .iter_mut()
-                            .map(|s| (true, s))
-                            .chain(t.inserts.iter_mut().map(|s| (false, s)))
-                    })
-                {
-                    if slot.path.as_os_str().is_empty() {
-                        continue;
-                    }
-                    if let Some(kind) = slot.native() {
-                        slot.scope = kind.insert().scope;
-                        continue;
-                    }
-                    let binary = host::shell_class(&slot.path).map_or(slot.path.as_path(), |x| x.0);
-                    if !inventory
-                        .lines()
-                        .any(|x| std::path::Path::new(x) == slot.path)
-                        || !binary.starts_with(&trusted)
-                        || !binary.canonicalize().is_ok_and(|x| {
-                            trusted.canonicalize().is_ok_and(|root| x.starts_with(root))
-                        })
-                    {
-                        failed.push(slot.name.clone());
-                        continue;
-                    }
-                    current += 1;
-                    let _ = progress.send(format!("{current}/{total}   ·   {}", slot.name));
-                    match host::Insert::load_role(&slot.path, hz, &slot.data, instrument) {
-                        Ok(mut loaded) => {
-                            loaded.enabled = slot.enabled;
-                            loaded.wet = slot.wet;
-                            loaded.curves = std::mem::take(&mut slot.curves);
-                            *slot = loaded;
-                        }
-                        Err(_) => failed.push(slot.name.clone()),
-                    }
-                }
+                let failed = revive(&mut p, hz, &|text| {
+                    let _ = progress.send(text);
+                });
                 Ok((p, path, failed))
             })();
             let _ = send.send(result);
@@ -1141,7 +1192,7 @@ impl Studio {
             for (v, m) in self.peaks.iter_mut().zip(&a.meters) {
                 *v = (*v * 0.89).max(f32::from_bits(m.swap(0, Relaxed)))
             }
-            if a.rec.is_some() && !a.state.run.load(Relaxed) {
+            if (a.rec.is_some() || self.midi.live) && !a.state.run.load(Relaxed) {
                 self.stop()
             }
         }
@@ -1172,7 +1223,7 @@ impl Studio {
                 Err(e) => self.uperr = Some(e),
             }
         }
-        if self.check.elapsed().as_secs() > 300 && self.ready.is_none() {
+        if self.check.elapsed().as_secs() > 300 && self.ready.is_none() && !self.prefs.skip_updates {
             self.check_update()
         }
         if let Some(rx) = self.saving.take() {
@@ -1267,6 +1318,10 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--kind")) {
+        let path = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(catalog::kind(&path));
+    }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--scan")) {
         catalog::scan();
         return Ok(());
@@ -1320,7 +1375,7 @@ fn main() -> eframe::Result<()> {
             drop(splash);
             if app.prefs.scale > 0. {
                 cc.egui_ctx
-                    .set_zoom_factor(app.prefs.scale.clamp(0.75, 1.5))
+                    .set_zoom_factor(app.prefs.scale.clamp(0.6, 1.9))
             }
             Ok(Box::new(app))
         }),

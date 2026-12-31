@@ -115,48 +115,7 @@ impl Studio {
             }
         };
         self.p.tracks.remove(gone);
-        for t in &mut self.p.tracks {
-            t.routing.remap(map);
-        }
-        let fx = &mut self.fx;
-        fx.panels.open = std::mem::take(&mut fx.panels.open)
-            .into_iter()
-            .filter_map(|(i, j)| Some((map(i)?, j)))
-            .collect();
-
-        fx.editing = fx.editing.and_then(|(i, j)| Some((map(i)?, j)));
-        fx.replace = fx.replace.and_then(|(i, j)| Some((map(i)?, j)));
-        fx.loading = fx
-            .loading
-            .take()
-            .and_then(|(i, name, j, rx)| Some((map(i)?, name, j, rx)));
-        let nav = &mut self.nav;
-        nav.folded = nav.folded.iter().filter_map(|&i| map(i)).collect();
-        nav.selected = nav
-            .selected
-            .iter()
-            .filter_map(|&(i, j)| Some((map(i)?, j)))
-            .collect();
-        self.fx.touched = None;
-        nav.auto = nav.auto.and_then(|(i, j, id)| Some((map(i)?, j, id)));
-        nav.reveal = None;
-        nav.gesture = None;
-        nav.drag_home = None;
-        nav.dest = None;
-        nav.moving = None;
-        self.pitch_editor = self.pitch_editor.take().and_then(|mut p| {
-            p.track = map(p.track)?;
-            Some(p)
-        });
-        self.recording_lane = map(self.recording_lane).unwrap_or(0);
-        match map(self.sel) {
-            Some(i) => self.sel = i,
-            None => {
-                let master = self.fx.master;
-                self.select(self.sel.min(self.p.tracks.len().saturating_sub(1)));
-                self.fx.master |= master;
-            }
-        }
+        self.remap_tracks(map);
         if self.p.tracks.is_empty() {
             self.select(0);
         }

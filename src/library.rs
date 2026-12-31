@@ -209,6 +209,7 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
             1 => egui_phosphor::regular::WAVEFORM,
             2 => egui_phosphor::regular::MUSIC_NOTES,
             3 => egui_phosphor::regular::FILE_AUDIO,
+            4 => egui_phosphor::regular::SLIDERS_HORIZONTAL,
             _ => egui_phosphor::regular::FOLDER,
         };
         p.text(
@@ -583,9 +584,10 @@ impl Studio {
             self.query.clear();
             self.persist();
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            for (k, name) in ["All", "Audio", "MIDI", "Projects"].iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.;
+            ui.spacing_mut().button_padding.x = 6.;
+            for (k, name) in ["All", "Audio", "MIDI", "Projects", "Presets"].iter().enumerate() {
                 ui.choice(&mut self.browser.show, k, *name);
             }
         });
@@ -676,7 +678,7 @@ impl Studio {
         }
     }
 }
-// Folder, audio, MIDI or project. The numbers match the filter buttons.
+// Folder, audio, MIDI, project or track preset. The numbers match the filter buttons.
 fn kind(path: &Path) -> usize {
     match path
         .extension()
@@ -688,6 +690,7 @@ fn kind(path: &Path) -> usize {
         "wav" | "mp3" | "flac" | "ogg" => 1,
         "mid" | "midi" => 2,
         "rustle" | "flp" => 3,
+        "rst" => 4,
         _ => 0,
     }
 }

@@ -418,7 +418,7 @@ impl Project {
         w.flush().map_err(err)?;
         w.get_ref().sync_all().map_err(err)?;
         drop(w);
-        if path.try_exists().map_err(err)? {
+        if !crate::preset::is_preset(path) && path.try_exists().map_err(err)? {
             let backup = path.with_extension("rustle.bak");
             // The previous save is already on disk. Linking it avoids rewriting all of its audio.
             let staged = match PendingFile::link(path, &backup) {

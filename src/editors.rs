@@ -104,6 +104,8 @@ pub(crate) enum TrackCommand {
     Duplicate,
     Child,
     Inspect,
+    SavePreset,
+    LoadPreset,
     Up,
     Down,
     Delete,
@@ -118,6 +120,8 @@ pub(crate) fn track_menu(head: &Response, recording: bool) -> Option<TrackComman
             ("Inspector", Inspect, ""),
             ("Add subtrack", Child, ""),
             ("Duplicate", Duplicate, ""),
+            ("Save preset…", SavePreset, ""),
+            ("Load preset…", LoadPreset, ""),
             ("Move up", Up, ""),
             ("Move down", Down, ""),
             ("Delete track", Delete, "Del"),
@@ -138,6 +142,10 @@ pub(crate) fn track_menu(head: &Response, recording: bool) -> Option<TrackComman
         }
     });
     result
+}
+fn open_button(c: Color32) -> Button<'static> {
+    let text = format!("{}  Open instrument", icon::ARROW_SQUARE_OUT);
+    Button::new(RichText::new(text).color(rgb(22, 24, 28))).fill(c)
 }
 impl Studio {
     pub fn focus_track(&mut self, i: usize) {
@@ -167,6 +175,8 @@ impl Studio {
                 self.push(t)
             }
             Child => self.add_child(i),
+            SavePreset => self.save_preset(i),
+            LoadPreset => self.browse_preset(i),
             Up => self.reorder(i, -1),
             Down => self.reorder(i, 1),
             Delete => self.delete_track(),
@@ -178,92 +188,6 @@ impl Studio {
         t.level = 1.;
         t.clips.clear();
         self.push(t);
-    }
-    pub fn choose_generator(&mut self, ui: &mut Ui, dst: Option<usize>) {
-        let mut preset = None;
-        ui.set_min_width(190.);
-        if ui
-            .key_button(format!("{}   Flux synthesizer", icon::PIANO_KEYS))
-            .on_hover_text("Ready-made sounds with quick controls")
-            .clicked()
-        {
-            let mut slot = crate::native::Kind::Flux.insert();
-            slot.data = crate::native::encode(&crate::native::preset(0));
-            preset = Some((Sound::Keys, 0, "Flux".to_string(), Some(slot)));
-            ui.close_menu();
-        }
-        ui.separator();
-        for (i, label) in [
-            "Prism Keys",
-            "Prism FM",
-            "Prism Pad",
-            "Prism Organ",
-            "Bass",
-            "Pluck",
-            "Kick",
-            "Clap",
-            "Hat",
-        ]
-        .iter()
-        .enumerate()
-        {
-            if ui.key_button(*label).clicked() {
-                let sound = match i {
-                    4 => Sound::Bass,
-                    5 => Sound::Pluck,
-                    6 => Sound::Kick,
-                    7 => Sound::Clap,
-                    8 => Sound::Hat,
-                    _ => Sound::Keys,
-                };
-                preset = Some((
-                    sound,
-                    if i < 4 { i as u8 } else { 0 },
-                    label.to_string(),
-                    None,
-                ));
-                ui.close_menu();
-            }
-        }
-        ui.separator();
-        if ui.key_button("VST3 instrument…").clicked() {
-            ui.close_menu();
-            if let Some(path) = FileDialog::new()
-                .set_directory(r"C:\Program Files\Common Files\VST3")
-                .add_filter("VST3 instrument", &["vst3"])
-                .pick_file()
-            {
-                let hz = self.a.as_ref().map_or(48000, |a| a.hz);
-                match host::Insert::load_role(&path, hz, &[], true) {
-                    Ok(slot) => preset = Some((Sound::Keys, 0, slot.name.clone(), Some(slot))),
-                    Err(e) => self.notice = Some(e),
-                }
-            }
-        }
-        if let Some((sound, patch, name, slot)) = preset {
-            let i = dst.unwrap_or(self.p.tracks.len());
-            if dst.is_none() {
-                self.push(Track::new(sound, i));
-            }
-            self.select(i);
-            let t = &mut self.p.tracks[i];
-            t.sound = sound;
-            t.patch = patch;
-            let flux = slot.as_ref().is_some_and(|s| s.native().is_some());
-            t.instrument = slot;
-            if dst.is_none() {
-                t.name = name;
-            }
-            if t.clips.is_empty() {
-                t.clips.push(Clip::new(0., t.size, 0));
-            }
-            if flux {
-                self.open_panel(i, crate::panels::SYNTH);
-            }
-            self.tab = 1;
-            self.expanded = false;
-            self.changed = true;
-        }
     }
     pub fn replace_sample(&mut self, i: usize, path: PathBuf) {
         let sample = match library::decode(&path, self.p.bpm, 0.) {
@@ -325,7 +249,10 @@ impl Studio {
                     .enumerate()
                 {
                     if j == 2 {
-                        ui.menu_button("Instrument", |ui| self.choose_generator(ui, None));
+                        if ui.key_button("Instrument…").clicked() {
+                            self.choose_instrument(None);
+                            ui.close_menu();
+                        }
                         continue;
                     }
                     if j == 1 && self.p.tracks.is_empty() {
@@ -363,7 +290,7 @@ impl Studio {
             ui.spacing_mut().item_spacing.x = 3.;
             for (i, (glyph, hint, _)) in crate::navigation::TOOLS.into_iter().enumerate() {
                 if button(ui, glyph, self.tool == i, ac)
-                    .on_hover_text(hint)
+                    .on_hover_text(crate::binds::hint(&self.prefs.keys, hint))
                     .clicked()
                 {
                     self.tool = i
@@ -550,7 +477,7 @@ impl Studio {
                 ui.ctx().request_repaint();
             }
         }
-        if self.recording() {
+        if self.taping() {
             if let Some(&v) = visual.get(self.recording_lane) {
                 self.nav.offset.y = self
                     .nav
@@ -1032,7 +959,7 @@ impl Studio {
                 continue;
             }
             let head = ui
-                .interact(rect, ui.id().with(("track-header", i)), Sense::click())
+                .interact(rect, ui.id().with(("track-header", i)), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if head.clicked() || head.secondary_clicked() {
                 self.focus_track(i);
@@ -1285,6 +1212,47 @@ impl Studio {
                 );
             }
         }
+        if let Some(d) = crate::moves::dragged::<crate::moves::TrackDrag>(ui.ctx()) {
+            use crate::moves::Spot;
+            let at = ui.ctx().pointer_interact_pos().unwrap_or_default();
+            let from = d.0;
+            if r.contains(at) && at.y > body.top() && from < n {
+                if at.y > r.bottom() - 26. {
+                    self.nav.offset.y += 8.;
+                    ui.ctx().request_repaint();
+                } else if at.y < r.top() + 44. {
+                    self.nav.offset.y -= 8.;
+                    ui.ctx().request_repaint();
+                }
+                let line = (at.y - body.top() + oy) / row;
+                let over = owners.get(line as usize).copied().filter(|&j| j < n);
+                let spot = match over {
+                    // Automation rows belong to the track above them.
+                    Some(j) => self.p.spot(from, j, (line - visual[j]).min(0.99)),
+                    None => (0..n)
+                        .rev()
+                        .find(|&j| self.p.tracks[j].routing.parent.is_none() && j != from)
+                        .map(Spot::After),
+                };
+                if let Some(spot) = spot {
+                    let (Spot::Before(j) | Spot::After(j) | Spot::Into(j)) = spot;
+                    let mut frame = boxr(o, 0., 26. + visual[j] * row - oy, r.width(), row);
+                    if let Spot::After(_) = spot {
+                        let last = owners
+                            .iter()
+                            .rposition(|&k| k < n && (k == j || self.p.root(k) == j))
+                            .unwrap_or(visual[j] as usize);
+                        frame.max.y = o.y + 26. + (last + 1) as f32 * row - oy;
+                    }
+                    let clip = Rect::from_min_max(o + vec2(0., 26.), r.max);
+                    crate::moves::mark(&ui.painter_at(clip), frame, spot, false, ac);
+                    if ui.input(|i| i.pointer.any_released()) {
+                        self.place_track(from, spot);
+                        return;
+                    }
+                }
+            }
+        }
         if let Some(x) = b.dnd_release_payload::<PathBuf>() {
             drop = Some((*x).clone())
         }
@@ -1431,19 +1399,23 @@ impl Studio {
                 });
             let live = t.instrument.as_ref().and_then(|s| s.live.clone());
             let flux = t.instrument.as_ref().is_some_and(|s| s.native().is_some());
-            ui.menu_button(format!("{current} {}",icon::CARET_DOWN), |ui| {
-                self.choose_generator(ui, Some(self.sel))
-            });
-            if flux && ui.key_button("Open").clicked() {
+            if ui
+                .key_button(format!("{current} {}", icon::CARET_DOWN))
+                .on_hover_text("Change the instrument of this channel")
+                .clicked()
+            {
+                self.choose_instrument(Some(self.sel));
+            }
+            if flux && ui.add(open_button(ac)).clicked() {
                 self.open_panel(self.sel, crate::panels::SYNTH);
             }
             if let Some(live) = live {
-                if ui.key_button("Open").clicked() {
-                    self.fx.window = None;
-                    match host::Editor::open(live) {
-                        Ok(editor) => self.fx.window = Some(editor),
-                        Err(e) => self.notice = Some(e),
-                    }
+                let _ = live;
+                if ui.add(open_button(ac)).clicked() {
+                    // Raises the open window, or restarts a plugin that stopped.
+                    self.fx.editing = Some((self.sel, crate::panels::SYNTH));
+                    self.fx.original = true;
+                    self.fx.search.clear();
                 }
                 if ui
                     .key_button("Parameters")
@@ -1468,6 +1440,7 @@ impl Studio {
         if self.pat != old_pat && self.pattern_mode {
             self.sync = true
         }
+        crate::panels::enter(ui, "lower", self.tab, 0.);
         match self.tab {
             0 => self.rack(ui),
             1 if none => {
@@ -1476,9 +1449,12 @@ impl Studio {
                     ui.label(RichText::new(icon::PIANO_KEYS).size(28.).color(ac));
                     ui.label(RichText::new("Add a synthesizer to write notes").size(17.));
                     ui.add_space(6.);
-                    ui.menu_button(format!("{}   Add synthesizer", icon::PLUS), |ui| {
-                        self.choose_generator(ui, None)
-                    });
+                    if ui
+                        .key_button(format!("{}   Add instrument", icon::PLUS))
+                        .clicked()
+                    {
+                        self.choose_instrument(None);
+                    }
                 });
             }
             1 => self.piano(ui),

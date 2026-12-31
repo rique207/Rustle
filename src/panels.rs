@@ -5,7 +5,7 @@ use crate::ui::{rgb, sub, StudioButton as _, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2 as PI_2, TAU};
 
 // Slot index used for a track's instrument.
 pub use crate::automation::SYNTH;
@@ -35,6 +35,17 @@ pub fn icon_of(kind: Kind) -> &'static str {
         Kind::Reverb => icon::WAVES,
         Kind::Chorus => icon::USERS_THREE,
         Kind::Flux => icon::PIANO_KEYS,
+        Kind::Opto => icon::LIGHTBULB,
+        Kind::Fet => icon::LIGHTNING,
+        Kind::Glue => icon::STACK,
+        Kind::TubeEq => icon::SLIDERS_HORIZONTAL,
+        Kind::Warp => icon::CLOCK_COUNTER_CLOCKWISE,
+        Kind::Tape => icon::CASSETTE_TAPE,
+        Kind::Deess => icon::MICROPHONE,
+        Kind::Gate => icon::DOOR,
+        Kind::Width => icon::ARROWS_OUT_LINE_HORIZONTAL,
+        Kind::Crush => icon::GAME_CONTROLLER,
+        Kind::Phaser => icon::SPIRAL,
     }
 }
 pub fn tint(kind: Kind) -> Color32 {
@@ -49,7 +60,47 @@ pub fn tint(kind: Kind) -> Color32 {
         Kind::Reverb => 3,
         Kind::Chorus => 4,
         Kind::Flux => 0,
+        Kind::Opto => 2,
+        Kind::Fet => 4,
+        Kind::Glue => 3,
+        Kind::TubeEq => 0,
+        Kind::Tape => 1,
+        Kind::Deess => 5,
+        Kind::Gate => 6,
+        Kind::Width => 4,
+        Kind::Crush => 7,
+        Kind::Phaser => 3,
+        Kind::Warp => 6,
     }]
+}
+
+// Length of every animation: 1 is normal, 0 turns them off.
+pub fn motion(ctx: &Context) -> f32 {
+    ctx.data(|d| d.get_temp(Id::new("motion"))).unwrap_or(1.)
+}
+pub fn set_motion(ctx: &Context, choice: usize) {
+    let speed = [1f32, 0.5, 0.][choice.min(2)];
+    if speed != motion(ctx) {
+        ctx.data_mut(|d| d.insert_temp(Id::new("motion"), speed));
+        ctx.all_styles_mut(|s| s.animation_time = 0.1 * speed);
+    }
+}
+// Fades and slides a page in whenever its key changes.
+pub fn enter(ui: &mut Ui, id: &str, key: usize, slide: f32) {
+    let time = 0.2 * motion(ui.ctx()) as f64;
+    let now = ui.input(|i| i.time);
+    let id = Id::new(("enter", id));
+    let (last, since) = ui
+        .data(|d| d.get_temp::<(usize, f64)>(id))
+        .unwrap_or((key, f64::MIN));
+    let since = if last == key { since } else { now };
+    ui.data_mut(|d| d.insert_temp(id, (key, since)));
+    if now - since < time {
+        let u = 1. - (1. - ((now - since) / time) as f32).powi(3);
+        ui.multiply_opacity(u);
+        ui.add_space(slide * (1. - u));
+        ui.ctx().request_repaint();
+    }
 }
 
 // Windows, menus and popups grow into place. One pass covers all of them, so new
@@ -58,6 +109,7 @@ pub fn pop(ctx: &Context) {
     let now = ctx.input(|i| i.time);
     let frame = ctx.cumulative_pass_nr();
     let id = Id::new("pop-in");
+    let speed = motion(ctx) as f64;
     let mut seen: HashMap<LayerId, (f64, u64)> =
         ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
     let layers: Vec<_> = ctx.memory(|m| {
@@ -74,16 +126,28 @@ pub fn pop(ctx: &Context) {
             *start = now;
         }
         *last = frame;
-        let u = ((now - *start) / 0.18).clamp(0., 1.) as f32;
-        let ease = 1. - (1. - u).powi(3);
         let menu = layer.order == Order::Foreground;
-        let scale = if u >= 1. {
-            1.
-        } else if menu {
-            0.96 + 0.04 * ease
+        let time = speed * if menu { 0.13 } else { 0.24 };
+        let u = if time > 0. {
+            ((now - *start) / time).clamp(0., 1.) as f32
         } else {
-            0.92 + 0.08 * ease
+            1.
         };
+        let ease = 1. - (1. - u).powi(3);
+        // Windows rise, pass their final size by a hair and settle. Menus unroll from the corner.
+        let spring = 1. + 2.2 * (u - 1.).powi(3) + 1.2 * (u - 1.).powi(2);
+        let life: f32 = ctx
+            .data(|d| d.get_temp(layer.id.with("shrink")))
+            .unwrap_or(1.);
+        let (scale, slide) = if menu {
+            (0.9 + 0.1 * ease, -7. * (1. - ease))
+        } else {
+            (
+                (0.86 + 0.14 * spring) * (0.93 + 0.07 * life),
+                26. * (1. - ease) + 12. * (1. - life),
+            )
+        };
+        let scale = if u >= 1. && life >= 1. { 1. } else { scale };
         let pivot = if menu {
             rect.left_top()
         } else {
@@ -91,7 +155,10 @@ pub fn pop(ctx: &Context) {
         };
         ctx.set_transform_layer(
             layer,
-            emath::TSTransform::new(pivot.to_vec2() * (1. - scale), scale),
+            emath::TSTransform::new(
+                pivot.to_vec2() * (1. - scale) + vec2(0., slide),
+                scale,
+            ),
         );
         if u < 1. {
             ctx.request_repaint();
@@ -337,7 +404,19 @@ impl View<'_> {
     }
 
     fn eq(&mut self, ui: &mut Ui) {
-        let (r, b, p) = canvas(ui, 640., 250.);
+        use native::eq::{self, BANDS};
+        self.tabs(ui, eq::MODE, 220.);
+        ui.add_space(4.);
+        let advanced = eq::advanced(self.v);
+        let (width, height) = if advanced {
+            (
+                880f32.min(ui.ctx().screen_rect().width() - 90.),
+                (ui.ctx().screen_rect().height() - 400.).clamp(230., 340.),
+            )
+        } else {
+            (640., 250.)
+        };
+        let (r, b, p) = canvas(ui, width, height);
         let x_of = |hz: f32| r.left() + (hz / 20.).ln() / 1000f32.ln() * r.width();
         let hz_of = |x: f32| 20. * 1000f32.powf(((x - r.left()) / r.width()).clamp(0., 1.));
         let y_of = |db: f32| r.center().y - db / 20. * r.height() * 0.5;
@@ -353,7 +432,7 @@ impl View<'_> {
                     format!("{hz}")
                 },
                 FontId::proportional(10.),
-                sub(ui).gamma_multiply(0.75),
+                rgb(150, 158, 170).gamma_multiply(0.75),
             );
         }
         for db in [-12., -6., 0., 6., 12.] {
@@ -367,7 +446,7 @@ impl View<'_> {
                 Align2::RIGHT_BOTTOM,
                 format!("{db:+.0}"),
                 FontId::proportional(10.),
-                sub(ui).gamma_multiply(0.75),
+                rgb(150, 158, 170).gamma_multiply(0.75),
             );
         }
         let bins = spectrum(&self.scope.read());
@@ -390,70 +469,127 @@ impl View<'_> {
             })
             .collect();
         fill_under(&p, &points, r.bottom(), self.c.gamma_multiply(0.22));
-        let curve: Vec<_> = (0..=240)
-            .map(|k| {
-                let x = r.left() + k as f32 / 240. * r.width();
-                pos2(
-                    x,
-                    y_of(native::eq_curve(self.v, hz_of(x), self.hz)).clamp(r.top(), r.bottom()),
-                )
-            })
-            .collect();
-        fill_under(&p, &curve, y_of(0.), self.c.gamma_multiply(0.10));
-        p.add(Shape::line(curve, (2.2, self.c)));
+
+        let color = |i: usize| PAL[[7, 0, 2, 6, 4, 3, 5, 1][i % 8]];
+        let live: [f32; BANDS] =
+            std::array::from_fn(|i| f32::from_bits(self.scope.bands[i].load(Relaxed)));
+        let shape = |v: &[f32], i: usize| v[eq::core(i)] as usize;
+        let node = |v: &[f32], i: usize| {
+            let c = eq::core(i);
+            let flat = (3..=5).contains(&shape(v, i));
+            pos2(x_of(v[c + 1]), y_of(if flat { 0. } else { v[c + 2] }))
+        };
         let id = b.id.with("band");
         let mut band = ui
             .data(|d| d.get_temp::<usize>(id))
             .unwrap_or(3)
-            .min(6);
-        let node = |v: &[f32], i: usize| {
-            let cut = v[i * 4] >= 3.;
-            pos2(
-                x_of(v[i * 4 + 1]),
-                y_of(if cut { 0. } else { v[i * 4 + 2] }),
-            )
-        };
+            .min(BANDS - 1);
+        if !eq::is_on(self.v, band) {
+            band = (0..BANDS).find(|&i| eq::is_on(self.v, i)).unwrap_or(band);
+        }
+        let mut near = None;
         if let Some(pos) = b.hover_pos().or(b.interact_pointer_pos()) {
-            let near = (0..7)
-                .min_by(|a, z| {
-                    node(self.v, *a)
-                        .distance(pos)
-                        .total_cmp(&node(self.v, *z).distance(pos))
-                })
-                .unwrap();
-            let close = node(self.v, near).distance(pos) < 22.;
-            if ui.input(|i| i.pointer.any_pressed()) && close {
-                band = near;
+            near = (0..BANDS)
+                .filter(|&i| eq::is_on(self.v, i))
+                .map(|i| (i, node(self.v, i).distance(pos)))
+                .filter(|v| v.1 < 22.)
+                .min_by(|a, z| a.1.total_cmp(&z.1))
+                .map(|v| v.0);
+            if let (true, Some(i)) = (ui.input(|i| i.pointer.any_pressed()), near) {
+                band = i;
             }
-            if b.dragged() {
-                self.v[band * 4 + 1] = self.spec[band * 4 + 1].value(
-                    self.spec[band * 4 + 1].normal(hz_of(pos.x)),
-                );
-                if self.v[band * 4] < 3. {
-                    let db = (r.center().y - pos.y) / (r.height() * 0.5) * 20.;
-                    self.v[band * 4 + 2] =
-                        if db.abs() < 0.35 { 0. } else { db.clamp(-18., 18.) };
+            let grabbed = id.with("grab");
+            if b.drag_started() {
+                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                let hit = !advanced || node(self.v, band).distance(start) < 24.;
+                ui.data_mut(|d| d.insert_temp(grabbed, hit));
+            }
+            let c = eq::core(band);
+            let on = eq::is_on(self.v, band);
+            if b.dragged_by(PointerButton::Primary)
+                && on
+                && ui.data(|d| d.get_temp(grabbed)).unwrap_or(true)
+            {
+                if advanced && ui.input(|i| i.modifiers.alt) {
+                    // Alt sets how far the band may move by itself.
+                    let m = eq::more(band) + eq::RANGE;
+                    let d = b.drag_delta().y / (r.height() * 0.5) * 20.;
+                    self.v[m] = (self.v[m] - d).clamp(-24., 24.);
+                } else {
+                    self.v[c + 1] = self.spec[c + 1].value(self.spec[c + 1].normal(hz_of(pos.x)));
+                    if !(3..=5).contains(&shape(self.v, band)) {
+                        let db = (r.center().y - pos.y) / (r.height() * 0.5) * 20.;
+                        self.v[c + 2] = if db.abs() < 0.35 { 0. } else { db.clamp(-18., 18.) };
+                    }
                 }
                 self.act = Act::Changed;
             }
-            if b.double_clicked() && close {
-                self.v[band * 4 + 2] = 0.;
-                self.act = Act::Changed;
+            if b.double_clicked() {
+                if let Some(i) = near {
+                    self.v[eq::core(i) + 2] = 0.;
+                    self.act = Act::Changed;
+                } else if advanced {
+                    if let Some(i) = (0..BANDS).find(|&i| !eq::is_on(self.v, i)) {
+                        self.add_band(i, hz_of(pos.x), (r.center().y - pos.y) / r.height() * 40.);
+                        band = i;
+                    }
+                }
             }
             let (_, wheel) = crate::navigation::wheel(ui);
-            if wheel != 0. {
-                let q = &mut self.v[band * 4 + 3];
+            if wheel != 0. && on {
+                let q = &mut self.v[c + 3];
                 *q = (*q * 1.15f32.powf(wheel)).clamp(0.2, 12.);
                 self.act = Act::Changed;
             }
         }
-        for i in 0..7 {
-            let at = node(self.v, i).clamp(r.min + vec2(9., 9.), r.max - vec2(9., 9.));
-            let c = PAL[[7, 0, 2, 6, 4, 3, 5][i]];
+        if b.secondary_clicked() {
+            if let (true, Some(i)) = (advanced, near) {
+                self.v[eq::more(i) + eq::ON] = 0.;
+                self.act = Act::Changed;
+            }
+        }
+        let line = |f: &dyn Fn(f32) -> f32| {
+            (0..=240)
+                .map(|k| {
+                    let x = r.left() + k as f32 / 240. * r.width();
+                    pos2(x, y_of(f(hz_of(x))).clamp(r.top(), r.bottom()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let (v, sr) = (&*self.v, self.hz);
+        if advanced && eq::is_on(v, band) {
+            // The selected band alone, and how far its dynamics can take it.
+            let c = color(band);
+            let own = line(&|hz| eq::band_curve(v, band, 0., hz, sr));
+            fill_under(&p, &own, y_of(0.), c.gamma_multiply(0.2));
+            let range = v[eq::more(band) + eq::RANGE];
+            if range.abs() > 0.05 && !(3..=5).contains(&shape(v, band)) {
+                let far = line(&|hz| eq::band_curve(v, band, range, hz, sr));
+                p.extend(Shape::dashed_line(&far, Stroke::new(1.3f32, c.gamma_multiply(0.8)), 4., 4.));
+            }
+        }
+        let still = line(&|hz| eq::curve(v, &[0.; BANDS], hz, sr));
+        fill_under(&p, &still, y_of(0.), self.c.gamma_multiply(0.10));
+        if advanced && live.iter().any(|d| d.abs() > 0.05) {
+            p.add(Shape::line(still, (1.2, self.c.gamma_multiply(0.45))));
+            let now = line(&|hz| eq::curve(v, &live, hz, sr));
+            p.add(Shape::line(now, (2.2, self.c)));
+        } else {
+            p.add(Shape::line(still, (2.2, self.c)));
+        }
+        for i in (0..BANDS).filter(|&i| eq::is_on(v, i)) {
+            let at = node(v, i).clamp(r.min + vec2(9., 9.), r.max - vec2(9., 9.));
+            let c = color(i);
             let t = ui
                 .ctx()
                 .animate_bool_with_time(id.with(i), band == i, 0.14);
             p.circle_filled(at, 15. * t, c.gamma_multiply(0.22));
+            if advanced && v[eq::more(i) + eq::RANGE].abs() > 0.05 {
+                // A ring marks a dynamic band. It fills with the movement.
+                let u = (live[i] / 24.).clamp(-1., 1.);
+                p.circle_stroke(at, 12.5, (1.5, c.gamma_multiply(0.55)));
+                arc(&p, at, 12.5, -PI_2, -PI_2 + u * TAU, Stroke::new(3f32, rgb(240, 244, 250)));
+            }
             p.circle_filled(at, 8.5 + t, c);
             p.text(
                 at,
@@ -465,20 +601,131 @@ impl View<'_> {
         }
         ui.data_mut(|d| d.insert_temp(id, band));
         ui.add_space(6.);
+        let c = eq::core(band);
+        if !advanced {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(196.);
+                    ui.add_space(12.);
+                    ui.label(RichText::new(format!("Band {}", band + 1)).size(16.).strong());
+                    self.pick(ui, c);
+                    ui.weak("Drag a point   ·   Wheel for Q");
+                });
+                self.knob(ui, c + 1, "Frequency", 42.);
+                self.knob(ui, c + 2, "Gain", 42.);
+                self.knob(ui, c + 3, "Q", 42.);
+                ui.add_space(24.);
+                self.knob(ui, 28, "Output", 42.);
+            });
+            return;
+        }
+        let m = eq::more(band);
+        let some = eq::is_on(self.v, band);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(196.);
-                ui.add_space(12.);
-                ui.label(RichText::new(format!("Band {}", band + 1)).size(16.).strong());
-                self.pick(ui, band * 4);
-                ui.weak("Drag a point   ·   Wheel for Q");
+                ui.set_width(212.);
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    let title = if some {
+                        format!("Band {}", band + 1)
+                    } else {
+                        "No bands".into()
+                    };
+                    ui.label(RichText::new(title).size(16.).strong().color(color(band)));
+                    let full = (0..BANDS).all(|i| eq::is_on(self.v, i));
+                    if ui
+                        .enabled_button(!full, Button::new(icon::PLUS))
+                        .on_hover_text("Add a band  ·  Or double-click the graph")
+                        .clicked()
+                    {
+                        if let Some(i) = (0..BANDS).find(|&i| !eq::is_on(self.v, i)) {
+                            self.add_band(i, 1000., 0.);
+                            ui.data_mut(|d| d.insert_temp(id, i));
+                        }
+                    }
+                    if ui
+                        .enabled_button(some, Button::new(icon::TRASH))
+                        .on_hover_text("Remove this band  ·  Or right-click its point")
+                        .clicked()
+                    {
+                        self.v[m + eq::ON] = 0.;
+                        self.act = Act::Changed;
+                    }
+                    let ear = ui
+                        .enabled_button(some, Button::new(icon::HEADPHONES))
+                        .on_hover_text("Hold to hear only this band");
+                    let heard = if ear.is_pointer_button_down_on() {
+                        band as f32 + 1.
+                    } else {
+                        0.
+                    };
+                    if self.v[eq::LISTEN] != heard {
+                        self.v[eq::LISTEN] = heard;
+                        self.act = Act::Changed;
+                    }
+                });
+                ui.add_enabled_ui(some, |ui| {
+                    ui.horizontal(|ui| {
+                        self.pick(ui, c);
+                        if matches!(shape(self.v, band), 3 | 4) {
+                            self.pick(ui, m + eq::SLOPE);
+                        }
+                    });
+                    ui.horizontal(|ui| self.pick(ui, m + eq::PLACE));
+                });
             });
-            self.knob(ui, band * 4 + 1, "Frequency", 42.);
-            self.knob(ui, band * 4 + 2, "Gain", 42.);
-            self.knob(ui, band * 4 + 3, "Q", 42.);
-            ui.add_space(24.);
+            // One row for all, so every knob sits at the same height.
+            let can = some && !(3..=5).contains(&shape(self.v, band));
+            let on = can && self.v[m + eq::RANGE].abs() > 0.05;
+            let own = on && self.v[m + eq::FOLLOW] < 0.5;
+            for (i, name, active) in [
+                (c + 1, "Frequency", some),
+                (c + 2, "Gain", some),
+                (c + 3, "Q", some),
+                (m + eq::RANGE, "Dynamic", can),
+                (m + eq::THRESHOLD, "Threshold", own),
+                (m + eq::ATTACK, "Attack", on),
+                (m + eq::RELEASE, "Release", on),
+            ] {
+                ui.scope(|ui| {
+                    if !active {
+                        ui.disable();
+                    }
+                    self.knob(ui, i, name, 42.)
+                });
+            }
             self.knob(ui, 28, "Output", 42.);
         });
+        ui.horizontal(|ui| {
+            for (i, text, hint) in [
+                (
+                    m + eq::FOLLOW,
+                    "Automatic threshold",
+                    "The band reacts to what stands out from its usual level",
+                ),
+                (eq::AUTO, "Auto gain", "Keeps the loudness while you equalize"),
+            ] {
+                let mut on = self.v[i] > 0.5;
+                if ui.checkbox(&mut on, text).on_hover_text(hint).changed() {
+                    self.v[i] = on as u8 as f32;
+                    self.act = Act::Changed;
+                }
+            }
+            ui.weak("Double-click: new band  ·  Alt + drag: dynamic  ·  Wheel: Q");
+        });
+    }
+    fn add_band(&mut self, i: usize, hz: f32, gain: f32) {
+        use native::eq;
+        let (c, m) = (eq::core(i), eq::more(i));
+        for k in (c..c + 4).chain(m..m + 8) {
+            self.v[k] = self.spec[k].default;
+        }
+        self.v[c] = 0.;
+        self.v[c + 1] = hz;
+        self.v[c + 2] = if gain.abs() < 0.8 { 0. } else { gain.clamp(-18., 18.) };
+        self.v[c + 3] = 1.;
+        self.v[m + eq::ON] = 1.;
+        self.act = Act::Changed;
     }
     // Moving picture of the signal with gain reduction hanging from the top.
     fn history(&mut self, ui: &mut Ui, w: f32, h: f32, ceiling: Option<f32>) {
@@ -681,7 +928,11 @@ impl View<'_> {
                             self.pick(ui, 1);
                         });
                     });
-                    self.knobs(ui, &[(2, "Retune"), (3, "Amount"), (4, "Shift")], 50.);
+                    self.knobs(
+                        ui,
+                        &[(2, "Retune"), (3, "Amount"), (5, "Keep vibrato"), (4, "Shift")],
+                        46.,
+                    );
                 });
             }
             Kind::Delay => {
@@ -815,7 +1066,261 @@ impl View<'_> {
                 );
             }
             Kind::Flux => {}
+            Kind::Warp => self.warp(ui),
+            _ => {
+                match kind {
+                    Kind::Opto | Kind::Fet | Kind::Glue => self.needle(ui, 400., 120.),
+                    Kind::Deess | Kind::Gate => self.history(ui, 400., 120., None),
+                    Kind::TubeEq => self.tube(ui, 520., 130.),
+                    _ => self.wave(ui, 400., 90.),
+                }
+                ui.add_space(8.);
+                let (mut turns, mut lists) = (vec![], vec![]);
+                for (i, p) in self.spec.iter().enumerate() {
+                    if matches!(p.scale, Scale::Choice(_)) {
+                        lists.push(i);
+                    } else {
+                        turns.push((i, p.name));
+                    }
+                }
+                let width = if kind == Kind::TubeEq { 520. } else { 400. };
+                for i in lists {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [96., 27.],
+                            Label::new(RichText::new(self.spec[i].name).color(sub(ui))),
+                        );
+                        self.tabs(ui, i, width - 104.);
+                    });
+                }
+                ui.add_space(6.);
+                let size = (width / turns.len() as f32 - 36.).clamp(38., 62.);
+                ui.horizontal(|ui| {
+                    let used = turns.len() as f32 * (size + 34.);
+                    ui.add_space(((width - used) / 2.).max(0.));
+                    self.knobs(ui, &turns, size);
+                });
+            }
         }
+    }
+    // Needle that rests at zero and falls back by the amount of gain taken away.
+    fn needle(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let (r, b, p) = canvas(ui, w, h);
+        let pull = ui
+            .ctx()
+            .animate_value_with_time(b.id.with("needle"), self.level().clamp(-24., 0.), 0.09);
+        let hub = pos2(r.center().x, r.bottom() + 74.);
+        let turn = |db: f32| -PI_2 + 0.72 * (1. - 2. * (-db / 24f32).powf(0.62));
+        let reach = h + 36.;
+        crate::ui::wash(
+            &p,
+            r.shrink(3.),
+            self.c.gamma_multiply(0.20),
+            self.c.gamma_multiply(0.05),
+        );
+        let ink = rgb(226, 230, 238);
+        for db in [0., 1., 3., 5., 7., 10., 15., 20.] {
+            let a = turn(-db);
+            p.line_segment(
+                [hub + Vec2::angled(a) * reach, hub + Vec2::angled(a) * (reach + 9.)],
+                (1.6, ink.gamma_multiply(0.7)),
+            );
+            p.text(
+                hub + Vec2::angled(a) * (reach + 19.),
+                Align2::CENTER_CENTER,
+                format!("{db}"),
+                FontId::proportional(11.),
+                ink.gamma_multiply(0.75),
+            );
+        }
+        let a = turn(pull);
+        arc(&p, hub, reach, turn(-20.), turn(0.), Stroke::new(1.4f32, ink.gamma_multiply(0.45)));
+        arc(&p, hub, reach - 5., a, turn(0.), Stroke::new(4f32, self.c));
+        p.line_segment([hub, hub + Vec2::angled(a) * (reach + 4.)], (2., ink));
+        p.text(
+            r.left_bottom() + vec2(10., -8.),
+            Align2::LEFT_BOTTOM,
+            format!("{:.1} dB", self.level().min(0.)),
+            FontId::proportional(13.),
+            ink,
+        );
+    }
+    fn warp(&mut self, ui: &mut Ui) {
+        use native::warp::{self, CELLS, LEVELS, REACH, TIMES};
+        let id = ui.id().with("slope");
+        let mut slope = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            self.tabs(ui, warp::LENGTH, 170.);
+            ui.add_space(12.);
+            ui.choice(&mut slope, false, "Steps")
+                .on_hover_text("Drag draws one level per step");
+            ui.choice(&mut slope, true, "Ramps")
+                .on_hover_text("Drag draws lines between steps");
+            ui.weak("Drag to draw  ·  Right-drag to erase  ·  Shift: fine");
+        });
+        ui.data_mut(|d| d.insert_temp(id, slope));
+        let cells = warp::length(self.v);
+        let now = self.level();
+        for (volume, title, list) in [
+            (false, "Time", &TIMES[..]),
+            (true, "Volume", &LEVELS[..]),
+        ] {
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(740.);
+                ui.spacing_mut().item_spacing.x = 3.;
+                ui.label(RichText::new(title).strong());
+                ui.add_space(4.);
+                for (name, curve) in list {
+                    let place = if volume { warp::level } else { warp::time };
+                    let mut same = self.v.clone();
+                    warp::fill(&mut same, place, *curve);
+                    let on = same == *self.v;
+                    if ui.tab_button(on, RichText::new(*name).size(12.)).clicked() {
+                        *self.v = same;
+                        self.act = Act::Changed;
+                    }
+                }
+            });
+            let (r, b, p) = canvas(ui, 740., if volume { 100. } else { 130. });
+            let b = b.on_hover_cursor(CursorIcon::Crosshair);
+            let first = |k: usize| if volume { warp::level(k) } else { warp::time(k) };
+            // Time runs down: the lower the line, the older the sound.
+            let max = if volume { 1. } else { REACH };
+            let w = r.width() / cells as f32;
+            let y_of = |v: f32| {
+                let u = if volume { 1. - v } else { v / max };
+                r.top() + 6. + u * (r.height() - 12.)
+            };
+            let down = ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
+            if b.is_pointer_button_down_on() || b.dragged() {
+                if let Some(pos) = b.interact_pointer_pos() {
+                    let before = pos - ui.input(|i| i.pointer.delta());
+                    let cell = |x: f32| (((x - r.left()) / w).max(0.) as usize).min(cells - 1);
+                    let (from, to) = (cell(before.x), cell(pos.x));
+                    let fresh = ui.input(|i| i.pointer.any_pressed());
+                    let from = if fresh { to } else { from };
+                    let u = ((pos.y - r.top() - 6.) / (r.height() - 12.)).clamp(0., 1.);
+                    let mut value = if volume { 1. - u } else { u * max };
+                    if !ui.input(|i| i.modifiers.shift) {
+                        value = if volume { (value * 20.).round() / 20. } else { value.round() };
+                    }
+                    if down.1 {
+                        value = if volume { 1. } else { 0. };
+                    }
+                    if down.0 || down.1 {
+                        for k in from.min(to)..=from.max(to) {
+                            let i = first(k);
+                            if slope && !down.1 {
+                                self.v[i + 1] = value;
+                                if k + 1 < cells {
+                                    self.v[first(k + 1)] = value;
+                                }
+                            } else {
+                                self.v[i] = value;
+                                self.v[i + 1] = value;
+                            }
+                            if cells == 16 {
+                                // The hidden second bar stays equal to the first.
+                                for d in 0..2 {
+                                    self.v[first(k + CELLS / 2) + d] = self.v[i + d];
+                                }
+                                if k + 1 < cells {
+                                    self.v[first(k + 1 + CELLS / 2)] = self.v[first(k + 1)];
+                                }
+                            }
+                        }
+                        self.act = Act::Changed;
+                    }
+                }
+            }
+            for k in 0..=cells {
+                let soft = if k % 4 == 0 { 30 } else { 11 };
+                p.vline(r.left() + k as f32 * w, r.y_range(), (1., Color32::from_white_alpha(soft)));
+            }
+            for k in 1..4 {
+                let y = y_of(max * k as f32 / 4.);
+                p.hline(r.x_range(), y, (1., Color32::from_white_alpha(11)));
+            }
+            let base = y_of(0.);
+            for k in 0..cells {
+                let x = r.left() + k as f32 * w;
+                let i = first(k);
+                let line = [
+                    pos2(x, y_of(self.v[i])),
+                    pos2(x + w, y_of(self.v[i + 1])),
+                ];
+                fill_under(&p, &line, base, self.c.gamma_multiply(0.28));
+                p.line_segment(line, (2.4, self.c));
+                if k > 0 {
+                    let last = y_of(self.v[first(k - 1) + 1]);
+                    if (last - line[0].y).abs() > 1. {
+                        p.vline(x, Rangef::new(last.min(line[0].y), last.max(line[0].y)), (1.2, self.c.gamma_multiply(0.5)));
+                    }
+                }
+            }
+            let head = r.left() + (now % cells as f32) * w;
+            p.vline(head, r.y_range(), (1.6, rgb(240, 244, 250)));
+            if let Some(pos) = b.hover_pos() {
+                let k = (((pos.x - r.left()) / w).max(0.) as usize).min(cells - 1);
+                let v = self.v[first(k)];
+                let text = if volume {
+                    format!("{:.0}%", v * 100.)
+                } else if v == 0. {
+                    "Now".into()
+                } else {
+                    format!("{v:.1} steps back")
+                };
+                p.text(
+                    r.right_top() + vec2(-8., 7.),
+                    Align2::RIGHT_TOP,
+                    text,
+                    FontId::proportional(12.),
+                    rgb(226, 230, 238),
+                );
+            }
+        }
+        ui.add_space(6.);
+        self.knob(ui, warp::SMOOTH, "Smooth", 42.);
+    }
+    fn tube(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let (r, _, p) = canvas(ui, w, h);
+        let x_of = |hz: f32| r.left() + (hz / 20.).ln() / 1000f32.ln() * r.width();
+        for hz in [100., 1000., 10000.] {
+            p.vline(x_of(hz), r.y_range(), (1., Color32::from_white_alpha(14)));
+        }
+        p.hline(r.x_range(), r.center().y, (1., Color32::from_white_alpha(24)));
+        let line: Vec<_> = (0..=130)
+            .map(|k| {
+                let u = k as f32 / 130.;
+                let db = native::tube_curve(self.v, 20. * 1000f32.powf(u), self.hz);
+                pos2(
+                    r.left() + u * r.width(),
+                    (r.center().y - db / 20. * r.height() * 0.5).clamp(r.top(), r.bottom()),
+                )
+            })
+            .collect();
+        fill_under(&p, &line, r.center().y, self.c.gamma_multiply(0.16));
+        p.add(Shape::line(line, (2.4, self.c)));
+    }
+    fn wave(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let (r, _, p) = canvas(ui, w, h);
+        let x = self.scope.read();
+        let start = (1..SCOPE - 900)
+            .find(|&i| x[i - 1] <= 0. && x[i] > 0.)
+            .unwrap_or(0);
+        p.hline(r.x_range(), r.center().y, (1., Color32::from_white_alpha(18)));
+        p.add(Shape::line(
+            (0..=400)
+                .map(|k| {
+                    pos2(
+                        r.left() + k as f32 / 400. * r.width(),
+                        r.center().y - x[start + k * 2].clamp(-1., 1.) * r.height() * 0.45,
+                    )
+                })
+                .collect(),
+            (2., self.c),
+        ));
     }
     fn flux(&mut self, ui: &mut Ui, group: &mut String, page: &mut usize, key: &mut Option<u8>) -> Vec<(u8, u8)> {
         let mut notes = vec![];
@@ -1008,14 +1513,56 @@ impl Studio {
         self.fx.panels.open.retain(|p| *p != (track, slot));
         self.fx.panels.open.push((track, slot));
     }
+    // Lets one effect on a track follow another track.
+    pub fn set_sidechain(&mut self, i: usize, j: usize, from: Option<usize>) {
+        let shared = self.p.tracks[i].inserts.iter().enumerate().any(|(k, s)| {
+            let on = |kind: Kind| kind.sidechain().is_some_and(|p| kind.values(&s.data)[p] > 0.5);
+            k != j && s.native().is_some_and(on)
+        });
+        if let Some(src) = from {
+            if !self.p.route(src, i, 3) {
+                self.notice =
+                    Some("That track already receives sound from this one, so it cannot drive it.".into());
+                return;
+            }
+        }
+        if !shared {
+            for (k, t) in self.p.tracks.iter_mut().enumerate() {
+                if Some(k) != from {
+                    t.routing.sends.retain(|e| e.0 != i || !e.2);
+                }
+            }
+        }
+        if let Some(slot) = self.p.tracks[i].inserts.get_mut(j) {
+            if let Some((kind, p)) = slot.native().and_then(|k| Some((k, k.sidechain()?))) {
+                let mut v = kind.values(&slot.data);
+                v[p] = from.is_some() as u8 as f32;
+                slot.data = native::encode(&v);
+            }
+        }
+        self.changed = true;
+    }
     pub fn native_panels(&mut self, ctx: &Context) {
         let hz = self.a.as_ref().map_or(48000, |a| a.hz) as f32;
 
         let bpm = self.p.bpm;
         let mut closed = vec![];
         let mut automate = None;
+        let mut route = None;
         for (n, at) in self.fx.panels.open.clone().into_iter().enumerate() {
             let (i, j) = at;
+            // Tracks that can drive a sidechain here, and the ones that already do.
+            let sources: Vec<(usize, String, bool)> = self
+                .p
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(k, t)| *k != i && t.routing.parent != Some(i))
+                .map(|(k, t)| {
+                    let on = t.routing.sends.iter().any(|e| e.0 == i && e.2);
+                    (k, t.name.clone(), on)
+                })
+                .collect();
             let owner = self.p.channel_mut(i).and_then(|t| {
                 let name = t.name.clone();
                 t.slot_mut(j).map(|s| (name, s))
@@ -1064,12 +1611,58 @@ impl Studio {
                         }
                     }
                     ui.weak(kind.info().2);
+                    let starts = native::starts(kind);
+                    if !starts.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.menu_button(format!("Presets {}", icon::CARET_DOWN), |ui| {
+                                for (name, set) in starts {
+                                    if ui.key_button(*name).clicked() {
+                                        for &(i, v) in *set {
+                                            view.v[i] = v;
+                                        }
+                                        view.act = Act::Changed;
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        });
+                    }
                 });
                 ui.add_space(4.);
                 if kind == Kind::Flux {
                     played = view.flux(ui, &mut panels.group, &mut panels.page, &mut panels.key);
                 } else {
                     ui.push_id("body", |ui| view.show(ui, kind));
+                    if let Some(k) = kind.sidechain().filter(|_| i != usize::MAX) {
+                        let on = view.v[k] > 0.5;
+                        let from = sources.iter().find(|s| on && s.2);
+                        ui.add_space(8.);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::PLUGS_CONNECTED).size(16.).color(view.c));
+                            ui.label("Sidechain from")
+                                .on_hover_text("This effect then reacts to that track, for example the kick");
+                            ComboBox::from_id_salt("sidechain")
+                                .width(170.)
+                                .truncate()
+                                .selected_text(from.map_or("Off", |s| s.1.as_str()))
+                                .show_ui(ui, |ui| {
+                                    if ui.tab_button(from.is_none(), "Off").clicked() {
+                                        view.v[k] = 0.;
+                                        view.act = Act::Changed;
+                                        route = Some((i, j, None));
+                                    }
+                                    for (s, name, _) in &sources {
+                                        let mine = from.is_some_and(|f| f.0 == *s);
+                                        if ui.tab_button(mine, name).clicked() {
+                                            route = Some((i, j, Some(*s)));
+                                        }
+                                    }
+                                });
+                        });
+                        if kind == Kind::Limiter && on {
+                            view.knobs(ui, &[(4, "Duck above"), (5, "Duck depth")], 50.);
+                        }
+                    }
                 }
             });
             match view.act {
@@ -1106,6 +1699,9 @@ impl Studio {
                 }
             }
         }
+        if let Some((i, j, from)) = route {
+            self.set_sidechain(i, j, from);
+        }
         if let Some(((i, j), id, name, v)) = automate {
             self.automate_param(i, j, id, name, v);
         }
@@ -1139,6 +1735,7 @@ impl Studio {
             }
         }
         self.fx.panels.open.clear();
+        self.fx.adding = false;
         self.settings = false;
         self.updates = false;
         self.ready = None;
@@ -1212,6 +1809,71 @@ impl Studio {
 
                     self.prefs.light = true;
                 }
+                30..=39 => {
+                    self.prefs.light = false;
+                    self.sel = 1;
+                    self.open_panel(1, n - 21);
+                }
+                40 => self.choose_instrument(None),
+                42 => {
+                    let mut v = Kind::Eq.values(&[]);
+                    use native::eq;
+                    v[eq::MODE] = 1.;
+                    v[0] = 3.;
+                    v[1] = 60.;
+                    v[eq::more(0) + eq::SLOPE] = 3.;
+                    v[eq::core(4) + 2] = 5.;
+                    v[eq::more(4) + eq::RANGE] = -9.;
+                    v[eq::core(8) + 2] = -6.;
+                    v[eq::more(8) + eq::ON] = 1.;
+                    self.p.tracks[1].inserts[0].data = native::encode(&v);
+                    self.changed = true;
+                    self.sel = 1;
+                    self.open_panel(1, 0);
+                }
+                43 => {
+                    let mut phase = 0f32;
+                    let sung = (0..192000)
+                        .map(|i| {
+                            let s = i as f32 / 48000.;
+                            let key = [57.3f32, 60.2, 62., 59.65, 64.1, 62.3, 60.45, 57.][i / 24000];
+                            let bend = 0.35 * (s * 34.).sin();
+                            phase += 440. * 2f32.powf((key + bend - 69.) / 12.) / 48000.;
+                            let gap = ((s * 2.).fract() * 12.).min(1.) * ((1. - (s * 2.).fract()) * 9.).min(1.);
+                            [((phase * TAU).sin() + 0.4 * (phase * 2. * TAU).sin()) * 0.3 * gap; 2]
+                        })
+                        .collect();
+                    self.p.tracks[1] = Track::sample("Vocal".into(), sung, 48000, self.p.bpm, 0.);
+                    let t = &self.p.tracks[1];
+                    self.pitch_editor = Some(crate::pitch::Pitch::new(1, &t.clips[0], t, self.p.bpm));
+                }
+                44 => {
+                    self.pitch_editor = None;
+                    let t = &mut self.p.tracks[1];
+                    t.inserts.push(Kind::Warp.insert());
+                    let k = t.inserts.len() - 1;
+                    let mut v = Kind::Warp.values(&[]);
+                    use native::warp;
+                    warp::fill(&mut v, warp::time, warp::TIMES[7].1);
+                    warp::fill(&mut v, warp::level, warp::LEVELS[1].1);
+                    t.inserts[k].data = native::encode(&v);
+                    self.changed = true;
+                    self.sel = 1;
+                    self.open_panel(1, k);
+                }
+                46 => {
+                    self.fx.panels.open.clear();
+                    self.settings = true;
+                    self.config_tab = 5;
+                }
+                45 => {
+                    self.tab = 2;
+                    self.library = true;
+                }
+                41 => {
+                    self.sel = 7;
+                    self.tab = 1;
+                }
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }
@@ -1227,4 +1889,57 @@ fn spectrum_finds_a_tone() {
     let top = (0..s.len()).max_by(|a, b| s[*a].total_cmp(&s[*b])).unwrap();
     assert_eq!(top, 100);
     assert!(s[top].abs() < 0.1 && s[400] < -80.);
+}
+
+#[test]
+fn a_kick_ducks_through_the_limiter_and_the_compressor() {
+    for (kind, set) in [
+        (Kind::Limiter, vec![(4, -30f32), (5, 18.)]),
+        (Kind::Compressor, vec![(0, -30.), (1, 8.), (2, 1.)]),
+    ] {
+        let mut s = Studio::new(None);
+        s.a = None;
+        s.p.tracks = vec![Track::new(Sound::Kick, 0), Track::new(Sound::Keys, 1)];
+        for t in &mut s.p.tracks {
+            t.used = true;
+            t.clips = vec![Clip::new(0., 16., 0)];
+        }
+        s.p.tracks[0].patterns[0] = vec![Note::new(8., 36)];
+        let mut n = Note::new(0., 60);
+        n.len = 16.;
+        s.p.tracks[1].patterns[0] = vec![n];
+        let mut slot = kind.insert();
+        let mut v = kind.values(&[]);
+        for (i, x) in set {
+            v[i] = x;
+        }
+        slot.data = native::encode(&v);
+        s.p.tracks[1].inserts = vec![slot];
+        // Peak of the second track alone, right after the kick starts.
+        let peak = |s: &Studio| {
+            let mut e = crate::engine::Engine::new(&s.p, 48000);
+            let at = (8.4 * 15. / s.p.bpm * 48000.) as u64;
+            for f in 0..at {
+                e.frame(f, false);
+            }
+            e.lane_peak(1);
+            for f in at..at + 1500 {
+                e.frame(f, false);
+            }
+            e.lane_peak(1)
+        };
+        let free = peak(&s);
+        s.set_sidechain(1, 0, Some(0));
+        assert_eq!(s.p.tracks[0].routing.sends, [(1, 1., true)]);
+        let ducked = peak(&s);
+        assert!(ducked < free * 0.5, "{kind:?} {free} {ducked}");
+        // The other way round would be a loop.
+        s.p.tracks[0].inserts = vec![Kind::Limiter.insert()];
+        s.set_sidechain(0, 0, Some(1));
+        assert!(s.notice.take().is_some() && s.p.tracks[1].routing.sends.is_empty());
+        s.p.tracks[0].inserts.clear();
+        s.set_sidechain(1, 0, None);
+        assert!(s.p.tracks[0].routing.sends.is_empty());
+        assert!((peak(&s) - free).abs() < 1e-4);
+    }
 }

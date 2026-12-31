@@ -177,7 +177,7 @@ impl Studio {
                     self.create_project(true);
                     ui.close_menu()
                 }
-                if ui.key_button("Open…    Ctrl O").clicked() {
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Open…", "open")).clicked() {
                     if let Some(x) = open_dialog().pick_file() {
                         self.import(x, 0.)
                     }
@@ -200,12 +200,12 @@ impl Studio {
                     ui.close_menu()
                 }
                 ui.separator();
-                if ui.key_button("Save    Ctrl S").clicked(){self.save(false);ui.close_menu()}
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Save", "save")).clicked(){self.save(false);ui.close_menu()}
                 if ui.key_button("Save as…").clicked(){self.save(true);ui.close_menu()}
-                if ui.key_button("Export mix…    Ctrl E").clicked(){self.export=true;ui.close_menu()}
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Export mix…", "export")).clicked(){self.export=true;ui.close_menu()}
                 ui.separator();
                 if ui.key_button("Settings…").clicked(){self.settings=true;ui.close_menu()}
-                if ui.key_button("Insert effect    F8").clicked() {
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Insert effect", "effect")).clicked() {
                     self.plugins = true;
                     ui.close_menu()
                 }
@@ -260,8 +260,8 @@ impl Studio {
                 }
             });
             ui.menu_button("Edit",|ui|{
-              for (index,title) in ["Undo        Ctrl Z","Redo        Ctrl Y","Rename track    F2"].iter().enumerate(){
-                 if ui.key_button(*title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
+              for (index,title) in [("Undo","undo"),("Redo","redo"),("Rename track","rename")].iter().map(|(text,id)|crate::binds::item(&self.prefs.keys,text,id)).collect::<Vec<_>>().iter().enumerate(){
+                 if ui.key_button(title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
               }
             });
             if ui.key_button("Settings").clicked(){self.settings=true;self.config_tab=0;}
@@ -348,7 +348,7 @@ impl Studio {
                 for (j, hint) in [
                     "Stop • return to start",
                     "Play / Pause • Space",
-                    "Record • Ctrl + R",
+                    "Record • Ctrl + R • Right-click to choose what",
                 ]
                 .iter()
                 .enumerate()
@@ -391,10 +391,13 @@ impl Studio {
                             Stroke::NONE,
                         ));
                     }
-                    if b.on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(*hint)
-                        .clicked()
-                    {
+                    let b = b
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(*hint);
+                    if j == 2 && !rec {
+                        b.context_menu(|ui| self.record_menu(ui));
+                    }
+                    if b.clicked() {
                         match j {
                             0 => self.stop(),
                             1 => self.play(),
@@ -402,6 +405,22 @@ impl Studio {
                         }
                     }
                 }
+                ui.add_enabled_ui(!rec, |ui| {
+                    let glyph = [
+                        icon::MICROPHONE.to_owned(),
+                        icon::PIANO_KEYS.to_owned(),
+                        format!("{}{}", icon::MICROPHONE, icon::PIANO_KEYS),
+                    ][self.prefs.rec_mode.min(2)]
+                    .clone();
+                    ui.menu_button(RichText::new(glyph).size(15.).color(PAL[7]), |ui| {
+                        self.record_menu(ui)
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "Records: {}",
+                        crate::dialogs::RECORDS[self.prefs.rec_mode.min(2)]
+                    ));
+                });
                 if let Some(a) = &self.a {
                     for (label, hint, v) in [
                         (icon::REPEAT, "Loop", &a.state.looping),
@@ -478,6 +497,38 @@ impl Studio {
                 });
             },
         );
+    }
+    // Microphone and MIDI can be on together, but never both off.
+    fn record_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(210.);
+        ui.weak("What to record");
+        let mode = self.prefs.rec_mode.min(2);
+        let mut on = [mode != 1, mode != 0];
+        for (k, name) in ["Microphone", "MIDI keyboard notes"].iter().enumerate() {
+            if ui.checkbox(&mut on[k], *name).changed() {
+                if on == [false; 2] {
+                    on[1 - k] = true;
+                }
+                self.prefs.rec_mode = match on {
+                    [true, true] => 2,
+                    [false, _] => 1,
+                    _ => 0,
+                };
+                self.persist();
+            }
+        }
+        ui.separator();
+        if ui
+            .checkbox(&mut self.prefs.click, "Metronome while recording")
+            .changed()
+        {
+            self.persist();
+        }
+        if ui.key_button("Recording settings…").clicked() {
+            self.settings = true;
+            self.config_tab = 1;
+            ui.close_menu();
+        }
     }
     pub fn grip(&mut self, ui: &mut Ui, i: usize, title: &str) {
         let floating = ui.ctx().viewport_id() != ViewportId::ROOT;
@@ -896,7 +947,8 @@ impl eframe::App for Studio {
             ctx.request_repaint_after(Duration::from_millis(250));
             return;
         }
-        if !ctx.wants_keyboard_input() {
+        let held = ctx.input(|i| i.modifiers);
+        if (self.rebind.is_some() || !ctx.wants_keyboard_input()) && !self.bind_keys(ctx) {
             self.shortcuts(ctx);
             if ctx.input(|i| i.key_pressed(Key::F5)) {
                 self.expanded = !self.expanded
@@ -904,7 +956,7 @@ impl eframe::App for Studio {
             if self.pitch_editor.is_none() && ctx.input(|i| i.key_pressed(Key::Space)) {
                 self.play()
             }
-            for (k, cmd) in [(Key::O, 1), (Key::Z, 2), (Key::Y, 3), (Key::E, 4)] {
+            for (k, cmd) in [(Key::O, 1), (Key::Z, 2), (Key::Y, 3), (Key::E, 4), (Key::S, 5)] {
                 if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(k)) {
                     match cmd {
                         1 => {
@@ -914,6 +966,9 @@ impl eframe::App for Studio {
                         }
                         2 => self.undo(false),
                         3 => self.undo(true),
+                        5 => {
+                            self.save(false);
+                        }
                         _ => self.export = true,
                     }
                 }
@@ -926,6 +981,8 @@ impl eframe::App for Studio {
                 }
             }
         }
+        // A translated shortcut must not change how the mouse behaves in this frame.
+        ctx.input_mut(|i| i.modifiers = held);
         TopBottomPanel::top("top")
             .exact_height(89.)
             .show(ctx, |ui| self.top(ui));
@@ -1089,6 +1146,8 @@ impl eframe::App for Studio {
             );
         }
         self.update_zone();
+        crate::panels::set_motion(ctx, self.prefs.motion);
+        self.carry(ctx);
         self.dialogs(ctx);
         if let Some(mut pitch) = self.pitch_editor.take() {
             let busy = self.recording();

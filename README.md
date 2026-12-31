@@ -1,72 +1,71 @@
-# Rustle 1.4.0
+# Rustle
 
-[Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
+**A free, open source music studio for Windows, with the plugins already inside.**
 
-**New in 1.4.0** · A new start screen that shows your song as a small Playlist, and a playhead that uncovers a project when it opens. Nine more effects: Flanger, Orbit (in the spirit of Flangus), Motion Filter, Tremolo & Pan, Frequency Shifter, Multiband, Overdrive, Transient Punch and Vocoder. Presets in every effect, with your own beside them, and 27 more sounds in Flux. The Inspector is a floating window: double-click an audio clip or a track. In the EQ, the wheel over a band changes its width. The Piano Roll has strum, arpeggio, chop, glue, humanize and flip, and shows the notes of other channels. Tap tempo, a CPU meter, and a much lighter audio engine. Projects that use the new effects need 1.4.0 or later to sound the same.
+Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio and BandLab. You get patterns, a Piano Roll, a Playlist and a mixer, plus instruments and effects to finish a song without hunting for external plugins. It is free for anyone to use, and all of its code is here.
 
-![Rustle Playlist and Mixer](Playlist.png)
+### [Download for Windows x64](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe)
 
-A Windows x64 digital audio workstation written in Rust. This is the stable release. Back up important sessions before opening them. Projects with VST3 instruments use RUSTLE06 and cannot be opened in 0.6.2.
+[All releases and what changed](https://github.com/rique207/Rustle/releases)
 
-- Channel Rack: add a sampler or a synthesizer per channel, click steps, or drop samples on it.
-- Piano Roll with the full keyboard, a velocity lane, chords, quantize, legato, strum, arpeggio, chop and flip.
-- Automation clips live in the Playlist. Right-click any knob or fader and choose Create automation clip.
-- Shift + Up/Down moves the selected clips or notes to another track. Tracks left empty are removed.
-- Project notes with pages, headings, lists, to-dos and quotes, saved as a Markdown text file next to the project.
-- One window for updates, with the release notes. Nothing is installed until you click.
-- Twenty-nine built-in effects with presets, from a 16-band dynamic EQ to a Multiband, a Vocoder, Voice Tune and Beat Warp. No plugins to install.
-- Fifteen color themes, each with any main color you like.
-- Reverb with seven spaces, shimmer and freeze, and a delay with clean, tape, analog, lo-fi and reverse repeats.
-- Pitch editor for vocals with tuning, center, variation and transition.
-- Track presets: save a track with its instrument and effects as `.rst` and drag it onto another track.
-- Your own picture as the background of the whole program, with blur, transparency and glass.
-- Auto Mix balances your tracks and Auto Master sets the final loudness. Both compare before and after, and one Undo takes them back.
-- Ideas writes melodies, chords, bass, drums and arpeggios in many styles, on your computer and without internet.
-- The mouse wheel turns any knob. Hold Shift for fine steps.
-- Drag tracks and effects to reorder them. Shortcuts can be changed in Settings.
-- Flux, a preset synthesizer with keys, bass, lead, pad, pluck and more. Every sound can be edited.
-- Vault, a sampler with 21 instruments. It also maps your own samples and opens SFZ files.
-- Export window with format cards, a size estimate, real progress and cancel.
-- Faster playback, saving and export, and animated windows, menus and panels.
-- Projects that use the built-in effects or Flux need 0.8.0 or later to sound the same.
-- Fixed waveform jitter, staged backup writes and session recovery.
-- Audio backends: WASAPI, DirectSound, WaveOut, and silent Dummy Audio. ASIO requires an optional compatible ASIO-enabled PortAudio library that is not bundled. Capture with the new drivers has not been validated against physical inputs.
-- Redesigned Settings, export dialog, mixer, automation clips, Piano Roll, Channel Rack, sample replacement, timeline and online sound suggestions.
-- Separate VST3 instrument and mixer effect paths. Plugin compatibility varies.
-- Multiple audio formats with four quality presets; MP4 export requires a loaded video. Formats other than WAV use FFmpeg.
+![The Playlist and the mixer in Rustle](Playlist.png)
 
-## Building
-Install Rust for Windows x64 (GNU toolchain with MinGW-w64 and windres, or MSVC with Windows build tools). From the source directory run:
+## Why Rustle
 
-```powershell
-cargo build --release --locked
-cargo test --release --locked -- --test-threads=1
-```
+- **Free and open source.** No paid version, no trial and no locked features. The code is under the MIT License: use it, change it and share it.
+- **Ready when you install it.** 29 effects, a synthesizer and a sampler come built in, all with their own windows and presets.
+- **Your plugins still work.** Rustle also loads VST3 instruments and effects. Each one runs in its own process, so a plugin that crashes does not have to take your song with it. Compatibility varies between plugins.
 
-For tests, set LOCALAPPDATA to an isolated disposable profile, never to a live profile. Some tests require optional local drivers, plugins and FFmpeg and are ignored by default.
+## What you can do
 
-### Checking a VST3 editor on Windows
+**Write**
+- Click beats in the Channel Rack, or drop your own samples on it.
+- Play and draw notes in the Piano Roll, with chords, quantize, strum, arpeggio, chop and more.
+- Ask Ideas for melodies, chords, bass and drums in many styles. It runs on your computer, without internet.
 
-The editor and audio processor still live in one isolated helper per instance. The mixer sends stereo blocks, MIDI and automation together over shared memory. The editor uses a separate control channel to deliver queued VST3 messages even while Rustle is in the background. The helper requests 1 ms Windows timer resolution while its editor is visible.
+**Arrange**
+- Build the song in the Playlist with patterns, audio and automation clips.
+- Right-click any knob or fader to automate it.
+- Tune vocals note by note in the Pitch Editor.
 
-After building the release executable, run these checks in a fresh PowerShell session. Adjust the VST3 paths for the installed plugins.
+**Mix and finish**
+- Mix with sends, sidechain, track folders and track presets.
+- Let Auto Mix balance the tracks and Auto Master set the final loudness. You can compare before and after, and undo it all at once.
+- Export to WAV, MP3, FLAC, OGG and more. Formats other than WAV use FFmpeg.
 
-```powershell
-$env:LOCALAPPDATA = Join-Path $env:TEMP ("RustleTest-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
-$env:RUSTLE_TEST_EXE = (Resolve-Path .\target\release\rustle.exe).Path
-$fx = 'C:\Program Files\Common Files\VST3\FabFilter'
-$env:RUSTLE_TEST_FX = Join-Path $fx 'FabFilter Pro-Q 4.vst3'
-cargo test --locked --release host::window_moves -- --ignored --nocapture --test-threads=1
-cargo test --locked --release host::audio_runs_while_editor_control_is_busy -- --ignored --test-threads=1
-cargo test --locked --release host::reopen_real -- --ignored --test-threads=1
-$env:RUSTLE_TEST_CHAIN = ('Pro-Q 4','Pro-C 3','Saturn 2','Pro-L 2' | ForEach-Object { Join-Path $fx "FabFilter $_.vst3" }) -join ';'
-cargo test --locked --release tests::realtime_insert_chain -- --ignored --nocapture --test-threads=1
-```
+**Make it yours**
+- Choose one of 15 themes, any accent color, or your own picture as the background.
+- Change the keyboard shortcuts.
 
-The first test feeds a changing signal directly into the plugin for 14 seconds without sending it to the speakers. In Pro-Q, enable Pre or Post and leave bypass off. Watch the spectrum peak move and the output meters change with the editor both focused and unfocused. For an instrument, set `RUSTLE_TEST_FX` to its path and set `RUSTLE_TEST_INSTRUMENT=1` to send notes instead. The timing report counts blocks exceeding 5.33 ms at 48 kHz and 256 frames. Device dropouts depend on the driver and the rest of the session as well.
+## Built-in plugins
 
-For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=1.4.0 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
+![Choosing a built-in effect in Rustle](Plugins.png)
+
+| | |
+|---|---|
+| **Instruments** | Flux (synthesizer with ready sounds you can edit), Vault (sampler with 21 instruments, your own samples and SFZ files) |
+| **EQ and filter** | Parametric EQ with up to 16 dynamic bands, Tube EQ, Motion Filter |
+| **Dynamics** | Compressor, Opto Leveler, FET Punch, Bus Glue, Multiband, Limiter, Noise Gate, Transient Punch |
+| **Voice** | Voice Tune, De-esser, Vocoder |
+| **Color and distortion** | Soft Clip, Glow, Overdrive, Tape Machine, Bit Crusher |
+| **Space** | Reverb, Echo Delay, Stereo Width |
+| **Movement** | Chorus, Flanger, Phaser, Orbit, Tremolo & Pan, Frequency Shifter |
+| **Rhythm** | Beat Warp |
+
+## Installing and updating
+
+1. Download the installer above and run it. You need 64-bit Windows.
+2. The installer has no Windows certificate, so Windows may show a warning the first time.
+3. New versions appear under **Updates** inside Rustle. Each one is checked against a signature, and nothing is installed until you click.
+
+Back up important projects before you update. A project that uses newer effects needs that version of Rustle, or a later one, to sound the same.
+
+## Contributing
+
+Bug reports, ideas and code are welcome in [Issues](https://github.com/rique207/Rustle/issues) and pull requests. Rustle is written in Rust. [BUILDING.md](BUILDING.md) explains how to build, test and package it.
 
 ## License
-Rustle is open source under the [MIT License](LICENSE). Anyone can use, change and share it, and contributions are welcome. Bundled third-party components keep their own licenses: see Licenses.txt and PortAudio-License.txt.
+
+Rustle is open source under the [MIT License](LICENSE). Bundled components keep their own licenses: see [Licenses.txt](Licenses.txt) and [PortAudio-License.txt](PortAudio-License.txt).
+
+Rustle is an independent project. It is not affiliated with or endorsed by Image-Line (FL Studio) or BandLab.

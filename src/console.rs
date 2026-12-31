@@ -144,10 +144,10 @@ fn fader(
     let grip = pos2(mid, pos);
     // A flat cap with a line at the level it is set to.
     let cap = Rect::from_center_size(grip, vec2(16., if resp.dragged() { 11. } else { 9. }));
-    p.rect_filled(cap, 1, rgb(214, 214, 212));
+    p.rect_filled(cap, 3, rgb(214, 214, 212));
     p.hline(cap.x_range().shrink(2.), grip.y, (1., rgb(40, 40, 42)));
     let bar = Rect::from_min_size(pos2(mid + 13., top), vec2(7., h));
-    p.rect_filled(bar, 0, crate::looks::deep(ui));
+    p.rect_filled(bar, 3, crate::looks::deep(ui));
     let level = ((20. * peak.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
     for (lo, hi, c) in [
         (0., 0.815, crate::ui::level_color(0.)),
@@ -233,20 +233,24 @@ impl Studio {
                                 ui.ctx()
                                     .animate_bool_with_time(id.with("lit"), selected, 0.17);
                             let base = ui.visuals().panel_fill;
+                            // The color of the track is the round top edge of its strip.
+                            let body = r.shrink2(vec2(1.5, 0.));
+                            let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+                            let foot = CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 };
+                            p.rect_filled(body.with_max_y(body.top() + 14.), top, c);
+                            let body = body.with_min_y(body.top() + 3.);
                             p.rect_filled(
-                                r,
-                                0,
+                                body,
+                                foot,
                                 if master {
                                     ui.visuals().extreme_bg_color
                                 } else {
                                     base
                                 },
                             );
-                            p.rect_filled(r, 0, fg.gamma_multiply(focus * 0.07));
-                            p.vline(r.right(), r.y_range(), (1., muted.gamma_multiply(0.16)));
+                            p.rect_filled(body, foot, fg.gamma_multiply(focus * 0.07));
                             let header = Rect::from_min_size(r.min, vec2(r.width(), 29.));
-                            p.rect_filled(header, 0, fg.gamma_multiply(0.04 + focus * 0.08));
-                            p.rect_filled(Rect::from_min_size(header.min, vec2(r.width(), 3.)), 0, c);
+                            p.rect_filled(header.intersect(body), 0, fg.gamma_multiply(0.04 + focus * 0.08));
                             let title = if master {
                                 "Master".into()
                             } else {
@@ -371,7 +375,7 @@ impl Studio {
                             }
                             p.rect_filled(
                                 fxrect,
-                                3,
+                                8,
                                 if track.bypass {
                                     bg
                                 } else {
@@ -559,7 +563,7 @@ impl Studio {
                                     }
                                     p.rect_filled(
                                         br,
-                                        3,
+                                        7,
                                         if *on {
                                             PAL[if j == 0 { 7 } else { 2 }]
                                         } else if b.hovered() {

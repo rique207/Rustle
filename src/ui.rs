@@ -86,10 +86,10 @@ pub fn button(ui: &mut Ui, label: &str, on: bool, c: Color32) -> Response {
     let p = ui.painter();
     if on || response.hovered() {
         let fill = if on { lit(ui) } else { ink.gamma_multiply(0.07) };
-        p.rect_filled(r, 2, fill);
+        p.rect_filled(r, 8, fill);
     }
     if on {
-        p.hline(r.x_range().shrink(1.), r.bottom() - 1., (2., c));
+        p.hline(r.x_range().shrink(r.width() * 0.28), r.bottom() - 1.5, (2., c));
     }
     p.galley(r.center() - text.size() / 2., text, ink);
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -106,7 +106,7 @@ pub fn level_color(peak: f32) -> Color32 {
 pub fn meter(ui: &mut Ui, x: f32, w: f32, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 6.), Sense::hover());
     ui.painter()
-        .rect_filled(r, 2, ui.visuals().extreme_bg_color);
+        .rect_filled(r, 8, ui.visuals().extreme_bg_color);
     ui.painter().rect_filled(
         Rect::from_min_size(r.min, vec2(w * x.clamp(0., 1.).sqrt(), 6.)),
         2,
@@ -153,6 +153,11 @@ impl Studio {
                     self.browse();
                     ui.close_menu()
                 }
+                ui.separator();
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Save", "save")).clicked(){self.save(false);ui.close_menu()}
+                if ui.key_button("Save as…").clicked(){self.save(true);ui.close_menu()}
+                ui.separator();
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Export…", "export")).clicked(){self.export=true;ui.close_menu()}
                 if ui.key_button("Export MIDI").clicked() {
                     if let Some(x) = FileDialog::new().add_filter("MIDI", &["mid"]).save_file() {
                         self.status = midi::write(&x, &self.p)
@@ -161,10 +166,6 @@ impl Studio {
                     }
                     ui.close_menu()
                 }
-                ui.separator();
-                if ui.key_button(crate::binds::item(&self.prefs.keys, "Save", "save")).clicked(){self.save(false);ui.close_menu()}
-                if ui.key_button("Save as…").clicked(){self.save(true);ui.close_menu()}
-                if ui.key_button(crate::binds::item(&self.prefs.keys, "Export mix…", "export")).clicked(){self.export=true;ui.close_menu()}
                 ui.separator();
                 if ui.key_button("Settings…").clicked(){self.settings=true;ui.close_menu()}
                 if ui.key_button(crate::binds::item(&self.prefs.keys, "Insert effect", "effect")).clicked() {
@@ -267,20 +268,20 @@ impl Studio {
                     let o = r.center();
                     let on = j == 0 && playing || j == 2 && rec;
                     let red = rgb(226, 74, 74);
-                    p.rect_filled(r, 2, ui.visuals().widgets.inactive.weak_bg_fill);
+                    p.rect_filled(r, 8, ui.visuals().widgets.inactive.weak_bg_fill);
                     if on || b.hovered() {
                         let fill = if on && j == 2 { red } else { lit(ui) };
-                        p.rect_filled(r, 2, fill);
+                        p.rect_filled(r, 8, fill);
                     }
                     let fg = if on && j == 0 { ac } else { ink };
                     if j == 1 {
-                        p.rect_filled(Rect::from_center_size(o, Vec2::splat(11.)), 0, fg);
+                        p.rect_filled(Rect::from_center_size(o, Vec2::splat(11.)), 1, fg);
                     } else if j == 2 {
                         p.circle_filled(o, 6., if on { Color32::WHITE } else { red });
                     } else if playing {
                         for x in [-3.5, 3.5] {
                             let bar = Rect::from_center_size(o + vec2(x, 0.), vec2(4., 13.));
-                            p.rect_filled(bar, 0, fg);
+                            p.rect_filled(bar, 1, fg);
                         }
                     } else {
                         p.add(Shape::convex_polygon(
@@ -341,7 +342,7 @@ impl Studio {
                 let ms = (self.head * 15000. / self.p.bpm) as usize;
                 let (r, _) = ui.allocate_exact_size(vec2(196., 30.), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+                p.rect_filled(r, 8, ui.visuals().extreme_bg_color);
                 let step = self.head as usize;
                 p.text(
                     r.left_center() + vec2(10., 0.),
@@ -416,31 +417,6 @@ impl Studio {
                         }
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.key_button("Export").clicked() {
-                        self.export = true
-                    }
-                    if width > 960. {
-                        ui.add_space(10.);
-                        ui.spacing_mut().slider_width = 92.;
-                        let r = ui
-                            .add(Slider::new(&mut self.p.master, 0.0..=1.5).show_value(false))
-                            .on_hover_text("Master output");
-                        let n = crate::navigation::turn(&r);
-                        if n != 0. {
-                            self.p.master = (self.p.master + n * 0.03).clamp(0., 1.5);
-                        }
-                        self.changed |= r.changed() || n != 0.;
-                        // Level of the master, right below its fader.
-                        let at = r.rect.left_bottom() + vec2(0., 1.);
-                        let bar = Rect::from_min_size(at, vec2(r.rect.width(), 2.));
-                        let level = (20. * self.meter.max(1e-5).log10() + 54.) / 54.;
-                        let mut on = bar;
-                        on.set_width(bar.width() * level.clamp(0., 1.));
-                        ui.painter().rect_filled(bar, 0, ui.visuals().extreme_bg_color);
-                        ui.painter().rect_filled(on, 0, level_color(self.meter));
-                    }
-                });
         });
     }
     fn record_menu(&mut self, ui: &mut Ui) {
@@ -576,7 +552,7 @@ impl Studio {
             ui.label(RichText::new("Rustle   /   Prism").color(c).strong());
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, 2, ui.visuals().extreme_bg_color);
+            p.rect_filled(rect, 8, ui.visuals().extreme_bg_color);
             let phase = if self.a.as_ref().is_some_and(|a| a.state.run.load(Relaxed)) {
                 ui.input(|s| s.time) as f32 * 2.
             } else {
@@ -838,8 +814,8 @@ impl eframe::App for Studio {
         let mut vis = self.prefs.visuals();
         let ink = vis.text_color();
         let tint = |a: f32| ink.gamma_multiply(a);
-        vis.window_corner_radius = CornerRadius::same(4);
-        vis.menu_corner_radius = CornerRadius::same(3);
+        vis.window_corner_radius = CornerRadius::same(14);
+        vis.menu_corner_radius = CornerRadius::same(10);
         vis.window_shadow = epaint::Shadow {
             offset: [0, 3],
             blur: 12,
@@ -854,7 +830,7 @@ impl eframe::App for Studio {
             &mut vis.widgets.active,
             &mut vis.widgets.open,
         ] {
-            w.corner_radius = CornerRadius::same(2);
+            w.corner_radius = CornerRadius::same(8);
             w.expansion = 0.;
         }
         vis.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -868,7 +844,7 @@ impl eframe::App for Studio {
         vis.widgets.active.bg_fill = tint(0.26);
         vis.widgets.active.weak_bg_fill = tint(0.2);
         vis.slider_trailing_fill = true;
-        vis.handle_shape = style::HandleShape::Rect { aspect_ratio: 0.45 };
+        vis.handle_shape = style::HandleShape::Circle;
         ctx.set_visuals(vis);
         ctx.style_mut(|s| {
             s.interaction.selectable_labels = false;

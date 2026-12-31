@@ -837,7 +837,7 @@ impl Pitch {
         let ink = ui.visuals().text_color();
         let dark = ui.visuals().dark_mode;
         let p = ui.painter_at(r);
-        p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+        p.rect_filled(r, 5, ui.visuals().extreme_bg_color);
         let grid = p.with_clip_rect(g);
         let (bottom, top) = ((view.y - span.y).floor() as i32 - 1, view.y.ceil() as i32);
         for k in bottom..=top {
@@ -862,7 +862,7 @@ impl Pitch {
             } else {
                 (ui::rgb(203, 209, 217), Color32::BLACK)
             };
-            keys.rect_filled(key, 2, fill);
+            keys.rect_filled(key, 5, fill);
             keys.text(
                 key.center(),
                 Align2::CENTER_CENTER,
@@ -915,9 +915,9 @@ impl Pitch {
             let c = tint(off(t.target(scale), scale));
             if t.edited() {
                 let old = bar.translate(vec2(0., y(t.key) - y(t.target(scale))));
-                grid.rect_stroke(old, 2, (1., c.gamma_multiply(0.35)), StrokeKind::Inside);
+                grid.rect_stroke(old, 5, (1., c.gamma_multiply(0.35)), StrokeKind::Inside);
             }
-            grid.rect_filled(bar, 2, c.gamma_multiply(if on { 0.5 } else { 0.27 }));
+            grid.rect_filled(bar, 5, c.gamma_multiply(if on { 0.5 } else { 0.27 }));
             // Loudness fills the note, like a small waveform.
             let slices = (bar.width() / 3.) as usize;
             for s in 0..slices {
@@ -1007,7 +1007,7 @@ impl Pitch {
             let (r, _) = ui.allocate_exact_size(vec2(250., 74.), Sense::hover());
             let p = ui.painter_at(r);
             let ink = ui.visuals().text_color();
-            p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
+            p.rect_filled(r, 5, ui.visuals().extreme_bg_color);
             let small = FontId::proportional(12.);
             if let ([i], false) = (&ids[..], self.picked.is_empty()) {
                 let goal = tones[*i].target(scale);

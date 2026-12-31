@@ -52,11 +52,12 @@ fn tile(ui: &mut Ui, w: f32, glyph: &str, name: &str, hint: &str, c: Color32) ->
         .ctx()
         .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
     let p = ui.painter_at(r.expand(2.));
-    p.rect_filled(r, 2, ui.visuals().extreme_bg_color);
-    p.rect_filled(r, 2, ui.visuals().text_color().gamma_multiply(0.09 * hot));
+    p.rect_filled(r, 10, ui.visuals().extreme_bg_color);
+    p.rect_filled(r, 10, ui.visuals().text_color().gamma_multiply(0.09 * hot));
     // The color of the effect stays on one side, behind its picture.
     let side = Rect::from_min_size(r.min, vec2(46., r.height()));
-    p.rect_filled(side, 2, c.gamma_multiply(0.14 + 0.08 * hot));
+    let round = CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 };
+    p.rect_filled(side, round, c.gamma_multiply(0.14 + 0.08 * hot));
     p.text(
         r.left_center() + vec2(23., 0.),
         Align2::CENTER_CENTER,
@@ -69,17 +70,17 @@ fn tile(ui: &mut Ui, w: f32, glyph: &str, name: &str, hint: &str, c: Color32) ->
         FontId::proportional(13.5),
         ui.visuals().text_color(),
     );
-    title.wrap = text::TextWrapping::truncate_at_width(w - 52.);
+    title.wrap = text::TextWrapping::truncate_at_width(w - 66.);
     let title = p.layout_job(title);
-    p.galley(r.left_top() + vec2(44., 11.), title, ui.visuals().text_color());
+    p.galley(r.left_top() + vec2(57., 11.), title, ui.visuals().text_color());
     let hint = p.layout(
         hint.to_owned(),
         FontId::proportional(10.5),
         sub(ui),
-        w - 50.,
+        w - 65.,
     );
     p.with_clip_rect(r.shrink(3.))
-        .galley(r.left_top() + vec2(44., 30.), hint, sub(ui));
+        .galley(r.left_top() + vec2(57., 30.), hint, sub(ui));
     b.on_hover_cursor(CursorIcon::PointingHand)
 }
 fn heading(ui: &mut Ui, text: &str) {
@@ -577,7 +578,7 @@ impl Studio {
                     let p = ui.painter_at(rect);
                     let t = ui.ctx().animate_bool_with_time(resp.id, hover, 0.13);
                     let ink = ui.visuals().text_color();
-                    p.rect_filled(rect, 2, ink.gamma_multiply(0.03 + 0.07 * t));
+                    p.rect_filled(rect, 10, ink.gamma_multiply(0.03 + 0.07 * t));
                     p.text(
                         rect.left_center() + vec2(12., 0.),
                         Align2::LEFT_CENTER,

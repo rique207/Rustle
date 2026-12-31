@@ -515,7 +515,7 @@ impl Studio {
         let bg = ui.visuals().extreme_bg_color;
         let fg = ui.visuals().text_color();
         let muted = sub(ui);
-        p.rect_filled(r, 2, bg);
+        p.rect_filled(r, 6, bg);
         label(
             &p,
             o + vec2(12., 13.),
@@ -562,7 +562,7 @@ impl Studio {
                 );
                 p.rect_filled(
                     tile.shrink(1.),
-                    1,
+                    5,
                     if on {
                         if j == 0 {
                             PAL[7]
@@ -632,8 +632,7 @@ impl Studio {
             let level = from + (to - from) * (t.level / 2.).clamp(0., 1.).sqrt();
             p.line_segment([pos2(from, line), pos2(to, line)], (3., bg));
             p.line_segment([pos2(from, line), pos2(level, line)], (3., muted));
-            let cap = Rect::from_center_size(pos2(level, line), vec2(5., 11.));
-            p.rect_filled(cap, 1, fg);
+            p.circle_filled(pos2(level, line), 5., fg);
             let knob = pos2(x + 199., line);
             p.circle_filled(knob, if dense { 7. } else { 10. }, bg);
             let a = Vec2::angled(-std::f32::consts::FRAC_PI_2 + t.pan * 2.35);

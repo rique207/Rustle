@@ -164,7 +164,7 @@ impl<'a> Sheet<'a> {
                 .on_hover_cursor(CursorIcon::PointingHand);
             if x.hovered() {
                 ui.painter()
-                    .rect_filled(spot, 2, PAL[7].gamma_multiply(0.85));
+                    .rect_filled(spot, 8, PAL[7].gamma_multiply(0.85));
             }
             ui.painter().text(
                 spot.center(),
@@ -273,7 +273,7 @@ impl Studio {
                             let hot =
                                 ctx.animate_bool_with_time(b.id.with(1), b.hovered(), 0.12);
                             let p = ui.painter();
-                            p.rect_filled(r, 2, ac.gamma_multiply(0.2 * t + 0.08 * hot));
+                            p.rect_filled(r, 8, ac.gamma_multiply(0.2 * t + 0.08 * hot));
                             p.text(
                                 r.left_center() + vec2(20., 0.),
                                 Align2::CENTER_CENTER,

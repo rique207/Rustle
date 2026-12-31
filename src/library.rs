@@ -235,7 +235,7 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
                     .ctx()
                     .layer_painter(LayerId::new(Order::Tooltip, Id::new("sample-drag")));
                 let r = Rect::from_min_size(pos + vec2(14., 12.), vec2(174., 32.));
-                p.rect_filled(r, 2, ac);
+                p.rect_filled(r, 8, ac);
                 p.text(
                     r.left_center() + vec2(8., 0.),
                     Align2::LEFT_CENTER,
@@ -472,7 +472,7 @@ impl Studio {
                         .allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
                     let p = ui.painter_at(r);
                     if on || b.hovered() {
-                        p.rect_filled(r, 2, ac.gamma_multiply(if on { 0.18 } else { 0.07 }));
+                        p.rect_filled(r, 8, ac.gamma_multiply(if on { 0.18 } else { 0.07 }));
                     }
                     p.text(
                         r.left_center() + vec2(8., 0.),

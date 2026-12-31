@@ -107,13 +107,13 @@ fn swatch(ui: &mut Ui, look: &looks::Theme, on: bool, w: f32, ac: Color32) -> bo
     let (r, b) = ui.allocate_exact_size(vec2(w, 60.), Sense::click());
     let p = ui.painter();
     let s = Rect::from_min_size(r.min, vec2(w, 40.)).shrink(2.);
-    p.rect_filled(s, 2, look.panel);
+    p.rect_filled(s, 6, look.panel);
     p.rect_filled(Rect::from_min_max(s.min + vec2(s.width() * 0.3, 8.), s.max), 0, look.back);
     p.rect_filled(Rect::from_min_size(s.min + vec2(5., 13.), vec2(s.width() * 0.3 - 10., 5.)), 0, look.button);
     p.rect_filled(Rect::from_min_size(s.min + vec2(s.width() * 0.3 + 6., 14.), vec2(s.width() * 0.34, 6.)), 0, look.accent);
     p.rect_filled(Rect::from_min_size(s.min + vec2(s.width() * 0.3 + 14., 23.), vec2(s.width() * 0.44, 6.)), 0, look.ink.gamma_multiply(0.5));
     let line = if on { ac } else { ui.visuals().text_color().gamma_multiply(if b.hovered() { 0.5 } else { 0.16 }) };
-    p.rect_stroke(s, 2, (if on { 2. } else { 1. }, line), StrokeKind::Outside);
+    p.rect_stroke(s, 6, (if on { 2. } else { 1. }, line), StrokeKind::Outside);
     let ink = if on || b.hovered() { ui.visuals().text_color() } else { sub(ui) };
     p.text(pos2(s.left(), r.bottom() - 1.), Align2::LEFT_BOTTOM, look.name, FontId::proportional(12.), ink);
     b.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -267,7 +267,7 @@ impl Studio {
             for (at, len) in clips {
                 let one = work.width() / 16.;
                 let clip = Rect::from_min_size(pos2(work.left() + at * one, y + 2.), vec2(len * one - 1., row - 4.));
-                p.rect_filled(clip, 2, c.gamma_multiply(0.72));
+                p.rect_filled(clip, 6, c.gamma_multiply(0.72));
                 p.rect_filled(Rect::from_min_size(clip.min, vec2(clip.width(), 3.)), 0, c);
             }
         }
@@ -332,7 +332,7 @@ impl Studio {
                 for (i, c) in PAL.iter().chain([&own]).enumerate().collect::<Vec<_>>().into_iter().rev() {
                     let (r, b) = ui.allocate_exact_size(vec2(24., 24.), Sense::click());
                     let on = self.prefs.accent == i;
-                    ui.painter().rect_filled(r.shrink(4.), 2, *c);
+                    ui.painter().rect_filled(r.shrink(4.), 6, *c);
                     if on || b.hovered() {
                         let line = ui.visuals().text_color().gamma_multiply(if on { 1. } else { 0.4 });
                         ui.painter().rect_stroke(r.shrink(2.), 3, (1.5, line), StrokeKind::Middle);
@@ -444,7 +444,7 @@ impl Studio {
                     });
                     let ink = ui.visuals().text_color();
                     let line = if on { ac } else { ink.gamma_multiply(if b.hovered() { 0.5 } else { 0.16 }) };
-                    p.rect_stroke(s, 2, (if on { 2. } else { 1. }, line), StrokeKind::Outside);
+                    p.rect_stroke(s, 6, (if on { 2. } else { 1. }, line), StrokeKind::Outside);
                     p.text(pos2(s.left(), r.bottom() - 1.), Align2::LEFT_BOTTOM, scenes::NAMES[i], FontId::proportional(12.), if on { ink } else { sub(ui) });
                     if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.prefs.skin.scene = i;

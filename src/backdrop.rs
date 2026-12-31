@@ -232,6 +232,8 @@ pub fn quiet(c: Color32, ink: Color32) -> Color32 {
 
 // Pictures of the surfaces ----------------------------------------------------------------------
 
+// Parts that a picture is worked on at once.
+const THREADS: usize = 6;
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -241,7 +243,7 @@ impl Canvas {
     // Every row on its own, spread over some threads.
     pub fn draw(w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3] + Sync) -> Self {
         let mut px = vec![[0f32; 3]; w * h];
-        let part = h.div_ceil(4).max(1);
+        let part = h.div_ceil(THREADS).max(1);
         std::thread::scope(|s| {
             for (k, rows) in px.chunks_mut(part * w).enumerate() {
                 let f = &f;
@@ -430,10 +432,18 @@ fn develop(base: &Canvas, o: &Recipe, blur: f32) -> Canvas {
     let mut c = base.shrink((base.w as f32 * scale) as usize, (base.h as f32 * scale) as usize);
     c.soften(blur * c.w as f32 / base.w as f32);
     let (end, dim, color) = (if o.dark { 0. } else { 1. }, o.skin.dim, o.skin.color);
-    for p in &mut c.px {
-        let l = luma(*p).powf(1. / 2.2);
-        *p = p.map(|v| ((l + (v - l) * color).clamp(0., 1.)) * (1. - dim) + end * dim);
-    }
+    let part = c.px.len().div_ceil(THREADS).max(1);
+    std::thread::scope(|s| {
+        for some in c.px.chunks_mut(part) {
+            s.spawn(move || {
+                for p in some {
+                    // Only a change of color needs the slow way over the lightness.
+                    let l = if color == 1. { 0. } else { luma(*p).powf(1. / 2.2) };
+                    *p = p.map(|v| ((l + (v - l) * color).clamp(0., 1.)) * (1. - dim) + end * dim);
+                }
+            });
+        }
+    });
     c
 }
 // The theme color over the picture: as clear as asked for, but never harder to read.
@@ -468,17 +478,22 @@ fn surface(pic: &Canvas, tint: Color32, ink: Color32, clear: f32, detail: f32) -
     }
     image(pic, |c| keep(mix(c, tint, a.min(1.)), lim))
 }
-fn image(c: &Canvas, f: impl Fn([f32; 3]) -> [f32; 3]) -> ColorImage {
-    let pixels = c
-        .px
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            // Less than one step of noise hides the bands of soft gradients.
-            let n = (((i as u32).wrapping_mul(0x9E37_79B1) >> 16) & 255) as f32 / 255. - 0.5;
-            bytes(f(*p).map(|v| v + n * 0.9 / 255.))
-        })
-        .collect();
+fn image(c: &Canvas, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> ColorImage {
+    let mut pixels = vec![Color32::BLACK; c.px.len()];
+    let part = pixels.len().div_ceil(THREADS).max(1);
+    std::thread::scope(|s| {
+        for (k, some) in pixels.chunks_mut(part).enumerate() {
+            let f = &f;
+            s.spawn(move || {
+                for (j, to) in some.iter_mut().enumerate() {
+                    let i = k * part + j;
+                    // Less than one step of noise hides the bands of soft gradients.
+                    let n = (((i as u32).wrapping_mul(0x9E37_79B1) >> 16) & 255) as f32 / 255. - 0.5;
+                    *to = bytes(f(c.px[i]).map(|v| v + n * 0.9 / 255.));
+                }
+            });
+        }
+    });
     ColorImage { size: [c.w, c.h], pixels }
 }
 // The user's picture on a window of this size.
@@ -653,20 +668,16 @@ impl Stage {
             let mut wait = self.asked.as_ref() != self.shown.as_ref();
             #[cfg(not(feature = "png"))]
             let mut wait = false;
-            while let Ok((order, baked)) = if std::mem::take(&mut wait) {
+            let mut all = vec![];
+            while let Ok(one) = if std::mem::take(&mut wait) {
                 done.recv_timeout(Duration::from_secs(20)).map_err(|_| TryRecvError::Empty)
             } else {
                 done.try_recv()
             } {
-                let names = ["panel", "work", "window", "wall"];
-                self.trouble = baked.trouble;
-                self.range = baked.range;
-                for (k, img) in baked.images.into_iter().enumerate() {
-                    self.tex[k] = img.map(|img| {
-                        ctx.load_texture(names[k], img, TextureOptions::LINEAR)
-                    });
-                }
-                self.shown = Some(order);
+                all.push(one);
+            }
+            for (order, baked) in all {
+                self.hang(ctx, order, baked);
             }
         }
         if self.asked.as_ref().is_some_and(|a| *a == order) {
@@ -700,6 +711,23 @@ impl Stage {
         let _ = send.send(order.clone());
         self.orders = Some(send);
         self.asked = Some(order);
+        // The first picture of the window waits for its background, still behind the opening.
+        // Otherwise the plain theme would show first and change a moment later.
+        if ctx.cumulative_pass_nr() < 3 {
+            let first = self.done.as_ref().and_then(|d| d.recv_timeout(Duration::from_secs(4)).ok());
+            if let Some((order, baked)) = first {
+                self.hang(ctx, order, baked);
+            }
+        }
+    }
+    fn hang(&mut self, ctx: &Context, order: Recipe, baked: Baked) {
+        let names = ["panel", "work", "window", "wall"];
+        self.trouble = baked.trouble;
+        self.range = baked.range;
+        for (k, img) in baked.images.into_iter().enumerate() {
+            self.tex[k] = img.map(|img| ctx.load_texture(names[k], img, TextureOptions::LINEAR));
+        }
+        self.shown = Some(order);
     }
 }
 // Where a rectangle of the screen is in a texture that covers the screen.

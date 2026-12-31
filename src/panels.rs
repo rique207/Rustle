@@ -304,7 +304,7 @@ fn picker(ui: &mut Ui, id: impl std::hash::Hash, spec: &Param, v: &mut f32) -> b
 fn canvas(ui: &mut Ui, w: f32, h: f32) -> (Rect, Response, Painter) {
     let (r, b) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 2, crate::looks::deep(ui));
+    p.rect_filled(r, 8, crate::looks::deep(ui));
     (r, b, p)
 }
 fn fill_under(p: &Painter, points: &[Pos2], base: f32, c: Color32) {
@@ -426,11 +426,11 @@ impl View<'_> {
                 let (r, b) = ui.allocate_exact_size(vec2(w, 27.), Sense::click());
                 let t = ui.ctx().animate_bool_with_time(b.id, on, 0.14);
                 let p = ui.painter();
-                p.rect_filled(r, 2, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { ui.visuals().extreme_bg_color });
-                p.rect_filled(r, 2, ui.visuals().text_color().gamma_multiply(0.15 * t));
-                p.hline(r.x_range().shrink(1.), r.bottom() - 1., (2., self.c.gamma_multiply(t)));
+                p.rect_filled(r, 8, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { ui.visuals().extreme_bg_color });
+                p.rect_filled(r, 8, ui.visuals().text_color().gamma_multiply(0.15 * t));
+                p.hline(r.x_range().shrink(r.width() * 0.32), r.bottom() - 1.5, (2., self.c.gamma_multiply(t)));
                 if b.hovered() && !on {
-                    p.rect_filled(r, 2, Color32::from_white_alpha(9));
+                    p.rect_filled(r, 8, Color32::from_white_alpha(9));
                 }
                 p.text(
                     r.center(),
@@ -1053,9 +1053,9 @@ impl View<'_> {
         let t = ui.ctx().animate_bool_with_time(b.id, self.v[i] > 0.5, 0.15);
         let p = ui.painter();
         let ink = rgb(214, 219, 228);
-        p.rect_filled(r, 2, crate::looks::deep(ui));
-        p.rect_filled(r, 2, ink.gamma_multiply(0.06 + 0.1 * t + 0.05 * b.hovered() as u8 as f32));
-        p.hline(r.x_range().shrink(1.), r.bottom() - 1., (2., self.c.gamma_multiply(t)));
+        p.rect_filled(r, 8, crate::looks::deep(ui));
+        p.rect_filled(r, 8, ink.gamma_multiply(0.06 + 0.1 * t + 0.05 * b.hovered() as u8 as f32));
+        p.hline(r.x_range().shrink(r.width() * 0.32), r.bottom() - 1.5, (2., self.c.gamma_multiply(t)));
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -1177,7 +1177,7 @@ impl View<'_> {
         // The sound that goes in.
         let h = tall * (0.5 + 0.5 * dry);
         let at = Rect::from_center_size(pos2(left - 13., mid), vec2(5., h * 2.));
-        p.rect_filled(at.expand(4.), 6, Color32::from_white_alpha((12. + 34. * dry) as u8));
+        p.rect_filled(at.expand(4.), 8, Color32::from_white_alpha((12. + 34. * dry) as u8));
         p.rect_filled(at, 3, rgb(236, 240, 246));
         p.text(
             r.right_top() + vec2(-14., 10.),
@@ -1513,10 +1513,10 @@ impl View<'_> {
             let t = ui.ctx().animate_bool_with_time(b.id.with(n), on, 0.12);
             let live = goal > 0. && (goal.round() as i32).rem_euclid(12) as usize == n;
             let base = if black { rgb(52, 57, 67) } else { rgb(204, 209, 218) };
-            p.rect_filled(cell, 2, rgb(30, 34, 41));
-            p.rect_filled(cell, 2, if live { self.c } else { base.gamma_multiply(0.12 + 0.88 * t) });
+            p.rect_filled(cell, 8, rgb(30, 34, 41));
+            p.rect_filled(cell, 8, if live { self.c } else { base.gamma_multiply(0.12 + 0.88 * t) });
             if over == Some(n) {
-                p.rect_stroke(cell, 2, (1.5, self.c), StrokeKind::Inside);
+                p.rect_stroke(cell, 8, (1.5, self.c), StrokeKind::Inside);
             }
             let ink = if live || !black && on { rgb(20, 23, 28) } else { rgb(200, 205, 214) };
             p.text(
@@ -1820,9 +1820,9 @@ impl View<'_> {
                                 ui.ctx()
                                     .animate_bool_with_time(b.id.with(1), b.hovered(), 0.1);
                             let p = ui.painter();
-                            p.rect_filled(r, 2, Color32::from_white_alpha((9. * hot) as u8));
-                            p.rect_filled(r, 2, ui.visuals().text_color().gamma_multiply(0.15 * t));
-                            p.vline(r.left() + 1., r.y_range(), (2., self.c.gamma_multiply(t)));
+                            p.rect_filled(r, 8, Color32::from_white_alpha((9. * hot) as u8));
+                            p.rect_filled(r, 8, ui.visuals().text_color().gamma_multiply(0.15 * t));
+                            p.vline(r.left() + 1., r.y_range().shrink(7.), (2., self.c.gamma_multiply(t)));
                             p.text(
                                 r.left_center() + vec2(10. + 3. * hot, 0.),
                                 Align2::LEFT_CENTER,
@@ -2089,8 +2089,8 @@ impl Studio {
                         let (r, b) = ui.allocate_exact_size(vec2(34., 20.), Sense::click());
                         let t = ui.ctx().animate_bool_with_time(b.id, slot.enabled, 0.15);
                         let p = ui.painter();
-                        p.rect_filled(r, 2, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { rgb(27, 31, 37) });
-                        p.rect_filled(r, 2, tint(kind).gamma_multiply(t));
+                        p.rect_filled(r, 10, if ui.visuals().dark_mode { ui.visuals().widgets.inactive.bg_fill } else { rgb(27, 31, 37) });
+                        p.rect_filled(r, 10, tint(kind).gamma_multiply(t));
                         p.circle_filled(
                             pos2(r.left() + 10. + 14. * t, r.center().y),
                             7.,
@@ -2101,7 +2101,8 @@ impl Studio {
                             toggled = true;
                         }
                     }
-                    ui.weak(kind.info().2);
+                    ui.add_space(6.);
+                    ui.label(RichText::new(kind.info().2).color(crate::ui::sub(ui)));
                     let starts = native::starts(kind);
                     if !starts.is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

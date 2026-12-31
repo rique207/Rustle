@@ -616,3 +616,34 @@ fn reopen_real() {
         drop(ed);
     }
 }
+
+// Plays into a real plug-in with its window open, for measuring how the window moves.
+#[test]
+#[ignore = "VST3 local"]
+fn window_moves() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let fx = Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    let live = fx.live.clone().unwrap();
+    let _ed = Editor::open(live.clone()).unwrap();
+    let pid = live.lock().unwrap().isolation_pid().unwrap();
+    println!("window {}", editor_window(pid));
+    let mut buf = AudioBuffers::new(2, 2, N, 48000.);
+    let start = std::time::Instant::now();
+    let (mut n, mut worst) = (0usize, 0.);
+    let (mut a, mut seed) = (0f32, 1u32);
+    while start.elapsed().as_secs_f32() < 14. {
+        let mut f = std::array::from_fn(|i| {
+            let t = (n * N + i) as f32 / 48000.;
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            a += std::f32::consts::TAU * (200. + 3000. * (t * 2.).sin().abs()) / 48000.;
+            [a.sin() * 0.3 * (t * 6.).sin().abs() + (seed >> 16) as f32 / 65536. * 0.02; 2]
+        });
+        let t = std::time::Instant::now();
+        fx.process(&mut f, &mut buf, 0.);
+        worst = f32::max(worst, t.elapsed().as_secs_f32() * 1000.);
+        n += 1;
+        let due = std::time::Duration::from_secs_f64((n * N) as f64 / 48000.);
+        std::thread::sleep(due.saturating_sub(start.elapsed()));
+    }
+    println!("blocks {n} errors {} worst {worst:.2} ms", fx.errors.load(Relaxed));
+}

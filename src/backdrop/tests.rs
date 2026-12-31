@@ -197,7 +197,8 @@ fn fills_become_glass_without_adding_up() {
     // The textures come from another thread.
     let end = Instant::now() + Duration::from_secs(20);
     let mut got = run(&p);
-    while got.0.len() < 2 && Instant::now() < end {
+    // A window is not drawn in its first frame.
+    while (got.0.len() < 2 || got.1 < 2) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));
         got = run(&p);
     }

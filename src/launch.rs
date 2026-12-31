@@ -190,7 +190,7 @@ fn art(p: &Painter, r: Rect, face: Option<&Face>, most: f32, gap: f32, fade: f32
                     pos2(r.left() + at * r.width(), top + i as f32 * h),
                     vec2((len * r.width() - gap).max(1.), (h - gap).max(1.)),
                 ),
-                if h > 9. { 1 } else { 0 },
+                if h > 9. { 3 } else { 1 },
                 crate::backdrop::hue(color % 8).gamma_multiply(0.82 * fade),
             );
         }
@@ -202,10 +202,10 @@ fn tint(ui: &Ui, much: f32) -> Color32 {
 // Selected and hovered rows and tiles look the same everywhere.
 fn mark(ui: &Ui, r: Rect, on: bool, hot: bool, ac: Color32) {
     if on || hot {
-        ui.painter().rect_filled(r, 0, tint(ui, if on { 0.13 } else { 0.06 }));
+        ui.painter().rect_filled(r, 8, tint(ui, if on { 0.13 } else { 0.06 }));
     }
     if on {
-        ui.painter().rect_filled(r.with_max_x(r.left() + 2.), 0, ac);
+        ui.painter().rect_filled(r.with_max_x(r.left() + 3.).shrink2(vec2(0., 8.)), 2, ac);
     }
 }
 fn rule(ui: &Ui, r: Rect) {
@@ -222,14 +222,14 @@ fn main_button(ui: &mut Ui, text: &str, wide: f32, on: bool, ac: Color32) -> Res
     } else {
         ac
     };
-    ui.painter().rect_filled(r, 2, c);
+    ui.painter().rect_filled(r, 8, c);
     let ink = if on { rgb(26, 23, 22) } else { sub(ui) };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, word(13.), ink);
     b
 }
 fn plain_button(ui: &mut Ui, text: &str, wide: f32) -> Response {
     let (r, b) = ui.allocate_exact_size(vec2(wide, 28.), Sense::click());
-    ui.painter().rect_filled(r, 2, tint(ui, if b.hovered() { 0.16 } else { 0.09 }));
+    ui.painter().rect_filled(r, 8, tint(ui, if b.hovered() { 0.16 } else { 0.09 }));
     let ink = ui.visuals().text_color();
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, word(13.), ink);
     b
@@ -699,7 +699,7 @@ impl Studio {
             let (r, b) = ui.allocate_exact_size(vec2(if pictures { 68. } else { 44. }, 26.), Sense::click());
             let on = self.prefs.desk.pictures == pictures;
             if on || b.hovered() {
-                ui.painter().rect_filled(r, 0, tint(ui, if on { 0.13 } else { 0.06 }));
+                ui.painter().rect_filled(r, 8, tint(ui, if on { 0.13 } else { 0.06 }));
             }
             if on {
                 ui.painter().rect_filled(r.with_min_y(r.bottom() - 2.), 0, ac);

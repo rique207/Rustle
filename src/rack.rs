@@ -329,7 +329,7 @@ impl Studio {
                         .any(|n| n.key != key || n.at.fract() != 0. || n.repeat > 1);
                     if melodic {
                         // Melodies are drawn as notes: a row of steps cannot show them.
-                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 2, crate::looks::deep(ui));
+                        p.rect_filled(grid.shrink2(vec2(2., 4.)), 6, crate::looks::deep(ui));
                         let lo = notes.iter().map(|n| n.key).min().unwrap() as f32;
                         let hi = notes.iter().map(|n| n.key).max().unwrap() as f32;
                         for n in notes {
@@ -372,11 +372,11 @@ impl Studio {
                             } else {
                                 rgb(50, 55, 65)
                             };
-                            p.rect_filled(rect, 2, fill);
+                            p.rect_filled(rect, 6, fill);
                             if b.hover_pos().is_some_and(|v| rect.contains(v))
                                 || now.is_some_and(|x| x as usize == k)
                             {
-                                p.rect_stroke(rect, 2, (1.5, fg), StrokeKind::Inside);
+                                p.rect_stroke(rect, 6, (1.5, fg), StrokeKind::Inside);
                             }
                         }
                         if b.clicked() || b.secondary_clicked() {
@@ -400,7 +400,7 @@ impl Studio {
                     let over = ui.rect_contains_pointer(r);
                     hovered |= over;
                     if over && DragAndDrop::has_payload_of_type::<PathBuf>(ui.ctx()) {
-                        p.rect_stroke(r, 2, (2., c), StrokeKind::Inside);
+                        p.rect_stroke(r, 6, (2., c), StrokeKind::Inside);
                     }
                     if over && !dropped.is_empty() {
                         job = Some((i, Job::Replace(dropped.remove(0))));
@@ -420,7 +420,7 @@ impl Studio {
             });
         if area.dnd_hover_payload::<PathBuf>().is_some() && !hovered {
             ui.painter()
-                .rect_stroke(bounds, 2, (2., self.accent()), StrokeKind::Inside);
+                .rect_stroke(bounds, 6, (2., self.accent()), StrokeKind::Inside);
         }
         for path in dropped {
             if crate::preset::is_preset(&path) {

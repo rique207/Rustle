@@ -547,8 +547,7 @@ impl Studio {
         }
         if local.y < 26. {
             if primary && local.x > left && !self.recording() {
-                self.pause_for_edit();
-                self.seek(at)
+                self.scrub(at)
             }
             return;
         }
@@ -603,8 +602,10 @@ impl Studio {
                     self.clip = Some(j);
                     self.pat = self.p.tracks[i].clips[j].pat;
                     self.expanded = false;
-                    if self.p.tracks[i].sound == Sound::Sample {
-                        self.inspect = true
+                    let t = &self.p.tracks[i];
+                    let src = t.clips[j].source.as_deref().unwrap_or(t);
+                    if src.sound == Sound::Sample {
+                        self.open_clip()
                     } else {
                         self.tab = 1
                     }

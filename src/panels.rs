@@ -5,7 +5,7 @@ use crate::ui::{rgb, sub, StudioButton as _, PAL};
 use egui::*;
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
-use std::f32::consts::{FRAC_PI_2 as PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2 as PI_2, PI, TAU};
 
 // Slot index used for a track's instrument.
 pub use crate::automation::SYNTH;
@@ -328,6 +328,34 @@ fn spectrum(x: &[f32]) -> Vec<f32> {
     (0..n / 2)
         .map(|i| 20. * ((re[i].hypot(im[i]) * 4. / n as f32).max(1e-6)).log10())
         .collect()
+}
+
+fn note_name(n: i32) -> String {
+    format!("{}{}", native::KEYS[n.rem_euclid(12) as usize], n.div_euclid(12) - 1)
+}
+// The major or minor key whose usual balance of notes is closest to what was sung.
+fn guess_key(sung: &[f32; 12]) -> Option<(usize, bool)> {
+    const MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+    const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    // A few seconds and more than two different notes say something about the key.
+    let all: f32 = sung.iter().sum();
+    if all < 150. || sung.iter().filter(|v| **v > all * 0.04).count() < 3 {
+        return None;
+    }
+    let fit = |root: usize, usual: &[f32; 12]| {
+        let (a, b) = (all / 12., usual.iter().sum::<f32>() / 12.);
+        let (mut xy, mut yy) = (0., 0.);
+        for k in 0..12 {
+            let y = usual[k] - b;
+            xy += (sung[(root + k) % 12] - a) * y;
+            yy += y * y;
+        }
+        xy / yy.sqrt()
+    };
+    (0..12)
+        .flat_map(|k| [(k, false, fit(k, &MAJOR)), (k, true, fit(k, &MINOR))])
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|v| (v.0, v.1))
 }
 
 struct View<'a> {
@@ -862,79 +890,7 @@ impl View<'_> {
                 ui.add_space(8.);
                 self.tabs(ui, 1, 300.);
             }
-            Kind::Tune => {
-                let (r, b, p) = canvas(ui, 430., 96.);
-                let scale = self.v[1] as usize;
-                let key = self.v[0] as i32;
-                // The scope level carries the detected note for this effect.
-                let heard = self.level();
-                let whites = [0, 2, 4, 5, 7, 9, 11];
-                let w = (r.width() - 12.) / 7.;
-                let paint = |rect: Rect, n: i32, black: bool| {
-                    let on = native::nearest(60. + n as f32, key, scale) == 60. + n as f32;
-                    let live = heard > 0. && (heard.round() as i32).rem_euclid(12) == n;
-                    let base = if black {
-                        rgb(38, 42, 50)
-                    } else {
-                        rgb(206, 211, 220)
-                    };
-                    p.rect_filled(
-                        rect,
-                        3,
-                        if live {
-                            self.c
-                        } else if on {
-                            base
-                        } else {
-                            base.gamma_multiply(0.35)
-                        },
-                    );
-                    if on {
-                        p.circle_filled(rect.center_bottom() - vec2(0., 9.), 3., self.c);
-                    }
-                };
-                for (i, n) in whites.into_iter().enumerate() {
-                    paint(
-                        Rect::from_min_size(
-                            r.min + vec2(6. + i as f32 * w, 6.),
-                            vec2(w - 2., 84.),
-                        ),
-                        n,
-                        false,
-                    );
-                }
-                for (i, n) in [(1, 1), (2, 3), (4, 6), (5, 8), (6, 10)] {
-                    paint(
-                        Rect::from_min_size(
-                            r.min + vec2(6. + i as f32 * w - w * 0.3, 6.),
-                            vec2(w * 0.6, 50.),
-                        ),
-                        n,
-                        true,
-                    );
-                }
-                b.on_hover_text("Highlighted keys are the notes your voice can land on");
-                ui.add_space(6.);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(150.);
-                        ui.add_space(8.);
-                        ui.horizontal(|ui| {
-                            ui.add_sized([38., 22.], Label::new("Key"));
-                            self.pick(ui, 0);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.add_sized([38., 22.], Label::new("Scale"));
-                            self.pick(ui, 1);
-                        });
-                    });
-                    self.knobs(
-                        ui,
-                        &[(2, "Retune"), (3, "Amount"), (5, "Keep vibrato"), (4, "Shift")],
-                        46.,
-                    );
-                });
-            }
+            Kind::Tune => self.tune(ui),
             Kind::Delay => {
                 let (r, _, p) = canvas(ui, 480., 112.);
                 let gap = [
@@ -1144,6 +1100,239 @@ impl View<'_> {
             FontId::proportional(13.),
             ink,
         );
+    }
+    fn tune(&mut self, ui: &mut Ui) {
+        use native::tune::{self, *};
+        const WIDE: f32 = 760.;
+        const POINTS: usize = 360;
+        const LEFT: f32 = 40.;
+        let [sung, out, goal]: [f32; 3] =
+            std::array::from_fn(|i| f32::from_bits(self.scope.bands[i].load(Relaxed)));
+        // The song's key, guessed from what was sung so far.
+        let id = ui.id().with("sung");
+        let mut tally = ui
+            .data(|d| d.get_temp::<[f32; 12]>(id))
+            .unwrap_or_default();
+        if sung > 0. {
+            tally[(sung.round() as i32).rem_euclid(12) as usize] += 1.;
+        }
+        ui.data_mut(|d| d.insert_temp(id, tally));
+        ui.horizontal(|ui| {
+            let old = [self.v[KEY], self.v[SCALE]];
+            ui.label("Key");
+            self.pick(ui, KEY);
+            ui.add_space(6.);
+            ui.label("Scale");
+            self.pick(ui, SCALE);
+            if old != [self.v[KEY], self.v[SCALE]] {
+                self.v[NOTES..NOTES + 12].fill(0.);
+            }
+            ui.add_space(6.);
+            ui.label("Range");
+            self.pick(ui, VOICE);
+            ui.add_space(6.);
+            self.tabs(ui, STYLE, 160.);
+            if let Some((key, minor)) = guess_key(&tally) {
+                let scale = if minor { 2. } else { 1. };
+                if [self.v[KEY], self.v[SCALE]] != [key as f32, scale] {
+                    let name = format!(
+                        "Use {} {}",
+                        native::KEYS[key],
+                        if minor { "minor" } else { "major" }
+                    );
+                    if ui
+                        .button(RichText::new(name).color(self.c))
+                        .on_hover_text("The key that fits what was sung so far")
+                        .clicked()
+                    {
+                        self.v[KEY] = key as f32;
+                        self.v[SCALE] = scale;
+                        self.v[NOTES..NOTES + 12].fill(0.);
+                        self.act = Act::Changed;
+                    }
+                }
+            }
+        });
+        ui.add_space(6.);
+        // The voice over the last seconds: thin as it was sung, thick as it comes out.
+        if self.trace.len() != POINTS * 3 {
+            *self.trace = vec![0.; POINTS * 3];
+        }
+        self.trace.rotate_left(3);
+        self.trace[POINTS * 3 - 3..].copy_from_slice(&[sung, out, goal]);
+        let (r, _, p) = canvas(ui, WIDE, 190.);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for v in self.trace.chunks(3).filter(|v| v[0] > 0.) {
+            lo = lo.min(v[0]).min(v[1]);
+            hi = hi.max(v[0]).max(v[1]);
+        }
+        let middle = if lo > hi { 60. } else { (lo + hi) * 0.5 };
+        let span = if lo > hi { 0. } else { hi - lo };
+        let middle = ui.ctx().animate_value_with_time(id.with("middle"), middle, 0.4);
+        let rows = ui
+            .ctx()
+            .animate_value_with_time(id.with("rows"), (span + 3.).clamp(9., 30.), 0.4);
+        let row = r.height() / rows;
+        let y = |note: f32| r.center().y - (note - middle) * row;
+        let first = (middle - rows * 0.5).floor() as i32 - 1;
+        for n in first..=first + rows as i32 + 3 {
+            let band = Rect::from_min_max(
+                pos2(r.left() + LEFT, y(n as f32 + 0.5)),
+                pos2(r.right(), y(n as f32 - 0.5)),
+            );
+            let on = tune::allowed(self.v, n);
+            if on {
+                p.rect_filled(band, 0, Color32::from_white_alpha(7));
+            }
+            p.hline(band.x_range(), band.bottom(), (1., Color32::from_white_alpha(9)));
+            let live = goal > 0. && goal.round() as i32 == n;
+            if live {
+                p.rect_filled(band, 0, self.c.gamma_multiply(0.14));
+            }
+            if row > 10. || n.rem_euclid(12) == 0 {
+                p.text(
+                    pos2(r.left() + LEFT - 7., y(n as f32)),
+                    Align2::RIGHT_CENTER,
+                    note_name(n),
+                    FontId::proportional(11.),
+                    if live {
+                        self.c
+                    } else {
+                        rgb(150, 156, 168).gamma_multiply(if on { 1. } else { 0.4 })
+                    },
+                );
+            }
+        }
+        let x = |k: usize| r.left() + LEFT + k as f32 / (POINTS - 1) as f32 * (r.width() - LEFT - 14.);
+        for (which, stroke) in [
+            (0, Stroke::new(1.4f32, rgb(150, 156, 168))),
+            (1, Stroke::new(3f32, self.c)),
+        ] {
+            let mut line: Vec<Pos2> = vec![];
+            for k in 0..=POINTS {
+                let v = (k < POINTS).then(|| &self.trace[k * 3..k * 3 + 3]);
+                match v.filter(|v| v[0] > 0.) {
+                    Some(v) => line.push(pos2(x(k), y(v[which]))),
+                    None if line.len() > 1 => {
+                        p.add(Shape::line(std::mem::take(&mut line), stroke));
+                    }
+                    None => line.clear(),
+                }
+            }
+        }
+        if sung > 0. {
+            p.circle_filled(pos2(x(POINTS - 1), y(out)), 5., self.c);
+        } else if lo > hi {
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                "Play the vocal to see its notes",
+                FontId::proportional(13.),
+                rgb(130, 136, 148),
+            );
+        }
+        ui.add_space(6.);
+        // Click a key to take that note in or out.
+        let (r, b, p) = canvas(ui, WIDE, 62.);
+        let w = r.width() / 12.;
+        let over = b
+            .hover_pos()
+            .map(|pos| (((pos.x - r.left()) / w) as usize).min(11));
+        for n in 0..12usize {
+            let black = [1, 3, 6, 8, 10].contains(&n);
+            let cell = Rect::from_min_size(r.min + vec2(n as f32 * w, 0.), vec2(w, r.height()))
+                .shrink2(vec2(2., 4.));
+            let on = tune::allowed(self.v, n as i32);
+            let t = ui.ctx().animate_bool_with_time(b.id.with(n), on, 0.12);
+            let live = goal > 0. && (goal.round() as i32).rem_euclid(12) as usize == n;
+            let base = if black { rgb(52, 57, 67) } else { rgb(204, 209, 218) };
+            p.rect_filled(cell, 5, rgb(30, 34, 41));
+            p.rect_filled(cell, 5, if live { self.c } else { base.gamma_multiply(0.12 + 0.88 * t) });
+            if over == Some(n) {
+                p.rect_stroke(cell, 5, (1.5, self.c), StrokeKind::Inside);
+            }
+            let ink = if live || !black && on { rgb(20, 23, 28) } else { rgb(200, 205, 214) };
+            p.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                native::KEYS[n],
+                FontId::proportional(14.),
+                ink.gamma_multiply(0.45 + 0.55 * t),
+            );
+        }
+        if let Some(n) = over.filter(|_| b.clicked()) {
+            let on = tune::allowed(self.v, n as i32);
+            self.v[NOTES + n] = 0.;
+            if tune::allowed(self.v, n as i32) == on {
+                self.v[NOTES + n] = if on { 1. } else { 2. };
+            }
+            self.act = Act::Changed;
+        }
+        b.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Click to choose the notes your voice can land on");
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            self.knob(ui, RETUNE, "Retune speed", 118.);
+            ui.add_space(6.);
+            ui.vertical(|ui| {
+                self.knobs(
+                    ui,
+                    &[
+                        (HUMAN, "Humanize"),
+                        (FLEX, "Flex"),
+                        (KEEP, "Keep vibrato"),
+                        (AMOUNT, "Amount"),
+                        (SHIFT, "Shift"),
+                        (THROAT, "Throat"),
+                    ],
+                    38.,
+                );
+                self.knobs(
+                    ui,
+                    &[
+                        (VIB, "Add vibrato"),
+                        (VIB_RATE, "Rate"),
+                        (VIB_DELAY, "Delay"),
+                        (TRACK, "Tracking"),
+                    ],
+                    38.,
+                );
+            });
+            // Tuner: how far the voice is from its note, and where it ends up.
+            let (r, _) = ui.allocate_exact_size(vec2(150., 150.), Sense::hover());
+            let p = ui.painter();
+            let hub = r.center() + vec2(0., 22.);
+            let (from, to) = (PI * 1.15, PI * 1.85);
+            arc(p, hub, 62., from, to, Stroke::new(5f32, rgb(17, 20, 24)));
+            for k in -2..=2 {
+                let a = Vec2::angled(PI * 1.5 + k as f32 / 2. * PI * 0.35);
+                p.line_segment([hub + a * 69., hub + a * 74.], (1.2, sub(ui)));
+            }
+            let cents = |note: f32| ((note - goal) * 100.).clamp(-60., 60.);
+            for (note, c, width) in [(sung, rgb(150, 156, 168), 1.6), (out, self.c, 3.)] {
+                let to = if sung > 0. { cents(note) } else { 0. };
+                let shown = ui
+                    .ctx()
+                    .animate_value_with_time(id.with((width * 10.) as i32), to, 0.08);
+                if sung > 0. {
+                    let a = Vec2::angled(PI * 1.5 + shown / 50. * PI * 0.35);
+                    p.line_segment([hub + a * 30., hub + a * 64.], (width, c));
+                }
+            }
+            let (name, note) = if sung > 0. {
+                (note_name(goal.round() as i32), format!("{:+.0} cents", (sung - goal) * 100.))
+            } else {
+                ("–".into(), String::new())
+            };
+            p.text(hub, Align2::CENTER_CENTER, name, FontId::proportional(26.), self.c);
+            p.text(
+                hub + vec2(0., 26.),
+                Align2::CENTER_CENTER,
+                note,
+                FontId::proportional(12.),
+                sub(ui),
+            );
+        });
     }
     fn warp(&mut self, ui: &mut Ui) {
         use native::warp::{self, CELLS, LEVELS, REACH, TIMES};
@@ -1589,7 +1778,7 @@ impl Studio {
             let mut toggled = false;
             let mut played = vec![];
             let panels = &mut self.fx.panels;
-            crate::dialogs::Sheet::new(("native", i, j), icon_of(kind), kind.info().1)
+            crate::dialogs::Sheet::new(("native", i, j, kind.info().0), icon_of(kind), kind.info().1)
                 .note(&name)
                 .at(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
                 .show(ctx, tint(kind), &mut open, |ui| {
@@ -1861,6 +2050,26 @@ impl Studio {
                     self.sel = 1;
                     self.open_panel(1, k);
                 }
+                48 => {
+                    self.fx.panels.open.clear();
+                    self.sel = 1;
+                    self.clip = Some(0);
+                    self.open_clip();
+                }
+                47 => {
+                    self.settings = false;
+                    self.sel = 1;
+                    let t = &mut self.p.tracks[1];
+                    t.inserts.clear();
+                    let mut slot = Kind::Tune.insert();
+                    let mut v = Kind::Tune.values(&[]);
+                    (v[0], v[1], v[2]) = (9., 2., 25.);
+                    slot.data = native::encode(&v);
+                    t.inserts.push(slot);
+                    self.changed = true;
+                    self.seek(0.);
+                    self.open_panel(1, 0);
+                }
                 46 => {
                     self.fx.panels.open.clear();
                     self.settings = true;
@@ -1878,6 +2087,18 @@ impl Studio {
             }
         }
     }
+}
+
+#[test]
+fn the_key_is_guessed_from_the_voice() {
+    let mut sung = [0.; 12];
+    assert!(guess_key(&sung).is_none());
+    // A song in A minor: mostly A, C, E, with the rest of the scale around them.
+    for (n, v) in [(9, 90.), (0, 60.), (4, 70.), (2, 25.), (7, 20.), (11, 15.), (5, 15.)] {
+        sung[n] = v;
+    }
+    assert_eq!(guess_key(&sung), Some((9, true)));
+    assert_eq!(note_name(69), "A4");
 }
 
 #[test]

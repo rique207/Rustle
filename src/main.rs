@@ -4,6 +4,7 @@ mod rack;
 mod roll;
 mod automation;
 mod binds;
+mod clips;
 mod catalog;
 mod console;
 mod dialogs;
@@ -206,6 +207,7 @@ struct Studio {
     export: bool,
     library: bool,
     inspect: bool,
+    clip_window: bool,
     status: String,
     query: String,
     files: Vec<PathBuf>,
@@ -343,6 +345,7 @@ impl Studio {
             export: false,
             library: true,
             inspect: false,
+            clip_window: false,
             status,
             query: String::new(),
             files: vec![],
@@ -486,6 +489,22 @@ impl Studio {
                 a.state.run.store(false, Relaxed);
             }
             self.tell_plugins(false);
+        }
+    }
+    // Move the playhead by hand. A playing song goes silent and carries on from the new
+    // place when the mouse button is let go.
+    fn scrub(&self, x: f32) {
+        self.seek(x);
+        if let Some(a) = self.a.as_ref().filter(|_| self.playing()) {
+            a.state.hold.store(true, Relaxed);
+            a.state.origin.store(a.state.seek.load(Relaxed).max(1) - 1, Relaxed);
+        }
+    }
+    fn end_scrub(&self) {
+        if let Some(a) = &self.a {
+            if a.state.hold.swap(false, Relaxed) && self.playing() {
+                self.tell_plugins(true);
+            }
         }
     }
     fn seek(&self, x: f32) {
@@ -1179,6 +1198,9 @@ impl Studio {
         false
     }
     fn tick(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.end_scrub();
+        }
         if self
             .a
             .as_ref()

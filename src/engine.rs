@@ -540,6 +540,8 @@ impl Engine {
 pub struct State {
     pub single: AtomicBool,
     pub run: AtomicBool,
+    // The song is playing but waits in silence while the playhead is moved by hand.
+    pub hold: AtomicBool,
 
     pub looping: AtomicBool,
     pub metro: AtomicBool,
@@ -756,7 +758,12 @@ impl Audio {
                     }
                 }
             }
-            let running = s.run.load(Relaxed);
+            let hold = s.hold.load(Relaxed);
+            let running = s.run.load(Relaxed) && !hold;
+            if running && !was_running {
+                held = last;
+                ramp = 1.;
+            }
             if was_running && !running {
                 for synth in e.lanes.iter_mut().filter_map(|l| l.synth.as_mut()) {
                     synth.release();
@@ -840,7 +847,7 @@ impl Audio {
             let start = s.range_start.load(Relaxed);
             let end = s.range_end.load(Relaxed).min(e.len);
             for o in out.chunks_exact_mut(ch) {
-                if s.run.load(Relaxed) {
+                if s.run.load(Relaxed) && !hold {
                     if end > start && (pos >= end || pos < start) {
                         if pos >= end && s.single.load(Relaxed) {
                             s.run.store(false, Relaxed);
@@ -855,7 +862,7 @@ impl Audio {
                         }
                     }
                 }
-                let mut v = if s.run.load(Relaxed) {
+                let mut v = if s.run.load(Relaxed) && !hold {
                     let mut v = e.frame(pos, s.metro.load(Relaxed));
                     video.mix(pos, &mut v);
                     pos += 1;

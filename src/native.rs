@@ -5,6 +5,7 @@ use crate::project::Frame;
 use std::f32::consts::{PI, TAU};
 mod classics;
 pub mod eq;
+pub mod tune;
 pub mod warp;
 pub use classics::tube_curve;
 use classics::Classic;
@@ -186,14 +187,6 @@ static GLOW: &[Param] = &[
         Choice(&["Warm", "Bright", "Loud", "Air"]),
     ),
 ];
-static TUNE: &[Param] = &[
-    param("Key", 0., 11., 0., Choice(KEYS)),
-    param("Scale", 0., 4., 0., Choice(SCALES)),
-    param("Retune", 1., 400., 70., Ms),
-    param("Amount", 0., 1., 1., Percent),
-    param("Shift", -12., 12., 0., Semitones),
-    param("Keep vibrato", 0., 1., 0.7, Percent),
-];
 static DELAY: &[Param] = &[
     param("Time", 0., 10., 6., Choice(TIMES)),
     param("Feedback", 0., 0.95, 0.4, Percent),
@@ -338,7 +331,7 @@ impl Kind {
             Kind::Limiter => LIMITER,
             Kind::Clip => CLIP,
             Kind::Glow => GLOW,
-            Kind::Tune => TUNE,
+            Kind::Tune => tune::PARAMS,
             Kind::Delay => DELAY,
             Kind::Reverb => REVERB,
             Kind::Chorus => CHORUS,
@@ -399,7 +392,7 @@ impl Kind {
     pub fn latency(self, hz: u32) -> usize {
         match self {
             Kind::Limiter => (hz as usize * 3 / 1000).max(8) - 1,
-            Kind::Tune => (hz as f32 * 0.018) as usize,
+            Kind::Tune => (hz as f32 * 0.022) as usize,
             _ => 0,
         }
     }
@@ -589,21 +582,6 @@ impl Line {
         };
         let (a, b) = (get(i), get(i + 1));
         [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
-    }
-    // Four-point curve. Keeps the top end that a straight line between samples would dull.
-    fn smooth(&self, back: f32) -> Frame {
-        let len = self.buf.len();
-        let back = back.clamp(1., len as f32 - 4.);
-        let i = back as usize;
-        let u = back - i as f32;
-        let [a, b, c, d] =
-            [i - 1, i, i + 1, i + 2].map(|k| self.buf[(self.at + len - k) % len]);
-        std::array::from_fn(|k| {
-            let m = (c[k] - a[k]) * 0.5;
-            let n = (d[k] - b[k]) * 0.5;
-            let s = b[k] - c[k];
-            ((2. * s + m + n) * u - 3. * s - 2. * m - n) * u * u + m * u + b[k]
-        })
     }
 }
 
@@ -809,155 +787,6 @@ impl Ensemble {
     }
 }
 
-struct Tune {
-    sr: f32,
-    line: Line,
-    step: usize,
-    acc: (f32, usize),
-    mono: Vec<f32>,
-    fill: usize,
-    window: Vec<f32>,
-    n: usize,
-    hz: f32,
-    shift: f32,
-    target: f32,
-    size: f32,
-    phase: f32,
-    // The last three readings, the note being sung without its vibrato, and where it goes.
-    heard: [f32; 3],
-    center: f32,
-    goal: f32,
-}
-impl Tune {
-    fn new(sr: f32) -> Self {
-        let step = (sr / 12000.).round().max(1.) as usize;
-        let span = (sr / step as f32 * 0.045) as usize;
-        Self {
-            sr,
-            line: Line::new((sr * 0.06) as usize),
-            step,
-            acc: (0., 0),
-            mono: vec![0.; span],
-            fill: 0,
-            window: vec![0.; span],
-            n: 0,
-            hz: 0.,
-            shift: 0.,
-            target: 0.,
-            size: sr * 0.036,
-            phase: 0.5,
-            heard: [0.; 3],
-            center: 0.,
-            goal: 0.,
-        }
-    }
-    // Normalized autocorrelation at about 12 kHz, refined between lags.
-    fn detect(&mut self) -> f32 {
-        let rate = self.sr / self.step as f32;
-        let len = self.mono.len();
-        for i in 0..len {
-            self.window[i] = self.mono[(self.fill + i) % len];
-        }
-        let hi = (rate / 70.) as usize;
-        let lo = (rate / 1000.) as usize;
-        let w = &self.window;
-        let span = len - hi - 2;
-        let corr = |lag: usize| {
-            let (mut ab, mut aa, mut bb) = (0f32, 1e-9f32, 1e-9f32);
-            for (a, b) in w[..span].iter().zip(&w[lag..lag + span]) {
-                ab += a * b;
-                aa += a * a;
-                bb += b * b;
-            }
-            ab / (aa * bb).sqrt()
-        };
-        if w.iter().map(|v| v * v).sum::<f32>() / (len as f32) < 1e-6 {
-            return 0.;
-        }
-        let mut a = corr(lo - 1);
-        let mut b = corr(lo);
-        let mut dipped = a < 0.7;
-        for lag in lo..=hi {
-            let c = corr(lag + 1);
-            dipped |= b < 0.7;
-            if dipped && b > 0.82 && b >= a && b > c {
-                let bend = a - 2. * b + c;
-                let d = if bend.abs() > 1e-9 {
-                    0.5 * (a - c) / bend
-                } else {
-                    0.
-                };
-                return rate / (lag as f32 + d.clamp(-0.5, 0.5));
-            }
-            a = b;
-            b = c;
-        }
-        0.
-    }
-    fn run(&mut self, x: Frame, v: &[f32]) -> Frame {
-        self.line.push(x);
-        self.acc.0 += (x[0] + x[1]) * 0.5;
-        self.acc.1 += 1;
-        if self.acc.1 == self.step {
-            self.mono[self.fill] = self.acc.0 / self.step as f32;
-            self.fill = (self.fill + 1) % self.mono.len();
-            self.acc = (0., 0);
-        }
-        self.n += 1;
-        if self.n >= (self.sr * 0.01) as usize {
-            self.n = 0;
-            // The middle of three readings ignores single octave slips and dropouts.
-            self.heard.rotate_left(1);
-            self.heard[2] = self.detect();
-            let mut sorted = self.heard;
-            sorted.sort_unstable_by(f32::total_cmp);
-            self.hz = sorted[1];
-            self.target = v[4];
-            if self.hz > 0. {
-                let note = 69. + 12. * (self.hz / 440.).log2();
-                let fresh = self.center == 0. || (note - self.center).abs() > 0.9;
-                let follow = 1. - (-0.01 / (0.001 + 0.22 * v[5])).exp();
-                self.center = if fresh {
-                    note
-                } else {
-                    self.center + (note - self.center) * follow
-                };
-                let near = |x| nearest(x, v[0] as i32, v[1] as usize);
-                let next = near(self.center);
-                // Stay on a note until the voice clearly leaves it.
-                if fresh
-                    || near(self.goal) != self.goal
-                    || (self.center - next).abs() + 0.15 < (self.center - self.goal).abs()
-                {
-                    self.goal = next;
-                }
-                self.target += (self.goal - self.center) * v[3];
-            } else {
-                self.center = 0.;
-            }
-        }
-        self.shift += (self.target - self.shift) * (1. - (-1000. / (v[2] * self.sr)).exp());
-        // Two crossfaded taps, kept a whole number of cycles apart to stay in phase.
-        let mut size = self.sr * 0.036;
-        if self.hz > 0. {
-            let cycle = 2. * self.sr / self.hz;
-            size = (size / cycle).round().max(1.) * cycle;
-        }
-        size = size.min(self.line.buf.len() as f32 - 4.);
-        self.size += (size - self.size) * 0.0008;
-        let ratio = 2f32.powf(self.shift / 12.);
-        self.phase = (self.phase + (1. - ratio) / self.size).rem_euclid(1.);
-        if self.shift.abs() < 0.01 {
-            self.phase += (0.5 - self.phase) * 0.0003;
-        }
-        let tap = |q: f32| {
-            let w = 0.5 - 0.5 * (TAU * q).cos();
-            self.line.smooth(q * self.size).map(|s| s * w)
-        };
-        let (a, b) = (tap(self.phase), tap((self.phase + 0.5).fract()));
-        [a[0] + b[0], a[1] + b[1]]
-    }
-}
 pub fn nearest(note: f32, key: i32, scale: usize) -> f32 {
     let steps: &[i32] = match scale {
         1 => &[0, 2, 4, 5, 7, 9, 11],
@@ -1229,7 +1058,7 @@ enum Dsp {
     Limiter(Box<Limiter>),
     Clip([f64; 2]),
     Glow(Glow),
-    Tune(Box<Tune>),
+    Tune(Box<tune::Tune>),
     Delay(Echo),
     Reverb(Box<Reverb>),
     Chorus(Ensemble),
@@ -1273,7 +1102,7 @@ impl Unit {
                 Kind::Limiter => Dsp::Limiter(Box::new(Limiter::new(sr))),
                 Kind::Clip => Dsp::Clip([0.; 2]),
                 Kind::Glow => Dsp::Glow(Default::default()),
-                Kind::Tune => Dsp::Tune(Box::new(Tune::new(sr))),
+                Kind::Tune => Dsp::Tune(Box::new(tune::Tune::new(sr))),
                 Kind::Delay => Dsp::Delay(Echo::new(sr, bpm)),
                 Kind::Reverb => Dsp::Reverb(Box::new(Reverb::new(sr))),
                 Kind::Chorus => Dsp::Chorus(Ensemble::new(sr)),
@@ -1569,12 +1398,12 @@ impl Unit {
             }
         }
         if let Dsp::Tune(t) = &self.dsp {
-            // The editor shows the detected note instead of a gain.
-            level = if t.hz > 0. {
-                69. + 12. * (t.hz / 440.).log2()
-            } else {
-                0.
-            };
+            // The editor shows the sung note, the one that comes out and the target.
+            let notes = t.notes();
+            level = notes[0];
+            for (to, v) in slot.scope.bands.iter().zip(notes) {
+                to.store(v.to_bits(), Relaxed);
+            }
         }
         let busy = matches!(&self.dsp, Dsp::Flux(s) if !s.voices.is_empty());
         self.quiet = if silent && !busy && loudest < 1e-6 {
@@ -1596,9 +1425,12 @@ pub fn starts(kind: Kind) -> &'static [(&'static str, &'static [(usize, f32)])] 
             ("Bright mix", &[(2, 1.), (10, -1.), (14, 0.), (22, 1.), (26, 2.5)]),
         ],
         Kind::Tune => &[
-            ("Natural", &[(2, 110.), (3, 0.85), (5, 0.85)]),
-            ("Modern", &[(2, 35.), (3, 1.), (5, 0.45)]),
+            ("Natural", &[(2, 110.), (3, 0.9), (5, 0.85), (6, 0.25), (7, 0.4)]),
+            ("Pop", &[(2, 25.), (3, 1.), (5, 0.35), (7, 0.25)]),
             ("Robot", &[(2, 1.), (3, 1.), (5, 0.)]),
+            ("Trap", &[(2, 1.), (3, 1.), (5, 0.), (11, 1.)]),
+            ("Soft fix", &[(2, 180.), (3, 0.7), (5, 1.), (6, 0.5), (7, 0.6)]),
+            ("Deep voice", &[(2, 20.), (3, 1.), (5, 0.4), (8, -4.)]),
         ],
         Kind::Opto => &[
             ("Soft vocal", &[(0, 0.35), (1, 3.), (2, 0.)]),

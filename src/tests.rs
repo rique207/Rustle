@@ -145,6 +145,27 @@ fn audio_changes_apply_at_once() {
     assert_eq!((s.prefs.driver, s.audio_draft.0, s.audio_draft.3), (4, 4, 512));
 }
 #[test]
+fn moving_the_playhead_never_stops_the_song() {
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    s.a = Some(Audio::configured(&s.p, 4, "", "", 256).unwrap());
+    s.play();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(60));
+    pause();
+    s.scrub(4.);
+    pause();
+    let at = |s: &super::Studio| s.a.as_ref().unwrap().state.pos.load(Relaxed);
+    let place = (4. * 15. * 48000. / s.p.bpm) as u64;
+    // Silent and still while held, but still playing.
+    s.a.as_ref().unwrap().state.peak.store(0, Relaxed);
+    pause();
+    assert!(s.playing() && at(&s) == place, "{} {place}", at(&s));
+    assert_eq!(s.a.as_ref().unwrap().state.peak.load(Relaxed), 0);
+    s.end_scrub();
+    pause();
+    assert!(s.playing() && at(&s) > place);
+}
+#[test]
 fn dummy_transport() {
     let p = Project::demo();
     let mut a = Audio::configured(&p, 4, "", "", 256).unwrap();
@@ -1079,7 +1100,8 @@ fn native_panels_fit_small_windows() {
                 |ctx| s.native_panels(ctx),
             );
         }
-        let id = Id::new(("native", at, slot));
+        let kind = s.p.tracks[at].slot_mut(slot).unwrap().native().unwrap();
+        let id = Id::new(("native", at, slot, kind.info().0));
         let r = ctx.memory(|m| m.area_rect(id)).unwrap();
         assert!(screen.contains_rect(r), "{slot} {r:?}");
     }

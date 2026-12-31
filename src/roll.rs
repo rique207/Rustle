@@ -848,7 +848,7 @@ impl Studio {
                 at.min(self.p.tracks[self.sel].size - 0.01).max(0.)
             }
         };
-        self.seek(to);
+        self.scrub(to);
         self.head = to;
     }
     fn originals(&self) -> Vec<(usize, Note)> {

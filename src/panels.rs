@@ -911,7 +911,7 @@ impl View<'_> {
                 (eq::AUTO, "Auto gain", "Keeps the loudness while you equalize"),
             ] {
                 let mut on = self.v[i] > 0.5;
-                if ui.checkbox(&mut on, text).on_hover_text(hint).changed() {
+                if crate::ui::check(ui, &mut on, text).on_hover_text(hint).changed() {
                     self.v[i] = on as u8 as f32;
                     self.act = Act::Changed;
                 }
@@ -2275,7 +2275,16 @@ impl Studio {
                         }
                     }
                     ui.add_space(6.);
-                    ui.label(RichText::new(kind.info().2).color(crate::ui::sub(ui)));
+                    // A small window has no room for the description beside its presets.
+                    let about = ui.painter().layout_no_wrap(
+                        kind.info().2.into(),
+                        TextStyle::Body.resolve(ui.style()),
+                        crate::ui::sub(ui),
+                    );
+                    let taken = if native::starts(kind).is_empty() { 0. } else { 190. };
+                    if about.size().x < ui.available_width() - taken {
+                        ui.label(RichText::new(kind.info().2).color(crate::ui::sub(ui)));
+                    }
                     if !native::starts(kind).is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if view.presets(ui, kind, &mut own) {

@@ -582,7 +582,7 @@ impl Studio {
                 }
             }
             let mut with = !desk.lone;
-            if ui.checkbox(&mut with, "Export with the picture").changed() {
+            if crate::ui::check(ui, &mut with, "Export with the picture").changed() {
                 desk.lone = !with;
             }
         });

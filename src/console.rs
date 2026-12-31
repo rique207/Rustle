@@ -160,7 +160,13 @@ fn fader(
                     pos2(bar.left(), bar.bottom() - h * level.min(hi)),
                     pos2(bar.right(), bar.bottom() - h * lo),
                 ),
-                0,
+                // Round where the column ends, flat where two colors meet.
+                CornerRadius {
+                    nw: if level <= hi { 3 } else { 0 },
+                    ne: if level <= hi { 3 } else { 0 },
+                    sw: if lo == 0. { 3 } else { 0 },
+                    se: if lo == 0. { 3 } else { 0 },
+                },
                 c,
             );
         }
@@ -375,7 +381,7 @@ impl Studio {
                             }
                             p.rect_filled(
                                 fxrect,
-                                8,
+                                6,
                                 if track.bypass {
                                     bg
                                 } else {
@@ -440,9 +446,9 @@ impl Studio {
                                     text(
                                         &p,
                                         rr.center(),
-                                        "↑",
-                                        if btn.hovered() { ac } else { fg },
-                                        18.,
+                                        egui_phosphor::regular::ARROW_UP,
+                                        if btn.hovered() { ac } else { muted },
+                                        14.,
                                     );
                                     btn.clone().on_hover_text(
                                         "Send audio • right-click for routing or sidechain",
@@ -485,7 +491,7 @@ impl Studio {
                                     pos2(x + 19., r.bottom() - 15.),
                                     vec2(22., 20.),
                                 );
-                                p.rect_filled(br, 3, bg);
+                                p.rect_filled(br, 6, bg);
                                 text(&p, br.center(), "+", ac, 15.);
                                 if ui
                                     .interact(br, id.with("child"), Sense::click())
@@ -563,7 +569,7 @@ impl Studio {
                                     }
                                     p.rect_filled(
                                         br,
-                                        7,
+                                        6,
                                         if *on {
                                             PAL[if j == 0 { 7 } else { 2 }]
                                         } else if b.hovered() {
@@ -638,13 +644,13 @@ impl Studio {
                         }
                         if area.width() + 62. < busw {
                             let r =
-                                Rect::from_min_size(area.right_top() + vec2(10., 0.), vec2(44., h));
+                                Rect::from_min_size(area.right_top() + vec2(10., 0.), vec2(44., h - 23.));
                             let b = ui
                                 .interact(r, ui.id().with("addbus"), Sense::click())
                                 .on_hover_text("Add track");
                             ui.painter().rect_stroke(
                                 r,
-                                4,
+                                9,
                                 (1., muted.gamma_multiply(0.3)),
                                 StrokeKind::Inside,
                             );

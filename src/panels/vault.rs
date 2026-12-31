@@ -384,7 +384,7 @@ impl View<'_> {
         });
         ui.horizontal(|ui| {
             let mut on = z.looped.is_some();
-            if ui.checkbox(&mut on, "Loop").changed() {
+            if crate::ui::check(ui, &mut on, "Loop").changed() {
                 let n = sound.map_or(0, |s| s.1.frames.len()) as u32;
                 z.looped = (on && n > 64).then_some([n / 3, n - 1]);
             }
@@ -393,7 +393,7 @@ impl View<'_> {
                 ui.add(DragValue::new(a).range(0..=b.saturating_sub(32)).speed(40.));
                 ui.add(DragValue::new(b).range(*a + 32..=n).speed(40.));
             }
-            ui.checkbox(&mut z.once, "Play to the end");
+            crate::ui::check(ui, &mut z.once, "Play to the end");
             remove = ui.key_button("Remove").clicked();
             ui.weak(vault::title(Path::new(&z.file)));
         });

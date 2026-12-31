@@ -182,11 +182,11 @@ fn clip_tools(ui: &mut Ui, t: &mut Track, j: usize, ask: &mut Asked) {
         }
         ask.effects = ui.key_button(format!("{}  Effects", icon::FADERS)).clicked();
         let mut back = source(t, j).rev;
-        if ui.checkbox(&mut back, "Reverse").changed() {
+        if crate::ui::check(ui, &mut back, "Reverse").changed() {
             edit(t, j, |s| s.rev = back);
             ask.change = true;
         }
-        ask.change |= ui.checkbox(&mut t.clips[j].muted, "Mute").changed();
+        ask.change |= crate::ui::check(ui, &mut t.clips[j].muted, "Mute").changed();
     });
 }
 // Name, color and level of the track.
@@ -229,7 +229,7 @@ fn sound(ui: &mut Ui, t: &mut Track, ask: &mut Asked, color: Color32) {
         group(ui, "SAMPLER", |ui| {
             ask.change |= dial(ui, "Start", &mut t.start, 0., t.end - 0.005, 0., color);
             ask.change |= dial(ui, "End", &mut t.end, t.start + 0.005, 1., 1., color);
-            ask.change |= ui.checkbox(&mut t.rev, "Reverse").changed();
+            ask.change |= crate::ui::check(ui, &mut t.rev, "Reverse").changed();
         });
         ui.add_space(8.);
     }
@@ -245,8 +245,8 @@ fn sound(ui: &mut Ui, t: &mut Track, ask: &mut Asked, color: Color32) {
             ask.roll = ui.key_button(format!("{}  Piano Roll", icon::PENCIL_SIMPLE)).clicked();
         }
         ask.effects |= ui.key_button(format!("{}  Effects", icon::FADERS)).clicked();
-        ask.change |= ui.checkbox(&mut t.mute, "Mute").changed();
-        ask.change |= ui.checkbox(&mut t.solo, "Solo").changed();
+        ask.change |= crate::ui::check(ui, &mut t.mute, "Mute").changed();
+        ask.change |= crate::ui::check(ui, &mut t.solo, "Solo").changed();
     });
 }
 fn source(t: &Track, j: usize) -> &Track {

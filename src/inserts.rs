@@ -597,7 +597,7 @@ impl Studio {
                                 if let Some(kind) = native {
                                     format!("{}  {}", crate::panels::icon_of(kind), slot.name)
                                 } else if offline {
-                                    format!("↻  {}", slot.name)
+                                    format!("{}  {}", egui_phosphor::regular::ARROW_CLOCKWISE, slot.name)
                                 } else {
                                     slot.name.clone()
                                 },

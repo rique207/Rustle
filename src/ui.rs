@@ -103,6 +103,34 @@ pub fn level_color(peak: f32) -> Color32 {
         rgb(104, 184, 122)
     }
 }
+// A box with a check mark. The one of egui turns into a circle with round corners.
+pub fn check(ui: &mut Ui, on: &mut bool, label: impl Into<String>) -> Response {
+    let ink = ui.visuals().text_color();
+    let room = (ui.available_width() - 24.).max(20.);
+    let text = ui.painter().layout(label.into(), TextStyle::Button.resolve(ui.style()), ink, room);
+    let (r, mut b) =
+        ui.allocate_exact_size(vec2(text.size().x + 26., text.size().y.max(24.)), Sense::click());
+    if b.clicked() {
+        *on = !*on;
+        b.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time(b.id, *on, 0.12);
+    let fade = if ui.is_enabled() { 1. } else { 0.4 };
+    let c = ui.visuals().hyperlink_color.gamma_multiply(fade);
+    let p = ui.painter();
+    let s = Rect::from_center_size(r.left_center() + vec2(9., 0.), Vec2::splat(16.));
+    p.rect_filled(s, 5, ui.visuals().extreme_bg_color);
+    let edge = ink.gamma_multiply(if b.hovered() { 0.55 } else { 0.28 } * (1. - t) * fade);
+    p.rect_stroke(s, 5, (1., edge), StrokeKind::Inside);
+    p.rect_filled(s, 5, c.gamma_multiply(t));
+    if t > 0. {
+        let o = s.center();
+        let mark = vec![o + vec2(-3.6, 0.2), o + vec2(-1., 2.9), o + vec2(3.8, -2.7)];
+        p.add(Shape::line(mark, (1.8, rgb(26, 23, 22).gamma_multiply(t * fade))));
+    }
+    p.galley(pos2(r.left() + 24., r.center().y - text.size().y / 2.), text, ink.gamma_multiply(fade));
+    b.on_hover_cursor(CursorIcon::PointingHand)
+}
 pub fn meter(ui: &mut Ui, x: f32, w: f32, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 6.), Sense::hover());
     ui.painter()
@@ -184,7 +212,7 @@ impl Studio {
               }
             });
             ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.notepad, "Project notes");
+                crate::ui::check(ui, &mut self.notepad, "Project notes");
                 if ui.key_button("Video monitor…").clicked() {
                     if self.preparing.is_none(){
                         if let Some(file)=FileDialog::new().set_title("Open reference video").add_filter("Video", &["mp4","mov","mkv","avi","webm","m4v"]).pick_file(){
@@ -198,16 +226,16 @@ impl Studio {
                     }
                     ui.close_menu();
                 }
-                ui.checkbox(&mut self.library, "Library");
-                ui.checkbox(&mut self.inspect, "Inspector");
+                crate::ui::check(ui, &mut self.library, "Library");
+                crate::ui::check(ui, &mut self.inspect, "Inspector");
                 let mut lower = !self.expanded;
-                if ui.checkbox(&mut lower, "Editors and mixer").changed() {
+                if crate::ui::check(ui, &mut lower, "Editors and mixer").changed() {
                     self.expanded = !lower;
                 }
                 ui.separator();
                 ui.label("Open in separate window");
                 for (i, name) in [(0, "Library"), (2, "Editors and mixer"), (3, "Playlist")] {
-                    if ui.checkbox(&mut self.prefs.floating[i], name).changed() {
+                    if crate::ui::check(ui, &mut self.prefs.floating[i], name).changed() {
                         match i {
                             0 => self.library = true,
                             2 => self.expanded = false,
@@ -216,8 +244,8 @@ impl Studio {
                     }
                 }
                 ui.separator();
-                ui.checkbox(&mut self.prefs.reverse, "Swap side panels");
-                ui.checkbox(&mut self.prefs.above, "Editors above Playlist");
+                crate::ui::check(ui, &mut self.prefs.reverse, "Swap side panels");
+                crate::ui::check(ui, &mut self.prefs.above, "Editors above Playlist");
                 if ui.key_button("Reset layout").clicked() {
                     self.prefs.floating = [false; 4];
                     self.prefs.reverse = false;
@@ -421,7 +449,7 @@ impl Studio {
         let mode = self.prefs.rec_mode.min(2);
         let mut on = [mode != 1, mode != 0];
         for (k, name) in ["Microphone", "MIDI keyboard notes"].iter().enumerate() {
-            if ui.checkbox(&mut on[k], *name).changed() {
+            if crate::ui::check(ui, &mut on[k], *name).changed() {
                 if on == [false; 2] {
                     on[1 - k] = true;
                 }
@@ -434,8 +462,7 @@ impl Studio {
             }
         }
         ui.separator();
-        if ui
-            .checkbox(&mut self.prefs.click, "Metronome while recording")
+        if crate::ui::check(ui, &mut self.prefs.click, "Metronome while recording")
             .changed()
         {
             self.persist();
@@ -668,6 +695,7 @@ impl eframe::App for Studio {
         let mut vis = self.prefs.visuals();
         let ink = vis.text_color();
         let tint = |a: f32| ink.gamma_multiply(a);
+        vis.hyperlink_color = self.accent();
         vis.window_corner_radius = CornerRadius::same(14);
         vis.menu_corner_radius = CornerRadius::same(10);
         vis.window_shadow = epaint::Shadow {
@@ -684,7 +712,7 @@ impl eframe::App for Studio {
             &mut vis.widgets.active,
             &mut vis.widgets.open,
         ] {
-            w.corner_radius = CornerRadius::same(8);
+            w.corner_radius = CornerRadius::same(7);
             w.expansion = 0.;
         }
         vis.widgets.inactive.bg_stroke = Stroke::NONE;

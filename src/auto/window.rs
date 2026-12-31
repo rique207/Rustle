@@ -402,7 +402,7 @@ impl Studio {
             ui.set_width(w);
             for (name, k, unit) in [("Loudness", 0, "LUFS"), ("Highest peak", 1, "dB")] {
                 ui.weak(name);
-                ui.label(format!("{}  →  {} {unit}", lufs(before[k]), lufs(after[k])));
+                ui.label(format!("{}  {}  {} {unit}", lufs(before[k]), egui_phosphor::regular::ARROW_RIGHT, lufs(after[k])));
                 ui.add_space(14.);
             }
         });
@@ -575,7 +575,7 @@ fn auto_row(
             let text = if wishes.skip.contains(&i) {
                 format!("{} LUFS", lufs(row.before))
             } else {
-                format!("{}  →  {} LUFS", lufs(row.before), lufs(row.after))
+                format!("{}  {}  {} LUFS", lufs(row.before), egui_phosphor::regular::ARROW_RIGHT, lufs(row.after))
             };
             ui.label(RichText::new(text).size(12.5));
         });

@@ -401,7 +401,7 @@ impl Screen {
                             if r.failed.load(Relaxed) {
                                 ui.weak("No readable audio stream");
                             } else {
-                                ui.checkbox(&mut self.muted, "Mute video")
+                                crate::ui::check(ui, &mut self.muted, "Mute video")
                                     .on_hover_text("Monitor only • excluded from export");
                                 r.enabled.store(!self.muted, Relaxed);
                             }

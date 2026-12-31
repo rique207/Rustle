@@ -8,11 +8,16 @@ pub fn voice_pitch(t: &Track, tune: f32, n: Note, x: f32, duration: f32) -> Fram
     precise(t, tune, n, x as f64, duration)
 }
 pub fn precise(t: &Track, tune: f32, n: Note, seconds: f64, duration: f32) -> Frame {
+    tuned(t, ratio(n, tune), n, seconds, duration)
+}
+pub fn ratio(n: Note, tune: f32) -> f32 {
+    2f32.powf((n.key as f32 - 60. + tune) / 12.)
+}
+pub fn tuned(t: &Track, pitch: f32, n: Note, seconds: f64, duration: f32) -> Frame {
     let x = seconds as f32;
     if x < 0. || x >= duration {
         return [0.; 2];
     }
-    let pitch = 2f32.powf((n.key as f32 - 60. + tune) / 12.);
     let a = TAU * 261.62555 * pitch * x;
     let env = (x * 300.).min(1.) * ((duration - x) * 100.).min(1.);
     let mut hash = (x * 48000.) as u32;
@@ -97,6 +102,14 @@ pub fn precise(t: &Track, tune: f32, n: Note, seconds: f64, duration: f32) -> Fr
         * n.vel;
     [v * (1. - n.pan).min(1.), v * (1. + n.pan).min(1.)]
 }
+// Decaying filters settle on denormal numbers, which are far slower than normal ones.
+fn snap(v: f32) -> f32 {
+    if v.abs() < 1e-15 {
+        0.
+    } else {
+        v
+    }
+}
 #[derive(Default, Clone, Copy)]
 struct Bell {
     coeff: [f32; 5],
@@ -126,8 +139,8 @@ impl Bell {
         for k in 0..2 {
             let x = y[k];
             y[k] = b0 * x + self.z1[k];
-            self.z1[k] = b1 * x - a1 * y[k] + self.z2[k];
-            self.z2[k] = b2 * x - a2 * y[k];
+            self.z1[k] = snap(b1 * x - a1 * y[k] + self.z2[k]);
+            self.z2[k] = snap(b2 * x - a2 * y[k]);
         }
         y
     }
@@ -286,8 +299,8 @@ impl Fx {
             }
             if t.eq != [0.; 3] || t.deess > 0. {
                 for k in 0..2 {
-                    self.low[k] += self.coeff[0] * (y[k] - self.low[k]);
-                    self.high[k] += self.coeff[1] * (y[k] - self.high[k]);
+                    self.low[k] = snap(self.low[k] + self.coeff[0] * (y[k] - self.low[k]));
+                    self.high[k] = snap(self.high[k] + self.coeff[1] * (y[k] - self.high[k]));
                     let hi = y[k] - self.high[k];
                     y[k] = self.low[k] * self.eq[0]
                         + (self.high[k] - self.low[k]) * self.eq[1]
@@ -295,14 +308,14 @@ impl Fx {
                 }
             }
             let peak = y[0].abs().max(y[1].abs());
-            self.env = peak.max(self.env * self.release);
+            self.env = snap(peak.max(self.env * self.release));
             let gain = if self.env < t.gate {
                 0.
             } else {
                 (1. + t.comp * (self.env * 6. - 1.).max(0.)).recip().sqrt()
             };
             for k in 0..2 {
-                self.lp[k] += self.alpha * (y[k] - self.lp[k]);
+                self.lp[k] = snap(self.lp[k] + self.alpha * (y[k] - self.lp[k]));
                 if t.cutoff < 19999. {
                     y[k] = self.lp[k]
                 }
@@ -313,14 +326,14 @@ impl Fx {
                 if !self.delay.is_empty() {
                     let j = self.i % self.delay.len();
                     let d = self.delay[j][k];
-                    self.delay[j][k] = y[k] + d * 0.39;
+                    self.delay[j][k] = snap(y[k] + d * 0.39);
                     y[k] += d * t.echo
                 }
                 if !self.room.is_empty() {
                     let l = self.room.len();
                     let j = self.i % l;
                     let d = self.room[j][k] * 0.55 + self.room[(j + l / 3 + k * 23) % l][k] * 0.45;
-                    self.room[j][k] = y[k] + d * 0.71;
+                    self.room[j][k] = snap(y[k] + d * 0.71);
                     y[k] += d * t.room
                 }
             }
@@ -343,6 +356,7 @@ impl Fx {
 struct Tuner {
     sr: f32,
     ring: Vec<Frame>,
+    recent: Vec<f32>,
     n: usize,
     phase: f32,
     ratio: f32,
@@ -353,6 +367,7 @@ impl Tuner {
         Self {
             sr,
             ring: vec![[0.; 2]; (sr * 0.08) as usize],
+            recent: vec![0.; (sr * 0.022) as usize + (sr / 70.) as usize + 2],
             n: 0,
             phase: 0.5,
             ratio: 1.,
@@ -362,13 +377,20 @@ impl Tuner {
     fn sample(&self, back: usize) -> Frame {
         self.ring[(self.n + self.ring.len() - back) % self.ring.len()]
     }
-    fn ratio(&self) -> f32 {
+    fn ratio(&mut self) -> f32 {
+        // Unroll the ring once. Correlating it in place divides on every read.
+        let mut i = self.n % self.ring.len();
+        for v in &mut self.recent {
+            *v = self.ring[i][0];
+            i = if i == 0 { self.ring.len() } else { i } - 1;
+        }
+        let recent = &self.recent;
         let stride = (self.sr / 12000.).round().max(1.) as usize;
         let corr = |lag: usize| {
             let (mut ab, mut aa, mut bb) = (0., 0., 0.);
             for j in (0..(self.sr * 0.022) as usize).step_by(stride) {
-                let a = self.sample(j)[0];
-                let b = self.sample(j + lag)[0];
+                let a = recent[j];
+                let b = recent[j + lag];
                 aa += a * a;
                 bb += b * b;
                 ab += a * b

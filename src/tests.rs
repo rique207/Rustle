@@ -892,3 +892,121 @@ fn dummy_take_rejects_recording_without_adding_track() {
     assert_eq!(s.p.tracks.len(), tracks);
     assert!(s.status.contains("Dummy Audio"));
 }
+// Performance baseline. Run with:
+//   cargo test --release perf_ -- --ignored --nocapture --test-threads 1
+// The digest covers every output bit, so an optimization that alters the mix is visible.
+fn digest(p: &Project, frames: u64) -> (u64, std::time::Duration, std::time::Duration) {
+    let mut e = Engine::new(p, 48000);
+    let start = std::time::Instant::now();
+    let mut worst = std::time::Duration::ZERO;
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut i = 0;
+    while i < frames {
+        let block = std::time::Instant::now();
+        for _ in 0..crate::host::N {
+            for v in e.frame(i, false) {
+                hash = (hash ^ v.to_bits() as u64).wrapping_mul(0x100000001b3);
+            }
+            i += 1;
+        }
+        worst = worst.max(block.elapsed());
+    }
+    (hash, start.elapsed(), worst)
+}
+fn perf_audio(seconds: usize) -> Vec<Frame> {
+    let mut x = 1u32;
+    (0..48000 * seconds)
+        .map(|i| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let a = (i as f32 * 0.0289).sin() * 0.3 + x as i32 as f32 / 2147483648. * 0.02;
+            [a, a * 0.8]
+        })
+        .collect()
+}
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_engine() {
+    let mut synth = Project::arrangement();
+    synth.tracks = synth.tracks.iter().cycle().take(60).cloned().collect();
+    let audio = |n: usize, edit: &dyn Fn(usize, &mut Track)| {
+        let mut p = Project::blank();
+        p.bpm = 120.;
+        for i in 0..n {
+            let mut t = Track::sample("a".into(), perf_audio(12), 44100, 120., 0.);
+            edit(i, &mut t);
+            p.tracks.push(t);
+        }
+        p
+    };
+    for (name, p) in [
+        ("synth 60 tracks", synth),
+        ("audio 40 tracks", audio(40, &|_, _| {})),
+        ("audio 40 pitched", audio(40, &|i, t| t.pitch = 1. + (i % 5) as f32)),
+        ("audio 40 muted clips", audio(40, &|_, t| t.clips[0].muted = true)),
+        ("audio 20 full fx", audio(20, &|_, t| {
+            t.eq = [2., -1., 3.];
+            t.comp = 0.4;
+            t.echo = 0.2;
+            t.room = 0.2;
+            t.drive = 0.1;
+            t.cutoff = 9000.;
+            t.native.bands[2][1] = 3.;
+        })),
+        ("silent 40 with fx", {
+            // Only the last eight seconds are silent: this is where denormals used to pile up.
+            let mut p = audio(40, &|_, t| {
+                t.eq = [2., -1., 3.];
+                t.echo = 0.2;
+                t.room = 0.2;
+                t.cutoff = 9000.;
+                t.native.bands[2][1] = 3.;
+            });
+            for t in &mut p.tracks {
+                t.clips[0].len = 0.5;
+            }
+            p
+        }),
+        ("audio 8 tuned", audio(8, &|_, t| t.tune = 0.8)),
+    ] {
+        let (hash, all, worst) = digest(&p, 960_000);
+        println!("{name:22} 20s in {all:>10.2?}  worst block {worst:>9.2?}  digest {hash:016x}");
+    }
+}
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_files() {
+    let mut p = Project::blank();
+    p.bpm = 120.;
+    p.bars = 16;
+    for _ in 0..8 {
+        p.tracks.push(Track::sample("a".into(), perf_audio(60), 48000, 120., 0.));
+    }
+    let dir = std::env::temp_dir().join(format!("rustle-perf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("perf.rustle");
+    p.save(&path).unwrap();
+    let time = |name: &str, f: &dyn Fn()| {
+        let mut all: Vec<_> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                f();
+                start.elapsed()
+            })
+            .collect();
+        all.sort();
+        println!("{name:22} median {:>10.2?}", all[2]);
+    };
+    time("save 184 MB", &|| p.save(&path).unwrap());
+    time("load 184 MB", &|| drop(Project::load(&path).unwrap()));
+    let wave = dir.join("perf.wav");
+    time("export normalized 32s", &|| {
+        render::export(&p, &wave, 48000, 24, false, true, false).unwrap();
+    });
+    for file in [&path, &wave] {
+        let hash = std::fs::read(file).unwrap().iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(0x100000001b3)
+        });
+        println!("{:22} digest {hash:016x}", file.extension().unwrap().to_string_lossy());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

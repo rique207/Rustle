@@ -349,7 +349,7 @@ impl Project {
         let _lock = WRITER.lock().map_err(err)?;
         self.validate()?;
         let (tmp, file) = PendingFile::new(path)?;
-        let mut w = std::io::BufWriter::new(file);
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
         use std::io::Write;
         if self.tracks.iter().any(|t| t.instrument.is_some()) {
             w.write_all(b"RUSTLE06").map_err(err)?;
@@ -406,12 +406,17 @@ impl Project {
         drop(w);
         if path.try_exists().map_err(err)? {
             let backup = path.with_extension("rustle.bak");
-            let (staged, mut output) = PendingFile::new(&backup)?;
-            let mut previous = fs::File::open(path).map_err(err)?;
-            std::io::copy(&mut previous, &mut output).map_err(err)?;
-            output.sync_all().map_err(err)?;
-            drop(output);
-            drop(previous);
+            // The previous save is already on disk. Linking it avoids rewriting all of its audio.
+            let staged = match PendingFile::link(path, &backup) {
+                Some(staged) => staged,
+                None => {
+                    let (staged, mut output) = PendingFile::new(&backup)?;
+                    let mut previous = fs::File::open(path).map_err(err)?;
+                    std::io::copy(&mut previous, &mut output).map_err(err)?;
+                    output.sync_all().map_err(err)?;
+                    staged
+                }
+            };
             staged.commit(&backup)?;
         }
         tmp.commit(path)
@@ -544,12 +549,22 @@ impl Project {
 struct PendingFile(std::path::PathBuf);
 
 impl PendingFile {
-    fn new(path: &Path) -> Result<(Self, fs::File)> {
+    fn name(path: &Path) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        path.with_extension(format!("{}.{}.part", std::process::id(), id))
+    }
+
+    // None on file systems without hard links, such as FAT and exFAT.
+    fn link(from: &Path, path: &Path) -> Option<Self> {
+        let tmp = Self::name(path);
+        fs::hard_link(from, &tmp).ok().map(|_| Self(tmp))
+    }
+
+    fn new(path: &Path) -> Result<(Self, fs::File)> {
         loop {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let tmp = path.with_extension(format!("{}.{}.part", std::process::id(), id));
+            let tmp = Self::name(path);
             match fs::File::options().create_new(true).write(true).open(&tmp) {
                 Ok(file) => return Ok((Self(tmp), file)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -852,7 +867,7 @@ impl Project {
         let mut p = self.clone();
         for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
             if let Some(slot) = &mut t.instrument {
-                if slot.live.is_none() {
+                if !slot.loaded() {
                     return Err(format!("Missing instrument: {}", slot.name));
                 }
                 *slot = crate::host::Insert::load_role(&slot.path, hz, &slot.data, true)?;
@@ -865,6 +880,7 @@ impl Project {
                     continue;
                 }
                 if slot.live.is_none() {
+                    // Built-in effects keep their settings and start clean in the new engine.
                     continue;
                 }
                 let curves = slot.curves.clone();

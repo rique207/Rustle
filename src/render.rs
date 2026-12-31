@@ -1,5 +1,13 @@
 use crate::{engine::Engine, project::*};
 use std::path::Path;
+// Position of the render in progress, for the interface. One export runs at a time.
+static PROGRESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn progress(v: f32) {
+    PROGRESS.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn done() -> f32 {
+    f32::from_bits(PROGRESS.load(std::sync::atomic::Ordering::Relaxed)).clamp(0., 1.)
+}
 #[cfg(test)]
 pub fn export(
     p: &Project,
@@ -66,10 +74,21 @@ fn write_mix(
     }
 
     let mut gain = 1.;
+    // Keep the measured pass and write it back. Only very long mixes are rendered twice.
+    let mut kept: Vec<Frame> = vec![];
+    let keep = normalize && len <= 40_000_000 && kept.try_reserve_exact(len as usize).is_ok();
+    let passes = if normalize && !keep { 2 } else { 1 };
+    let total = (len * passes).max(1);
     if normalize {
         let mut peak = 0f32;
         for i in offset..len + offset {
+            if i % 8192 == 0 {
+                progress((i - offset) as f32 / total as f32);
+            }
             let a = output_frame(e.frame(i, false), mono)?;
+            if keep {
+                kept.push(a);
+            }
             for x in a {
                 peak = peak.max(x.abs())
             }
@@ -77,9 +96,11 @@ fn write_mix(
         if peak > 0. {
             gain = 0.99 / peak
         }
-        e = Engine::new(&p.offline(hz)?, hz);
-        for i in 0..offset {
-            e.frame(i, false);
+        if !keep {
+            e = Engine::new(&p.offline(hz)?, hz);
+            for i in 0..offset {
+                e.frame(i, false);
+            }
         }
     }
     let mut w = hound::WavWriter::new(
@@ -100,7 +121,15 @@ fn write_mix(
     let mut rms = 0f64;
     let mut clips = 0u64;
     for i in offset..len + offset {
-        let a = output_frame(e.frame(i, false), mono)?;
+        let a = match kept.get((i - offset) as usize) {
+            Some(a) => *a,
+            None => {
+                if i % 8192 == 0 {
+                    progress((i - offset + len * (passes - 1)) as f32 / total as f32);
+                }
+                output_frame(e.frame(i, false), mono)?
+            }
+        };
         for &s in &a[..if mono { 1 } else { 2 }] {
             let x = s * gain;
             if !x.is_finite() {

@@ -1,6 +1,6 @@
 use crate::driver::{Output, Plan, Recording};
 use crate::host::N;
-use crate::{dsp::*, project::*};
+use crate::{dsp::*, native::Unit, project::*};
 use cpal::traits::*;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
@@ -25,11 +25,14 @@ struct Lane {
     enabled: bool,
     events: Vec<Event>,
     fx: Fx,
+    units: Vec<Option<Unit>>,
+    synth: Option<Unit>,
     peak: Arc<AtomicU32>,
 }
 pub struct Engine {
     pub latency: usize,
     bus: Fx,
+    bus_units: Vec<Option<Unit>>,
     cache: [Frame; N],
     at: u64,
     buf: vst3_host::AudioBuffers,
@@ -53,11 +56,16 @@ impl Engine {
             } else {
                 t.inserts
                     .iter()
-                    .filter(|x| x.live.is_some() && x.enabled && x.wet > 0.)
-                    .map(|x| x.latency as usize)
+                    .map(|x| x.lag(hz))
                     .sum::<usize>()
                     .min(hz as usize * 3)
             }
+        };
+        let units = |t: &Track| {
+            t.inserts
+                .iter()
+                .map(|x| Unit::new(x, hz as f32, p.bpm))
+                .collect::<Vec<_>>()
         };
         let order = p.order().unwrap_or_default();
         let mut before = vec![0; order.len()];
@@ -161,12 +169,18 @@ impl Engine {
                     next: None,
                     events,
                     fx: Fx::new(t, hz as f32, p.bpm),
+                    units: units(t),
+                    synth: t
+                        .instrument
+                        .as_ref()
+                        .and_then(|x| Unit::new(x, hz as f32, p.bpm)),
                     peak: Arc::default(),
                 }
             })
             .collect();
         Self {
             bus: Fx::new(&p.bus, hz as f32, p.bpm),
+            bus_units: units(&p.bus),
             latency: latency
                 + if p.bus.bypass {
                     0
@@ -174,8 +188,7 @@ impl Engine {
                     p.bus
                         .inserts
                         .iter()
-                        .filter(|x| x.live.is_some() && x.enabled && x.wet > 0.)
-                        .map(|x| x.latency as usize)
+                        .map(|x| x.lag(hz))
                         .sum::<usize>()
                         .min(hz as usize * 3)
                 },
@@ -190,6 +203,27 @@ impl Engine {
             sr,
             step,
             len: (p.bars as f64 * 16. * step).round() as u64,
+        }
+    }
+    // Built-in effect and synth state follows an edited graph, playing or not.
+    fn carry_units(&mut self, old: &mut Self) {
+        let pair = |new: &mut Vec<Option<Unit>>, old: &mut Vec<Option<Unit>>| {
+            for (a, b) in new.iter_mut().zip(old) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    a.carry(b);
+                }
+            }
+        };
+        pair(&mut self.bus_units, &mut old.bus_units);
+        for (i, (a, b)) in self.lanes.iter_mut().zip(&mut old.lanes).enumerate() {
+            if self.p.tracks[i].name != old.p.tracks[i].name {
+                continue;
+            }
+            pair(&mut a.units, &mut b.units);
+            if let (Some(x), Some(y)) = (&mut a.synth, &mut b.synth) {
+                x.carry(y);
+                a.next = b.next;
+            }
         }
     }
     pub fn frame(&mut self, frame: u64, metro: bool) -> Frame {
@@ -242,7 +276,31 @@ impl Engine {
                     continue;
                 }
 
-                if let Some(inst) = &t.instrument {
+                if let (Some(inst), Some(synth)) = (&t.instrument, &mut l.synth) {
+                    if l.next != Some(frame) {
+                        synth.release();
+                        for e in events {
+                            let c = &t.clips[e.c];
+                            if e.at < frame as f64
+                                && e.end > frame as f64
+                                && !c.muted
+                                && c.source.is_none()
+                                && frame as f64 >= c.at as f64 * self.step
+                            {
+                                synth.note(e.n.key, e.n.vel * c.gain);
+                            }
+                        }
+                    }
+                    l.next = Some(frame + N as u64);
+                    let first = l.notes.partition_point(|n| n.0 < frame);
+                    for &(at, key, velocity) in &l.notes[first..] {
+                        if at >= frame + N as u64 {
+                            break;
+                        }
+                        synth.note_at((at - frame) as usize, key, velocity as f32 / 127.);
+                    }
+                    synth.process(inst, &mut block, (frame as f64 / self.step) as f32);
+                } else if let Some(inst) = &t.instrument {
                     if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
                         use vst3_host::midi::{MidiChannel, MidiEvent};
                         let channel = MidiChannel::Ch1;
@@ -308,35 +366,34 @@ impl Engine {
                         }
                     }
                 }
-                for (j, sample) in block.iter_mut().enumerate() {
-                    let f = (frame + j as u64) as f64;
-                    let pos = (f / self.step) as f32;
-                    let mut v = *sample;
-                    for e in events {
-                        if e.at > f {
+                for e in events {
+                    let c = &t.clips[e.c];
+                    if c.muted || (t.instrument.is_some() && c.source.is_none()) {
+                        continue;
+                    }
+                    let source = c.source.as_deref().unwrap_or(t);
+                    let pitch = ratio(e.n, t.pitch);
+                    let duration = ((e.end - e.at) / self.sr) as f32;
+                    let steady = c.fade <= 0. && c.out <= 0.;
+                    let first = (e.at - frame as f64).ceil().max(0.) as usize;
+                    for (j, v) in block.iter_mut().enumerate().skip(first) {
+                        let f = (frame + j as u64) as f64;
+                        if f >= e.end {
                             break;
                         }
-                        let c = &t.clips[e.c];
-                        if (t.instrument.is_some() && c.source.is_none())
-                            || f >= e.end
-                            || pos < c.at
-                        {
+                        let pos = (f / self.step) as f32;
+                        if pos < c.at {
                             continue;
                         }
-                        let gain = c.envelope(pos);
-                        let source = c.source.as_deref().unwrap_or(t);
-                        let s = precise(
-                            source,
-                            t.pitch,
-                            e.n,
-                            (f - e.at) / self.sr,
-                            ((e.end - e.at) / self.sr) as f32,
-                        );
-                        for k in 0..2 {
-                            v[k] += s[k] * gain
-                        }
+                        let gain = if steady { c.gain } else { c.envelope(pos) };
+                        let s = tuned(source, pitch, e.n, (f - e.at) / self.sr, duration);
+                        v[0] += s[0] * gain;
+                        v[1] += s[1] * gain;
                     }
-
+                }
+                for (j, sample) in block.iter_mut().enumerate() {
+                    let pos = ((frame + j as u64) as f64 / self.step) as f32;
+                    let mut v = *sample;
                     if !l.input_delay.is_empty() {
                         std::mem::swap(&mut v, &mut l.input_delay[l.input_at]);
                         l.input_at = (l.input_at + 1) % l.input_delay.len();
@@ -370,8 +427,12 @@ impl Engine {
                     *sample = l.fx.apply(t, v).map(|x| x * t.gain(pos) * duck * pulse);
                 }
                 if !t.bypass {
-                    for insert in &t.inserts {
-                        insert.process(&mut block, &mut self.buf, (frame as f64 / self.step) as f32)
+                    let pos = (frame as f64 / self.step) as f32;
+                    for (insert, unit) in t.inserts.iter().zip(&mut l.units) {
+                        match unit {
+                            Some(unit) => unit.process(insert, &mut block, pos),
+                            None => insert.process(&mut block, &mut self.buf, pos),
+                        }
                     }
                 }
                 let mut peak = 0f32;
@@ -403,12 +464,12 @@ impl Engine {
                 *frame = self.bus.apply(t, *frame)
             }
             if !t.bypass {
-                for fx in &t.inserts {
-                    fx.process(
-                        &mut self.cache,
-                        &mut self.buf,
-                        (frame as f64 / self.step) as f32,
-                    )
+                let pos = (frame as f64 / self.step) as f32;
+                for (insert, unit) in t.inserts.iter().zip(&mut self.bus_units) {
+                    match unit {
+                        Some(unit) => unit.process(insert, &mut self.cache, pos),
+                        None => insert.process(&mut self.cache, &mut self.buf, pos),
+                    }
                 }
             }
         }
@@ -615,6 +676,9 @@ impl Audio {
                     let smooth = s.run.load(Relaxed)
                         && e.lanes.len() == new.lanes.len()
                         && e.step == new.step;
+                    if e.lanes.len() == new.lanes.len() && e.step == new.step {
+                        new.carry_units(&mut e);
+                    }
                     if smooth {
                         new.bus.carry(&mut e.bus);
                         for (i, (a, b)) in new.lanes.iter_mut().zip(&mut e.lanes).enumerate() {
@@ -647,6 +711,9 @@ impl Audio {
             }
             let running = s.run.load(Relaxed);
             if was_running && !running {
+                for synth in e.lanes.iter_mut().filter_map(|l| l.synth.as_mut()) {
+                    synth.release();
+                }
                 for t in &e.p.tracks {
                     if let Some(mut plug) = t
                         .instrument
@@ -665,7 +732,14 @@ impl Audio {
             for _ in 0..incoming.len() {
                 let Some(event) = incoming.pop() else { break };
                 let (key, velocity, track) = event;
-                if let Some(inst) = e.p.tracks.get(track).and_then(|t| t.instrument.as_ref()) {
+                if let Some(synth) = e.lanes.get_mut(track).and_then(|l| l.synth.as_mut()) {
+                    synth.note(key, velocity as f32 / 127.);
+                    if !running {
+                        idle_track = Some(track);
+                        idle_left = if velocity > 0 { hz * 30 } else { hz * 6 };
+                        idle_at = N;
+                    }
+                } else if let Some(inst) = e.p.tracks.get(track).and_then(|t| t.instrument.as_ref()) {
                     if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
                         let ch = vst3_host::midi::MidiChannel::Ch1;
                         let result = if velocity > 0 {
@@ -723,8 +797,20 @@ impl Audio {
                     if idle_at == N {
                         idle_at = 0;
                         idle.fill([0.; 2]);
-                        if let Some(track) = idle_track.and_then(|i| e.p.tracks.get(i)) {
-                            if let Some(mut plug) = track
+                        let i = idle_track.unwrap_or(usize::MAX);
+                        let synth = e.lanes.get_mut(i).and_then(|l| l.synth.as_mut());
+                        if let Some(track) = e.p.tracks.get(i) {
+                            if let (Some(synth), Some(slot)) = (synth, &track.instrument) {
+                                synth.process(slot, &mut idle, 0.);
+                                let gain = if track.mute {
+                                    0.
+                                } else {
+                                    track.level * e.p.master
+                                };
+                                for v in idle.iter_mut().flatten() {
+                                    *v = (*v * gain).clamp(-1., 1.);
+                                }
+                            } else if let Some(mut plug) = track
                                 .instrument
                                 .as_ref()
                                 .and_then(|i| i.live.as_ref())
@@ -920,6 +1006,12 @@ impl Audio {
     }
     pub fn drain(&mut self) {
         while self.back.pop().is_ok() {}
+        // A finished preview would otherwise stay in memory until the next one.
+        if let Ok(mut slot) = self.audition.try_lock() {
+            if slot.as_ref().is_some_and(|(v, i)| *i >= v.len()) {
+                *slot = None;
+            }
+        }
         if let Some((_, rx, v, _)) = &mut self.rec {
             while let Ok(f) = rx.pop() {
                 v.push(f)

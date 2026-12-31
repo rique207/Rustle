@@ -26,8 +26,28 @@ pub struct Insert {
     pub offline: Arc<std::sync::atomic::AtomicBool>,
     #[serde(skip)]
     pub latency: u32,
+    #[serde(skip)]
+    pub scope: Arc<crate::native::Scope>,
 }
 impl Insert {
+    pub fn native(&self) -> Option<crate::native::Kind> {
+        crate::native::Kind::of(&self.path)
+    }
+    // Built-in effects run in the engine and never need an external process.
+    pub fn loaded(&self) -> bool {
+        self.live.is_some() || self.native().is_some()
+    }
+    pub fn lag(&self, hz: u32) -> usize {
+        if !self.enabled || self.wet <= 0. {
+            0
+        } else if let Some(kind) = self.native() {
+            kind.latency(hz)
+        } else if self.live.is_some() {
+            self.latency as usize
+        } else {
+            0
+        }
+    }
     pub fn load(path: &std::path::Path, hz: u32, data: &[u8]) -> Result<Self> {
         Self::load_role(path, hz, data, false)
     }
@@ -37,6 +57,9 @@ impl Insert {
         data: &[u8],
         instrument: bool,
     ) -> Result<Self> {
+        if let Some(kind) = crate::native::Kind::of(path) {
+            return Ok(kind.restore(data));
+        }
         if !path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("vst3"))
@@ -138,9 +161,13 @@ impl Insert {
             offline: Arc::default(),
             data: state,
             latency,
+            scope: Arc::default(),
         })
     }
     pub fn disconnected(&self) -> bool {
+        if self.native().is_some() {
+            return false;
+        }
         if self.offline.load(Relaxed) {
             return true;
         }

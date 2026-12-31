@@ -12,6 +12,7 @@ mod keys;
 mod legacy;
 mod library;
 mod midi;
+mod native;
 mod navigation;
 mod pitch;
 mod project;
@@ -799,7 +800,7 @@ impl Studio {
             .iter()
             .chain(std::iter::once(&self.p.bus))
             .flat_map(|t| &t.inserts)
-            .any(|s| s.enabled && s.live.is_none())
+            .any(|s| s.enabled && !s.path.as_os_str().is_empty() && !s.loaded())
             && !confirm("Some effects are inactive. Export without them?")
         {
             return;
@@ -938,6 +939,10 @@ impl Studio {
                     })
                 {
                     if slot.path.as_os_str().is_empty() {
+                        continue;
+                    }
+                    if let Some(kind) = slot.native() {
+                        slot.scope = kind.insert().scope;
                         continue;
                     }
                     let binary = host::shell_class(&slot.path).map_or(slot.path.as_path(), |x| x.0);

@@ -24,7 +24,7 @@ use std::sync::{
         AtomicBool, AtomicU64,
         Ordering::{Acquire, Release},
     },
-    Arc,
+    Arc, Mutex,
 };
 // Timestamped stereo cache. The output callback never waits for a seek or a decoder.
 pub struct Reference {
@@ -66,22 +66,23 @@ impl Reference {
         std::thread::spawn(move || {
             let mut decoder: Option<Decoder> = None;
             let mut next = 0;
-            let mut last = 0;
+            let mut first = 0;
+            let keep = r.slots.len() as u64 - 4096;
             let mut eof = false;
             let mut buf = [0u8; 8192];
             while r.epoch.load(Acquire) == epoch {
                 let pos = r.head.load(Relaxed);
-                if pos < last || (!eof && pos > next + hz as u64 / 4) {
+                // Going back a little finds the sound still in the ring.
+                if pos < first || pos + keep < next || (!eof && pos > next + hz as u64 / 4) {
                     decoder = None;
                     eof = false;
                 }
-                last = pos;
-                if eof || next > pos + hz as u64 && decoder.is_some() {
+                if decoder.is_some() && (eof || next > pos + hz as u64) {
                     std::thread::sleep(Duration::from_millis(12));
                     continue;
                 }
                 if decoder.is_none() {
-                    next = pos;
+                    (next, first) = (pos, pos);
                     let child = command(&bin)
                         .args([
                             "-threads",
@@ -152,7 +153,9 @@ impl Drop for Listening {
         self.0.epoch.fetch_add(1, Release);
     }
 }
+// What FFmpeg says about a frame. Filter 0 sees the source, the later one what arrives here.
 struct Stamp {
+    source: bool,
     micros: u64,
     size: [usize; 2],
     sar: f32,
@@ -171,58 +174,50 @@ fn stamp(line: &str) -> Option<Stamp> {
         .filter(|n| n.is_finite() && *n > 0.)
         .unwrap_or(1.);
     Some(Stamp {
-        micros: (pts * 1e6).round() as u64,
+        source: line.contains("showinfo_0"),
+        micros: (pts.max(0.) * 1e6).round() as u64,
         size,
         sar,
     })
 }
-struct NativeVideo {
+#[derive(Clone)]
+struct Still {
+    at: u64,
+    image: Arc<ColorImage>,
+    sar: f32,
+}
+impl Still {
+    fn bytes(&self) -> usize {
+        self.image.pixels.len() * 4
+    }
+}
+// FFmpeg at work: pictures arrive on one pipe, their times on the other.
+struct Reel {
     decoder: Decoder,
     times: Receiver<Stamp>,
-    pending: Option<Stamp>,
     start: u64,
-    last: u64,
-    pixels: Vec<u8>,
-    shown: bool,
-    eof: bool,
+    native: Option<[usize; 2]>,
 }
-impl NativeVideo {
-    fn open(bin: &PathBuf, file: &PathBuf, target: u64) -> Result<Self> {
+enum Step {
+    Frame(Still),
+    Wait,
+    End,
+}
+impl Reel {
+    fn open(bin: &PathBuf, before: &[&str], file: &PathBuf, filter: &str, start: u64, calm: bool) -> Result<Self> {
         use std::io::BufRead;
-        let start = target.saturating_sub(100_000);
-        let mut child = command(bin)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "info",
-                "-threads",
-                "3",
-                "-ss",
-                &format!("{:.6}", start as f64 / 1e6),
-                "-protocol_whitelist",
-                "file,pipe",
-                "-i",
-            ])
+        let mut c = command(bin);
+        if calm {
+            // CREATE_NO_WINDOW and BELOW_NORMAL_PRIORITY_CLASS
+            c.creation_flags(0x08004000);
+        }
+        let mut child = c
+            .args(["-hide_banner", "-loglevel", "info"])
+            .args(before)
+            .args(["-ss", &format!("{:.6}", start as f64 / 1e6), "-protocol_whitelist", "file,pipe", "-i"])
             .arg(file)
-            .args([
-                "-map",
-                "0:v:0",
-                "-an",
-                "-sn",
-                "-vf",
-                "showinfo=checksum=0",
-                "-fps_mode",
-                "passthrough",
-                "-pix_fmt",
-                "rgb24",
-                "-threads",
-                "1",
-                "-f",
-                "rawvideo",
-                "-flush_packets",
-                "1",
-                "pipe:1",
-            ])
+            .args(["-map", "0:v:0", "-an", "-sn", "-vf", filter, "-fps_mode", "passthrough"])
+            .args(["-pix_fmt", "rgba", "-threads", "1", "-f", "rawvideo", "-flush_packets", "1", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -230,68 +225,167 @@ impl NativeVideo {
         let stderr = child.stderr.take().unwrap();
         let (tx, times) = channel();
         std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stderr)
-                .lines()
-                .map_while(|r| r.ok())
-            {
-                if let Some(meta) = stamp(&line) {
+            for line in std::io::BufReader::new(stderr).split(b'\n').map_while(|r| r.ok()) {
+                if let Some(meta) = stamp(&String::from_utf8_lossy(&line)) {
                     if tx.send(meta).is_err() {
                         break;
                     }
                 }
             }
         });
-        Ok(Self {
-            decoder: Decoder(child),
-            times,
-            pending: None,
-            start,
-            last: target,
-            pixels: vec![],
-            shown: false,
-            eof: false,
-        })
+        Ok(Self { decoder: Decoder(child), times, start, native: None })
     }
-    fn read(&mut self, target: u64) -> Result<Option<(ColorImage, f32)>> {
-        self.last = target;
-        let mut latest = None;
-        while !self.eof {
-            if self.pending.is_none() {
-                match self.times.recv_timeout(Duration::from_secs(8)) {
-                    Ok(meta) => self.pending = Some(meta),
-                    Err(RecvTimeoutError::Disconnected) => {
-                        self.eof = true;
-                        break;
-                    }
-                    Err(_) => return Err("Video decoder timed out".into()),
+    // The next picture, or `Wait` when there is none yet.
+    fn next(&mut self, patience: Duration) -> Result<Step> {
+        let info = loop {
+            match self.times.recv_timeout(patience) {
+                Ok(m) if m.source => self.native = Some(m.size),
+                Ok(m) => break m,
+                Err(RecvTimeoutError::Disconnected) => return Ok(Step::End),
+                Err(_) => return Ok(Step::Wait),
+            }
+        };
+        let [w, h] = info.size;
+        let count = w.checked_mul(h).filter(|&n| n > 0 && n <= 8192 * 4320).ok_or("Unsupported video dimensions")?;
+        let mut pixels = vec![Color32::BLACK; count];
+        // Color32 is four bytes in the order that FFmpeg writes. Every picture is opaque.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), count * 4) };
+        self.decoder.0.stdout.as_mut().unwrap().read_exact(bytes).map_err(err)?;
+        let image = Arc::new(ColorImage { size: info.size, pixels });
+        Ok(Step::Frame(Still { at: self.start + info.micros, image, sar: info.sar }))
+    }
+}
+const SECOND: u64 = 1_000_000;
+// Pictures behind the playhead are kept as long as there is room, and one second waits ahead,
+// so that playing starts at once and small steps back need no decoder.
+const ROOM: usize = 256 << 20;
+const AHEAD: u64 = SECOND;
+#[derive(Default)]
+struct Shelf {
+    target: u64,
+    // Pixels across that the window can show.
+    width: usize,
+    quit: bool,
+    // Everything from here on is on the shelf or still to come.
+    start: u64,
+    frames: std::collections::VecDeque<Still>,
+    end: bool,
+    // Small pictures of the whole video, for the moment before the exact one is there.
+    posters: Vec<Still>,
+    native: Option<[usize; 2]>,
+    error: String,
+}
+impl Shelf {
+    fn covers(&self, t: u64) -> bool {
+        let last = self.frames.back().map_or(self.start, |f| f.at);
+        // After the last picture of the file it stays on the screen.
+        t + 50 >= self.start && (self.end || t <= last + AHEAD)
+    }
+    // The picture that is on at this time, when it is certain that no later one is.
+    fn exact(&self, t: u64) -> Option<&Still> {
+        let k = self.frames.partition_point(|f| f.at <= t + 50);
+        let sure = k < self.frames.len() || self.end;
+        // The first picture may come a little after the place that was asked for.
+        self.frames.get(k.saturating_sub(1)).filter(|_| sure && t + 50 >= self.start)
+    }
+    fn near(&self, t: u64) -> Option<&Still> {
+        let k = self.posters.partition_point(|f| f.at <= t);
+        let (a, b) = (k.checked_sub(1).and_then(|k| self.posters.get(k)), self.posters.get(k));
+        [a, b].into_iter().flatten().min_by_key(|f| f.at.abs_diff(t))
+    }
+    fn full(&self) -> bool {
+        let size: usize = self.frames.iter().map(|f| f.bytes()).sum();
+        self.frames.back().is_some_and(|f| f.at > self.target + AHEAD)
+            || size > ROOM && self.frames.get(1).is_some_and(|f| f.at > self.target)
+    }
+    fn keep(&mut self, f: Still) {
+        self.frames.push_back(f);
+        let mut size: usize = self.frames.iter().map(|f| f.bytes()).sum();
+        while size > ROOM && self.frames.get(1).is_some_and(|f| f.at <= self.target) {
+            size -= self.frames.pop_front().unwrap().bytes();
+            self.start = self.frames[0].at;
+        }
+    }
+}
+type Shared = Arc<(Mutex<Shelf>, std::sync::Condvar)>;
+fn decode(shared: Shared, bin: PathBuf, file: PathBuf, wake: Context) {
+    let (shelf, bell) = &*shared;
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 6).to_string();
+    let mut reel: Option<Reel> = None;
+    let (mut width, mut born) = (0, Instant::now());
+    loop {
+        let mut s = shelf.lock().unwrap();
+        if s.quit {
+            return;
+        }
+        // While somebody drags the playhead, a decoder gets the time to show something.
+        let fresh = s.frames.is_empty() && born.elapsed() < Duration::from_millis(180);
+        if s.width != width || !s.covers(s.target) && !(fresh && reel.is_some()) {
+            // Half a second earlier, for the way back.
+            let start = s.target.saturating_sub(SECOND / 2);
+            width = s.width;
+            s.frames.clear();
+            (s.start, s.end) = (start, false);
+            s.error.clear();
+            drop(s);
+            drop(reel.take());
+            born = Instant::now();
+            let filter = format!("showinfo=checksum=0,scale=w='min(iw,{width})':h=-2:flags=bilinear,showinfo=checksum=0");
+            match Reel::open(&bin, &["-threads", &threads], &file, &filter, start, false) {
+                Ok(r) => reel = Some(r),
+                Err(e) => {
+                    let mut s = shelf.lock().unwrap();
+                    (s.error, s.end) = (e, true);
                 }
             }
-            let info = self.pending.as_ref().unwrap();
-            if self.shown && self.start + info.micros > target + 50 {
-                break;
+            continue;
+        }
+        if reel.is_none() || s.end || s.full() {
+            drop(bell.wait_timeout(s, Duration::from_millis(250)).unwrap());
+            continue;
+        }
+        drop(s);
+        let step = reel.as_mut().unwrap().next(Duration::from_millis(15));
+        let mut s = shelf.lock().unwrap();
+        match step {
+            Ok(Step::Frame(f)) => {
+                s.native = reel.as_ref().and_then(|r| r.native).or(s.native);
+                let waited = s.exact(s.target).is_none();
+                s.keep(f);
+                if waited && s.exact(s.target).is_some() {
+                    wake.request_repaint();
+                }
             }
-            let info = self.pending.take().unwrap();
-            let [w, h] = info.size;
-            let bytes = w
-                .checked_mul(h)
-                .and_then(|n| n.checked_mul(3))
-                .filter(|&n| n > 0 && n <= 8192 * 4320 * 3)
-                .ok_or("Unsupported video dimensions")?;
-            self.pixels.resize(bytes, 0);
-            self.decoder
-                .0
-                .stdout
-                .as_mut()
-                .unwrap()
-                .read_exact(&mut self.pixels)
-                .map_err(err)?;
-            latest = Some(info);
-            self.shown = true;
+            Ok(Step::Wait) if born.elapsed().as_secs() < 8 || !s.frames.is_empty() => {}
+            other => {
+                if let Err(e) = other {
+                    s.error = e;
+                } else if s.frames.is_empty() {
+                    s.error = "No video frame at this position".into();
+                }
+                s.end = true;
+                wake.request_repaint();
+            }
         }
-        if !self.shown {
-            return Err("No video frame at this position".into());
+    }
+}
+// One small picture for each second at most, from the frames that stand on their own.
+fn posters(shared: Shared, bin: PathBuf, file: PathBuf) {
+    let filter = "select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',scale=320:-2:flags=bilinear,showinfo=checksum=0";
+    let Ok(mut reel) = Reel::open(&bin, &["-threads", "1", "-skip_frame", "nokey"], &file, filter, 0, true) else {
+        return;
+    };
+    loop {
+        let step = reel.next(Duration::from_millis(100));
+        let mut s = shared.0.lock().unwrap();
+        if s.quit || s.posters.len() >= 400 {
+            return;
         }
-        Ok(latest.map(|m| (ColorImage::from_rgb(m.size, &self.pixels), m.sar)))
+        match step {
+            Ok(Step::Frame(f)) => s.posters.push(f),
+            Ok(Step::Wait) => {}
+            _ => return,
+        }
     }
 }
 pub struct Screen {
@@ -300,57 +394,71 @@ pub struct Screen {
     bin: PathBuf,
     muted: bool,
     listening: Option<Listening>,
-    tx: SyncSender<u64>,
-    rx: Receiver<Result<(ColorImage, f32)>>,
+    shared: Shared,
+    started: bool,
+    // The window is being resized. Its size counts once it rests.
+    want: (usize, Instant),
+    shown: Option<(u64, usize)>,
     sar: f32,
-    last: u64,
     texture: Option<TextureHandle>,
-    error: String,
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap().quit = true;
+        self.shared.1.notify_all();
+    }
 }
 impl Screen {
     pub fn open(bin: PathBuf, file: PathBuf) -> Self {
-        let (tx, req) = sync_channel::<u64>(1);
-        let (reply, rx) = sync_channel(1);
-        let path = file.clone();
-        let exe = bin.clone();
-        std::thread::spawn(move || {
-            let mut decoder: Option<NativeVideo> = None;
-            while let Ok(target) = req.recv() {
-                let result = (|| -> Result<_> {
-                    if decoder
-                        .as_ref()
-                        .is_none_or(|v| target < v.last || target > v.last + 500_000)
-                    {
-                        decoder = None;
-                        decoder = Some(NativeVideo::open(&bin, &path, target)?);
-                    }
-                    decoder.as_mut().unwrap().read(target)
-                })();
-                let message = match result {
-                    Ok(None) => continue,
-                    Ok(Some(img)) => Ok(img),
-                    Err(e) => {
-                        decoder = None;
-                        Err(e)
-                    }
-                };
-                if reply.send(message).is_err() {
-                    break;
-                }
-            }
-        });
+        let shelf = Shelf { width: 960, ..Default::default() };
         Self {
             file,
             mux: false,
-            bin: exe,
+            bin,
             muted: true,
             listening: None,
-            tx,
-            rx,
-            last: u64::MAX,
+            shared: Arc::new((Mutex::new(shelf), Default::default())),
+            started: false,
+            want: (960, Instant::now()),
+            shown: None,
             texture: None,
             sar: 1.,
-            error: String::new(),
+        }
+    }
+    // Asks for the picture of a moment and puts the best one there is into the texture.
+    fn aim(&mut self, ctx: &Context, target: u64) {
+        if !std::mem::replace(&mut self.started, true) {
+            let (a, b) = (self.shared.clone(), self.shared.clone());
+            let (bin, file, wake) = (self.bin.clone(), self.file.clone(), ctx.clone());
+            std::thread::spawn(move || decode(a, bin, file, wake));
+            let (bin, file) = (self.bin.clone(), self.file.clone());
+            std::thread::spawn(move || posters(b, bin, file));
+        }
+        let mut s = self.shared.0.lock().unwrap();
+        if self.want.0 != s.width && self.want.1.elapsed().as_millis() > 300 {
+            s.width = self.want.0;
+        }
+        s.target = target;
+        let still = s.exact(target).or_else(|| s.near(target).filter(|f| {
+            // The picture on the screen may be closer than the small one.
+            self.shown.is_none_or(|(at, _)| at.abs_diff(target) > f.at.abs_diff(target).max(SECOND / 4))
+        }));
+        let Some(still) = still.cloned() else {
+            drop(s);
+            self.shared.1.notify_all();
+            return;
+        };
+        drop(s);
+        self.shared.1.notify_all();
+        let key = (still.at, still.image.size[0]);
+        if self.shown == Some(key) {
+            return;
+        }
+        (self.shown, self.sar) = (Some(key), still.sar);
+        if let Some(t) = &mut self.texture {
+            t.set(still.image, TextureOptions::LINEAR)
+        } else {
+            self.texture = Some(ctx.load_texture("monitor", still.image, TextureOptions::LINEAR))
         }
     }
     pub fn show(&mut self, ctx: &Context, time: f32, audio: Option<&Audio>) -> bool {
@@ -368,25 +476,11 @@ impl Screen {
         } else {
             self.listening = None;
         }
-        let frame = (time as f64 * 1e6).round() as u64;
-        if self.last != frame && self.tx.try_send(frame).is_ok() {
-            self.last = frame;
-        }
-        if let Ok(result) = self.rx.try_recv() {
-            match result {
-                Ok((img, sar)) => {
-                    self.error.clear();
-                    self.sar = sar;
-                    if let Some(t) = &mut self.texture {
-                        t.set(img, TextureOptions::LINEAR)
-                    } else {
-                        self.texture =
-                            Some(ctx.load_texture("monitor", img, TextureOptions::LINEAR))
-                    }
-                }
-                Err(e) => self.error = e,
-            }
-        }
+        self.aim(ctx, (time.max(0.) as f64 * 1e6).round() as u64);
+        let (native, error) = {
+            let s = self.shared.0.lock().unwrap();
+            (s.native, s.error.clone())
+        };
         let mut close = false;
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("monitor"),
@@ -408,8 +502,7 @@ impl Screen {
                         } else {
                             ui.weak("No audio output");
                         }
-                        if let Some(tex) = &self.texture {
-                            let [w, h] = tex.size();
+                        if let Some([w, h]) = native {
                             ui.separator();
                             ui.label(format!("{w} × {h}"));
                             if ui
@@ -419,7 +512,7 @@ impl Screen {
                             {
                                 let px = ctx.pixels_per_point();
                                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(
-                                    w as f32 * self.sar / px,
+                                    w as f32 * self.sar.max(0.01) / px,
                                     h as f32 / px + ui.max_rect().height() + 5.,
                                 )));
                             }
@@ -434,13 +527,19 @@ impl Screen {
                 CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(Color32::BLACK))
                     .show(ctx, |ui| {
-                        if !self.error.is_empty() {
-                            ui.label(&self.error);
+                        if !error.is_empty() {
+                            ui.label(&error);
                         } else if let Some(tex) = &self.texture {
                             let r = ui.max_rect();
                             let mut native = tex.size_vec2();
                             native.x *= self.sar;
                             let size = native * (r.width() / native.x).min(r.height() / native.y);
+                            // Decoding more pixels than the window has would only cost time.
+                            let px = size.x / self.sar.max(0.01) * ctx.pixels_per_point();
+                            let want = ((px / 320.).ceil() as usize).clamp(1, 12) * 320;
+                            if want != self.want.0 {
+                                self.want = (want, Instant::now());
+                            }
                             ui.painter().image(
                                 tex.id(),
                                 Rect::from_center_size(r.center(), size),
@@ -644,6 +743,46 @@ pub fn mux(bin: &PathBuf, src: &PathBuf, wav: &PathBuf) -> Result<String> {
     Ok(format!("Video mix saved to {}", dest.display()))
 }
 
+// The clip has 24 frames a second and shows its frame number as a level of gray.
+#[test]
+#[ignore = "Uses RUSTLE_FFMPEG and a clip made for this test"]
+fn every_position_shows_its_own_frame() {
+    let bin = PathBuf::from(std::env::var("RUSTLE_FFMPEG").unwrap());
+    let file = PathBuf::from(std::env::var("RUSTLE_CLIP").unwrap());
+    let ctx = Context::default();
+    let mut v = Screen::open(bin, file);
+    let _ = ctx.run(Default::default(), |ctx| v.aim(ctx, 0));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(v.shared.0.lock().unwrap().posters.len() > 3);
+    // Returns the frame on the screen and how long it took to be exact.
+    let mut go = |frame: u64| {
+        let t = frame * SECOND / 24 + 3000;
+        let from = Instant::now();
+        loop {
+            v.aim(&ctx, t);
+            let s = v.shared.0.lock().unwrap();
+            if let Some(f) = s.exact(t) {
+                assert_eq!((f.at * 24 + SECOND / 2) / SECOND, frame);
+                let mid = f.image.pixels[f.image.pixels.len() / 2].r() as f32;
+                assert!((mid - (frame % 200) as f32 - 20.).abs() < 6., "{frame} {mid}");
+                assert_eq!(v.shown, Some((f.at, f.image.size[0])));
+                return from.elapsed().as_millis();
+            }
+            assert!(from.elapsed().as_secs() < 8 && s.error.is_empty(), "{frame} {}", s.error);
+            drop(s);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    go(0);
+    std::thread::sleep(Duration::from_millis(700));
+    let play = (0..72).map(|f| { std::thread::sleep(Duration::from_millis(30)); go(f) }).max();
+    let back = (45..70).rev().map(&mut go).max();
+    let jumps: Vec<_> = [400, 130, 300, 900, 20, 610].into_iter().map(&mut go).collect();
+    println!("playing at most {play:?} ms, back {back:?} ms, jumps {jumps:?} ms");
+    assert!(play < Some(20) && back < Some(20));
+    let last = go(959);
+    println!("end {last} ms");
+}
 #[test]
 #[ignore]
 fn reference_video() {
@@ -668,16 +807,6 @@ fn reference_video() {
         let mut v = [0.; 2];
         r.mix(1010, &mut v);
         assert_eq!(v, [0.; 2]);
-    }
-    let v = Screen::open(bin.clone(), file.clone());
-    for frame in [0, 1, 18, 4] {
-        v.tx.send(frame * 1_000_000 / 24).unwrap();
-        let rgb = v.rx.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
-        let px = rgb.0.pixels[0];
-        assert!(px.r() > 200 && px.g() < 40);
-        if std::env::var_os("RUSTLE_TEST_HD").is_some() {
-            assert_eq!(rgb.0.size, [1920, 1080]);
-        }
     }
     let audio = file.with_extension(format!("{}.wav", std::process::id()));
     render::section(

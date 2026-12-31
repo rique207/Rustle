@@ -1,0 +1,251 @@
+// Shakes the windows with a mouse, the way an impatient person would, and fails when one of
+// them stops answering, panics, or leaves a setting that the sound cannot use.
+use crate::host::N;
+use crate::native::{self, Kind, SCOPE};
+use crate::panels::SYNTH;
+use crate::project::*;
+use crate::*;
+use eframe::App;
+use egui::*;
+use std::time::Instant;
+
+struct Dice(u32);
+impl Dice {
+    fn roll(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 16777216.
+    }
+    fn spot(&mut self, r: Rect) -> Pos2 {
+        r.lerp_inside(vec2(self.roll(), self.roll()))
+    }
+}
+// A window that waits for itself never comes back, so the work runs beside a clock.
+fn within<T: Send + 'static>(what: &str, secs: u64, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hand = std::thread::Builder::new().stack_size(16 << 20).spawn(move || tx.send(work()).ok()).unwrap();
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok(v) => v,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("{what} froze"),
+        Err(_) => match hand.join() {
+            Err(e) => std::panic::resume_unwind(e),
+            Ok(_) => panic!("{what} stopped"),
+        },
+    }
+}
+fn wheel(y: f32, modifiers: Modifiers) -> Event {
+    Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., y), modifiers }
+}
+fn press(pos: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton { pos, button, pressed, modifiers }
+}
+fn bare() -> Studio {
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.prefs.skip_updates = true;
+    // Nothing here may ask about saving.
+    (s.dirty, s.changed) = (false, false);
+    s
+}
+// Turns, drags and clicks on one effect. Returns the average time of a frame in milliseconds.
+fn shake(kind: Kind, data: Option<Vec<f32>>, size: Vec2, seed: u32) -> f32 {
+    let mut s = bare();
+    s.p.tracks = vec![Track::new(Sound::Keys, 0), Track::new(Sound::Kick, 1)];
+    let mut slot = kind.insert();
+    if let Some(v) = data {
+        slot.data = native::encode(&v);
+    }
+    let instrument = matches!(kind, Kind::Flux | Kind::Vault);
+    let j = if instrument { SYNTH } else { 0 };
+    if instrument {
+        s.p.tracks[0].instrument = Some(slot);
+    } else {
+        s.p.tracks[0].inserts = vec![slot];
+    }
+    for n in 0..SCOPE / N {
+        let tone = std::array::from_fn(|k| [((n * N + k) as f32 * 0.07).sin() * 0.4; 2]);
+        s.p.tracks[0].slot_mut(j).unwrap().scope.write(&tone);
+    }
+    s.fx.panels.open = vec![(0, j)];
+    let ctx = Context::default();
+    let mut dice = Dice(seed);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let (mut time, mut spent, mut n) = (1., 0., 0);
+    let mut frame = |s: &mut Studio, events: Vec<Event>, modifiers: Modifiers, wait: f64| {
+        time += wait;
+        let input = RawInput { screen_rect: Some(screen), time: Some(time), events, modifiers, ..Default::default() };
+        let start = Instant::now();
+        let out = ctx.run(input, |ctx| {
+            s.native_panels(ctx);
+            navigation::rest_wheel(ctx);
+        });
+        let _ = ctx.tessellate(out.shapes, 1.);
+        spent += start.elapsed().as_secs_f32() * 1000.;
+        n += 1;
+    };
+    let area = |ctx: &Context| ctx.memory(|m| m.area_rect(Id::new(("native", 0usize, j, kind.info().0))));
+    for _ in 0..4 {
+        frame(&mut s, vec![], Modifiers::NONE, 0.02);
+    }
+    for step in 0..260 {
+        if s.fx.panels.open.is_empty() {
+            s.fx.panels.open = vec![(0, j)];
+            frame(&mut s, vec![], Modifiers::NONE, 0.02);
+        }
+        let at = dice.spot(area(&ctx).unwrap_or(screen).intersect(screen));
+        let held = match (dice.roll() * 8.) as usize {
+            0 => Modifiers::SHIFT,
+            1 => Modifiers::ALT,
+            2 => Modifiers::CTRL,
+            _ => Modifiers::NONE,
+        };
+        frame(&mut s, vec![Event::PointerMoved(at)], held, 0.02);
+        // The Vault has buttons that open windows of Windows itself, so it is only turned.
+        if step % 3 == 0 || kind == Kind::Vault {
+            for _ in 0..3 {
+                let y = if dice.roll() > 0.5 { 1. } else { -1. };
+                frame(&mut s, vec![wheel(y * 3., held)], held, 0.4);
+            }
+            continue;
+        }
+        let button = if dice.roll() < 0.2 { PointerButton::Secondary } else { PointerButton::Primary };
+        for _ in 0..if dice.roll() < 0.25 { 2 } else { 1 } {
+            frame(&mut s, vec![press(at, button, true, held)], held, 0.03);
+            if dice.roll() < 0.5 {
+                for _ in 0..3 {
+                    let to = dice.spot(screen.expand(60.));
+                    let mut events = vec![Event::PointerMoved(to)];
+                    if dice.roll() < 0.3 {
+                        events.push(wheel(1., held));
+                    }
+                    frame(&mut s, events, held, 0.02);
+                }
+            }
+            let last = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(at);
+            frame(&mut s, vec![press(last, button, false, held)], held, 0.03);
+        }
+    }
+    // What the mouse left behind has to be playable.
+    let slot = s.p.tracks[0].slot_mut(j).unwrap();
+    slot.enabled = true;
+    for (v, p) in kind.values(&slot.data).iter().zip(kind.params()) {
+        assert!(v.is_finite(), "{kind:?} left {v} in {}", p.name);
+    }
+    let t = &mut s.p.tracks[0];
+    (t.used, t.clips) = (true, vec![Clip::new(0., 16., 0)]);
+    t.patterns[0] = vec![Note::new(0., 60), Note::new(4., 67)];
+    let mut e = crate::engine::Engine::new(&s.p, 48000);
+    for f in 0..24000 {
+        let v = e.frame(f, false);
+        assert!(v[0].is_finite() && v[1].is_finite() && v[0].abs() < 60., "{kind:?} sends out {v:?}");
+    }
+    spent / n as f32
+}
+
+#[test]
+fn every_effect_window_survives_the_mouse() {
+    let mut jobs: Vec<(Kind, Option<Vec<f32>>)> = native::EFFECTS.iter().map(|k| (*k, None)).collect();
+    jobs.extend([(Kind::Flux, None), (Kind::Vault, None)]);
+    let mut v = Kind::Eq.values(&[]);
+    v[native::eq::MODE] = 1.;
+    jobs.push((Kind::Eq, Some(v)));
+    for (k, (kind, data)) in jobs.into_iter().enumerate() {
+        for (n, size) in [vec2(1280., 760.), vec2(720., 430.)].into_iter().enumerate() {
+            let data = data.clone();
+            let ms = within(&format!("{kind:?} at {size}"), 90, move || {
+                shake(kind, data, size, 7919 * (k as u32 * 2 + n as u32 + 1))
+            });
+            println!("{kind:?} {size} {ms:.2} ms a frame");
+        }
+    }
+}
+
+#[test]
+fn the_wheel_is_safe_all_over_the_program() {
+    let step = |view: usize| {
+        within(&format!("view {view}"), 90, move || {
+            let mut s = bare();
+            s.replace(Project::arrangement(), None);
+            s.landing = false;
+            s.dirty = false;
+            for k in native::EFFECTS {
+                s.p.tracks[1].inserts.push(k.insert());
+            }
+            s.sel = 1;
+            s.tab = view.min(2);
+            match view {
+                3 => s.inspect = true,
+                4 => s.settings = true,
+                5 => s.export = true,
+                6 => s.plugins = true,
+                7 => s.nav.guide = true,
+                8 => s.choose_instrument(None),
+                9 => s.notepad = true,
+                10 => s.updates = true,
+                _ => {}
+            }
+            let ctx = Context::default();
+            let mut own = eframe::Frame::_new_kittest();
+            let mut time = 1.;
+            let mut frame = |s: &mut Studio, events: Vec<Event>, modifiers: Modifiers| {
+                time += 0.2;
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.)));
+                let input = RawInput { screen_rect, time: Some(time), events, modifiers, ..Default::default() };
+                let out = ctx.run(input, |ctx| s.update(ctx, &mut own));
+                let _ = ctx.tessellate(out.shapes, 1.);
+            };
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) && ctx.cumulative_pass_nr() < 40 {
+                frame(&mut s, vec![], Modifiers::NONE);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for held in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL, Modifiers::ALT] {
+                for y in 0..15 {
+                    for x in 0..18 {
+                        let at = pos2(36. + x as f32 * 71., 25. + y as f32 * 50.);
+                        let up = if (x + y) % 2 == 0 { 1. } else { -1. };
+                        frame(&mut s, vec![Event::PointerMoved(at), wheel(up, held)], held);
+                    }
+                }
+            }
+        })
+    };
+    for view in 0..11 {
+        step(view);
+    }
+}
+
+#[test]
+fn a_double_click_on_a_vocal_opens_the_inspector() {
+    let hit = within("the Playlist", 60, || {
+        (3..14).find(|k| {
+            let mut s = bare();
+            s.p.tracks = vec![Track::sample("Vocal".into(), vec![[0.2; 2]; 48000 * 20], 48000, 120., 0.)];
+            (s.landing, s.dirty, s.changed) = (false, false, false);
+            let ctx = Context::default();
+            let mut own = eframe::Frame::_new_kittest();
+            let (mut time, mut frame) = (1., 0);
+            let mut run = |s: &mut Studio, events: Vec<Event>| {
+                (time, frame) = (time + 0.05, frame + 1);
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.)));
+                let input = RawInput { screen_rect, time: Some(time), events, ..Default::default() };
+                let _ = ctx.run(input, |ctx| s.update(ctx, &mut own));
+            };
+            for _ in 0..12 {
+                run(&mut s, vec![]);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Far to the right, where there is nothing but clips.
+            let at = pos2(700., *k as f32 * 20.);
+            run(&mut s, vec![Event::PointerMoved(at)]);
+            for click in 0..2 {
+                assert!(!s.inspect, "one click is not enough {click}");
+                run(&mut s, vec![press(at, PointerButton::Primary, true, Modifiers::NONE)]);
+                run(&mut s, vec![press(at, PointerButton::Primary, false, Modifiers::NONE)]);
+            }
+            s.inspect && s.clip == Some(0)
+        })
+    });
+    assert!(hit.is_some());
+}

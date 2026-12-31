@@ -288,9 +288,13 @@ impl Studio {
             toggle(ui, &mut self.tail, "Let echoes ring out for 3 s", ac)
                 .on_hover_text("Adds 3 seconds after the last bar");
         }
+        toggle(ui, &mut self.dry[0], "Save without mixer effects", ac)
+            .on_hover_text("Leaves out the effects of every track. Volume and pan stay");
+        toggle(ui, &mut self.dry[1], "Save without master effects", ac)
+            .on_hover_text("Leaves out the effects of the Master. Its volume stays");
         if self.format == 0 {
             toggle(ui, &mut self.stems, "Also save each track separately", ac)
-                .on_hover_text("One WAV per track, next to the mix");
+                .on_hover_text("One WAV per track, next to the mix. With tracks in solo, only those");
             if self.zone.is_none() {
                 if let Some(v) = &mut self.video {
                     toggle(ui, &mut v.mux, "Also save the video with this audio", ac)

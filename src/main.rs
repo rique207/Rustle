@@ -39,6 +39,8 @@ mod render;
 mod splash;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod shake;
 mod ui;
 mod update;
 mod video;
@@ -238,6 +240,10 @@ struct Studio {
     norm: bool,
     tail: bool,
     stems: bool,
+    // Exports leave out the effects of the mixer and of the master.
+    dry: [bool; 2],
+    // The notes were taken out to a window of Windows itself.
+    notes_out: bool,
     zoom: f32,
     grid: f32,
     key: i32,
@@ -378,6 +384,8 @@ impl Studio {
             norm: false,
             tail: true,
             stems: false,
+            dry: [false; 2],
+            notes_out: false,
             zoom: 1.,
             grid: 1.,
             key: 60,
@@ -986,19 +994,19 @@ impl Studio {
             return;
         }
 
-        if self
-            .p
-            .tracks
+        let mut p = self.p.clone();
+        render::dry(&mut p, self.dry[0], self.dry[1]);
+        if p.tracks
             .iter()
-            .chain(std::iter::once(&self.p.bus))
+            .chain(std::iter::once(&p.bus))
+            .filter(|t| !t.bypass)
             .flat_map(|t| &t.inserts)
             .any(|s| s.enabled && !s.path.as_os_str().is_empty() && !s.loaded())
             && !confirm("Some effects are inactive. Export without them?")
         {
             return;
         }
-        let (mut p, hz, bits, mono, norm, tail, stems) = (
-            self.p.clone(),
+        let (hz, bits, mono, norm, tail, stems) = (
             self.hz,
             self.bits,
             self.mono,
@@ -1018,7 +1026,7 @@ impl Studio {
         self.export_path = path.clone();
         self.status = "Exporting…".into();
         render::begin(if kind == 0 && stems {
-            p.tracks.len() + 1
+            render::chosen(&p).len() + 1
         } else {
             1
         });
@@ -1051,22 +1059,7 @@ impl Studio {
                 }
                 let msg = render::section(&p, &path, hz, bits, mono, norm, tail, zone)?;
                 if stems {
-                    for i in 0..p.tracks.len() {
-                        for (j, t) in p.tracks.iter_mut().enumerate() {
-                            t.solo = i == j;
-                            t.mute = false
-                        }
-                        render::section(
-                            &p,
-                            &path.with_extension(format!("{:02}.wav", i + 1)),
-                            hz,
-                            bits,
-                            mono,
-                            false,
-                            tail,
-                            zone,
-                        )?;
-                    }
+                    render::stems(p, &path, hz, bits, mono, tail, zone)?;
                 }
                 if let Some((bin, src)) = video {
                     if msg.starts_with("Destination busy") {
@@ -1312,6 +1305,13 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     let _ = fs::create_dir_all(home());
+    // What went wrong and where, for the next time somebody asks.
+    let tell = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |e| {
+        let trace = std::backtrace::Backtrace::force_capture();
+        let _ = fs::write(home().join("crash.txt"), format!("Rustle {}\n{e}\n{trace}", update::VERSION));
+        tell(e)
+    }));
     let arg = std::env::args_os().nth(1);
     if arg.as_deref() == Some(std::ffi::OsStr::new("--classes")) {
         if let Some(path) = std::env::args().nth(2) {
@@ -1369,6 +1369,8 @@ fn main() -> eframe::Result<()> {
             }
             egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
             cc.egui_ctx.set_fonts(fonts);
+            // Colors belong to one of two styles of egui, and windows of their own may start in the other.
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             let app = Studio::new(arg.map(PathBuf::from));
             splash::maximize();
             drop(splash);

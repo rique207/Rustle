@@ -392,9 +392,11 @@ impl Book {
         let full = ui.available_rect_before_wrap();
         let side = if full.width() > 520. { 178. } else { 0. };
         if side > 0. {
+            let inside = ui.layer_id().order != Order::Background;
+            let corner = if inside { ui.visuals().window_corner_radius.sw } else { 0 };
             let r = Rect::from_min_size(full.min, vec2(side, full.height()));
             ui.painter()
-                .rect_filled(r, 0, ui.visuals().extreme_bg_color.gamma_multiply(0.6));
+                .rect_filled(r, CornerRadius { sw: corner, ..CornerRadius::ZERO }, ui.visuals().extreme_bg_color.gamma_multiply(0.6));
             ui.scope_builder(UiBuilder::new().max_rect(r.shrink(9.)), |ui| {
                 self.sidebar(ui, ac)
             });
@@ -1051,7 +1053,7 @@ impl Studio {
             }
         }
     }
-    pub fn notes_window(&mut self, ctx: &Context) {
+    pub fn keep_notes(&mut self) {
         if let Some(at) = self.notes.changed {
             if self.path.is_none() {
                 // Without a project file the notes are saved together with the first save.
@@ -1060,12 +1062,18 @@ impl Studio {
                 self.write_notes();
             }
         }
+    }
+    pub fn notes_window(&mut self, ctx: &Context) {
         if !self.notepad || self.landing {
             return;
         }
         let ac = self.accent();
         let ms = (self.head * 15000. / self.p.bpm) as usize;
         let clock = format!("{}:{:02}", ms / 60000, ms / 1000 % 60);
+        if !self.notes_out {
+            self.notes_inside(ctx, ac, &clock);
+            return;
+        }
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("notes"),
             ViewportBuilder::default()
@@ -1077,11 +1085,70 @@ impl Studio {
                     .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
                     .show(ctx, |ui| self.notes.show(ui, ac, &clock));
                 if ctx.input(|i| i.viewport().close_requested()) {
-                    self.notepad = false;
+                    (self.notepad, self.notes_out) = (false, false);
                     self.write_notes();
                 }
             },
         );
+    }
+    // Inside the program, so that it has the glass and the background of every other window.
+    fn notes_inside(&mut self, ctx: &Context, ac: Color32, clock: &str) {
+        const HEAD: f32 = 40.;
+        let screen = ctx.screen_rect();
+        let size = vec2(780., 560.).min(screen.size() - vec2(40., 40.));
+        let (mut close, mut out) = (false, false);
+        Window::new("Notes")
+            .id(Id::new("notepad"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(true)
+            .default_rect(Rect::from_center_size(screen.center(), size))
+            .min_size([340., 260.])
+            .max_size(screen.size() - vec2(20., 20.))
+            .frame(egui::Frame::window(&ctx.style()).inner_margin(0.))
+            .show(ctx, |ui| {
+                let all = ui.available_rect_before_wrap();
+                let head = Rect::from_min_size(all.min, vec2(all.width(), HEAD));
+                let round = ui.visuals().window_corner_radius;
+                let ink = ui.visuals().text_color();
+                let dark = ui.visuals().extreme_bg_color.gamma_multiply(0.55);
+                let p = ui.painter();
+                p.rect_filled(head, CornerRadius { sw: 0, se: 0, ..round }, dark);
+                p.hline(head.x_range(), head.bottom(), (1., ink.gamma_multiply(0.08)));
+                let y = head.center().y;
+                p.text(pos2(head.left() + 23., y), Align2::CENTER_CENTER, icon::NOTEPAD, FontId::proportional(18.), ac);
+                let r = p.text(pos2(head.left() + 42., y), Align2::LEFT_CENTER, "Notes", FontId::proportional(15.), ink);
+                let room = Rect::from_min_max(pos2(r.right() + 12., head.top()), head.right_bottom() - vec2(84., 0.));
+                p.with_clip_rect(room.intersect(ui.clip_rect())).text(
+                    pos2(room.left(), y + 1.),
+                    Align2::LEFT_CENTER,
+                    &self.p.title,
+                    FontId::proportional(12.5),
+                    sub(ui),
+                );
+                for (k, glyph, hint) in [(0, icon::X, "Close"), (1, icon::ARROW_SQUARE_OUT, "Open in a window of its own, for another screen")] {
+                    let r = Rect::from_center_size(pos2(head.right() - 22. - 32. * k as f32, y), vec2(28., 28.));
+                    let b = ui.interact(r, ui.id().with(("notes-head", k)), Sense::click());
+                    if b.hovered() {
+                        ui.painter().rect_filled(r, 8, ink.gamma_multiply(0.1));
+                    }
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(15.), ink);
+                    if b.on_hover_text(hint).clicked() {
+                        if k == 0 { close = true } else { out = true }
+                    }
+                }
+                let body = Rect::from_min_max(pos2(all.left(), head.bottom() + 1.), all.max);
+                ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+                    ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                    self.notes.show(ui, ac, clock)
+                });
+                ui.advance_cursor_after_rect(all);
+            });
+        self.notes_out = out;
+        if close {
+            self.notepad = false;
+            self.write_notes();
+        }
     }
 }
 
@@ -1232,7 +1299,7 @@ mod tests {
         s.a = None;
         s.notes = Book::parse("remember me");
         s.notes.touch();
-        s.notes_window(&Context::default());
+        s.keep_notes();
         assert!(s.dirty);
         s.path = Some(dir.join("song.rustle"));
         assert!(s.save(false));

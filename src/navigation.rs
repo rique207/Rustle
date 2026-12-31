@@ -600,7 +600,10 @@ impl Studio {
                 self.nav.gesture = None;
                 self.nav.grab = None;
             }
-            return;
+            // The second click of a double one ends here too, and has more to do below.
+            if primary || !b.double_clicked() {
+                return;
+            }
         }
         if !b.hovered() && !b.dragged() {
             return;

@@ -31,6 +31,7 @@ struct Gpu {
     small: glow::Program,
     large: glow::Program,
     lens: glow::Program,
+    line: glow::Program,
     empty: glow::VertexArray,
     // Each half as wide as the one before it. The first one may have the full size.
     tex: Vec<(glow::Texture, glow::Framebuffer)>,
@@ -72,8 +73,7 @@ if(rim>0.){
  vec2 go=gl_FragCoord.xy-n*bend;
  vec3 clear=vec3(at(near,go+n*bend*.07,texel.zw).r,at(near,go,texel.zw).g,at(near,go-n*bend*.07,texel.zw).b);
  c=mix(c,clear,smoothstep(0.,.55,t)*.85);
- float line=smoothstep(-1.7*px,-.4*px,edge(p,corner)), sun=dot(n,normalize(vec2(-.55,.83)));
- light=(line*(.1+.34*pow(max(sun,0.),2.)+.16*pow(max(-sun,0.),3.))+t*t*.035)*rim;
+ light=t*t*.035*rim;
 }
 float grey=dot(c,vec3(.3,.59,.11));
 c=mix(vec3(grey),c,1.2);
@@ -86,7 +86,29 @@ vec3 h=fract(vec3(gl_FragCoord.xyx)*.1031);h+=dot(h,h.yzx+33.33);
 c+=(fract((h.x+h.y)*h.z)-.5)*(1.+3.*rim)/255.;
 color=vec4(c,1.)*cover*life;}";
 
+// The bright line along the edge. It comes after everything in the window, because headers and
+// side bars reach the edge and would cover parts of it. Added to what is there, never darker.
+const LINE: &str = "uniform vec4 box; uniform float corner; uniform vec4 look; out vec4 color;
+float edge(vec2 p,float r){vec2 q=abs(p)-box.zw+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}
+void main(){
+vec2 p=gl_FragCoord.xy-box.xy;
+float px=look.z, e=edge(p,corner), cover=clamp(.5-e,0.,1.);
+if(cover<=0.||e<-2.*px)discard;
+float r=min(max(corner,13.*px),min(box.z,box.w));
+vec2 q=abs(p)-box.zw+r;
+vec2 n=(max(q.x,q.y)>0.?normalize(max(q,vec2(0.))+1e-4):(q.x>q.y?vec2(1.,0.):vec2(0.,1.)))*sign(p+1e-4);
+float sun=dot(n,normalize(vec2(-.55,.83)));
+float light=smoothstep(-1.7*px,-.4*px,e)*(.1+.34*pow(max(sun,0.),2.)+.16*pow(max(-sun,0.),3.))*look.x;
+color=vec4(vec3(light*mix(.7,1.,look.w)),0.)*cover*look.y;}";
+
 impl Pane {
+    pub fn line(&self, rect: Rect, corner: f32, alpha: u8) -> Shape {
+        let pane = self.clone();
+        let draw = move |info: PaintCallbackInfo, p: &egui_glow::Painter| {
+            step(p.gl(), |g, gl| unsafe { g.shine(gl, &info, &pane, corner, alpha as f32 / 255.) })
+        };
+        Shape::Callback(epaint::PaintCallback { rect, callback: Arc::new(egui_glow::CallbackFn::new(draw)) })
+    }
     // The first shape copies the screen, the second one draws the glass.
     pub fn shapes(&self, rect: Rect, corner: f32, alpha: u8) -> [Shape; 2] {
         let make = |f: Box<dyn Fn(PaintCallbackInfo, &egui_glow::Painter) + Sync + Send>| {
@@ -190,12 +212,48 @@ fn plan(blur: f32) -> (usize, f32) {
     let n = (blur / 1.6).max(1.).log2().ceil().clamp(1., (LEVELS - 1) as f32);
     (n as usize, (blur / (1.6 * n.exp2())).clamp(0.5, 1.) * 1.6)
 }
+// The window in whole pixels: center and half size, from the same edges that cut it.
+fn frame(info: &PaintCallbackInfo) -> [f32; 4] {
+    let (r, k) = (info.viewport, info.pixels_per_point);
+    let [l, t, e, b] = [r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * k).round());
+    [(l + e) / 2., info.screen_size_px[1] as f32 - (t + b) / 2., (e - l) / 2., (b - t) / 2.]
+}
+// Cuts drawing to the window and its clip. False when nothing of it is on the screen.
+unsafe fn cut_to(gl: &glow::Context, info: &PaintCallbackInfo) -> bool {
+    let (v, c) = (info.viewport_in_pixels(), info.clip_rect_in_pixels());
+    let x = [v.left_px.max(c.left_px), (v.left_px + v.width_px).min(c.left_px + c.width_px)];
+    let y = [v.from_bottom_px.max(c.from_bottom_px), (v.from_bottom_px + v.height_px).min(c.from_bottom_px + c.height_px)];
+    if x[0] >= x[1] || y[0] >= y[1] {
+        return false;
+    }
+    gl.enable(glow::SCISSOR_TEST);
+    gl.scissor(x[0], y[0], x[1] - x[0], y[1] - y[0]);
+    true
+}
 impl Gpu {
+    unsafe fn shine(&mut self, gl: &glow::Context, info: &PaintCallbackInfo, pane: &Pane, corner: f32, life: f32) -> Result<(), String> {
+        if !cut_to(gl, info) {
+            return Ok(());
+        }
+        let [sw, sh] = info.screen_size_px.map(|v| v as i32);
+        gl.viewport(0, 0, sw, sh);
+        gl.enable(glow::BLEND);
+        gl.bind_vertex_array(Some(self.empty));
+        gl.use_program(Some(self.line));
+        let at = |name| gl.get_uniform_location(self.line, name);
+        let b = frame(info);
+        gl.uniform_4_f32(at("box").as_ref(), b[0], b[1], b[2], b[3]);
+        gl.uniform_1_f32(at("corner").as_ref(), corner * info.pixels_per_point);
+        gl.uniform_4_f32(at("look").as_ref(), pane.rim, life, info.pixels_per_point, pane.dark as u8 as f32);
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        Ok(())
+    }
     unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         Ok(Self {
             small: program(gl, SMALL)?,
             large: program(gl, LARGE)?,
             lens: program(gl, LENS)?,
+            line: program(gl, LINE)?,
             empty: gl.create_vertex_array()?,
             tex: vec![],
             size: [0; 2],
@@ -321,16 +379,11 @@ impl Gpu {
         let blur = pane.blur * ppp;
         let cut = area(info, (blur * 2.5) as i32 + 2);
         let [sw, sh] = info.screen_size_px.map(|v| v as i32);
-        let (v, c) = (info.viewport_in_pixels(), info.clip_rect_in_pixels());
-        let x = [v.left_px.max(c.left_px), (v.left_px + v.width_px).min(c.left_px + c.width_px)];
-        let y = [v.from_bottom_px.max(c.from_bottom_px), (v.from_bottom_px + v.height_px).min(c.from_bottom_px + c.height_px)];
-        if x[0] >= x[1] || y[0] >= y[1] {
+        if !cut_to(gl, info) {
             return Ok(());
         }
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.viewport(0, 0, sw, sh);
-        gl.enable(glow::SCISSOR_TEST);
-        gl.scissor(x[0], y[0], x[1] - x[0], y[1] - y[0]);
         gl.enable(glow::BLEND);
         gl.bind_vertex_array(Some(self.empty));
         gl.use_program(Some(self.lens));
@@ -347,10 +400,8 @@ impl Gpu {
         let u = self.unit(1) as f32;
         let w = self.within(cut, 1).map(|v| v * u);
         gl.uniform_4_f32(at("within").as_ref(), w[0], w[1], w[2], w[3]);
-        // Not the rounded viewport: the edge has to follow the window while it moves.
-        let r = info.viewport;
-        let (cx, cy) = (r.center().x * ppp, sh as f32 - r.center().y * ppp);
-        gl.uniform_4_f32(at("box").as_ref(), cx.round(), cy.round(), (r.width() * ppp / 2.).round(), (r.height() * ppp / 2.).round());
+        let b = frame(info);
+        gl.uniform_4_f32(at("box").as_ref(), b[0], b[1], b[2], b[3]);
         gl.uniform_1_f32(at("corner").as_ref(), corner * ppp);
         let t = pane.tint.to_array().map(|v| v as f32 / 255.);
         gl.uniform_4_f32(at("tint").as_ref(), t[0], t[1], t[2], pane.amount);

@@ -299,7 +299,7 @@ impl Studio {
                             ui.weak("Nothing with that name");
                         }
                         heading(ui, "MADE FOR RUSTLE");
-                        let hint = "Synthesizer with 38 ready sounds";
+                        let hint = "Synthesizer with over 60 ready sounds";
                         let all: Vec<Generator> =
                             [(Sound::Keys, 0, "Flux", hint, icon::WAVEFORM), (Sound::Keys, 0, "Vault", "21 sampled instruments, or your own samples", icon::VAULT)]
                                 .into_iter()
@@ -817,6 +817,7 @@ impl Studio {
         self.collect_preset();
         self.watch_plugins();
         self.native_panels(ctx);
+        self.notes_window(ctx);
         if self.p.tracks.is_empty() {
             self.fx.master = true;
             self.fx.rename = false;

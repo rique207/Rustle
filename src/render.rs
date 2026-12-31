@@ -34,6 +34,46 @@ pub fn done() -> f32 {
     }
     f32::from_bits(PROGRESS.load(Relaxed)).clamp(0., 1.)
 }
+// Takes the effects off, for someone who mixes elsewhere. Volume, pan and instruments stay.
+pub fn dry(p: &mut Project, tracks: bool, master: bool) {
+    if tracks {
+        p.tracks.iter_mut().for_each(|t| t.bypass = true);
+    }
+    p.bus.bypass |= master;
+}
+// Tracks that get a file of their own: the soloed ones, or all.
+pub fn chosen(p: &Project) -> Vec<usize> {
+    let solo = p.tracks.iter().any(|t| t.solo);
+    (0..p.tracks.len()).filter(|&i| !solo || p.tracks[i].solo).collect()
+}
+// One WAV for each track beside the mix.
+pub fn stems(
+    mut p: Project,
+    path: &Path,
+    hz: u32,
+    bits: u16,
+    mono: bool,
+    tail: bool,
+    zone: Option<(f32, f32)>,
+) -> Result<()> {
+    for i in chosen(&p) {
+        for (j, t) in p.tracks.iter_mut().enumerate() {
+            t.solo = i == j;
+            t.mute = false
+        }
+        let file = path.with_extension(format!("{:02}.wav", i + 1));
+        match section(&p, &file, hz, bits, mono, false, tail, zone) {
+            // An empty track has no file, and the others still get theirs.
+            Err(e) if e.starts_with("Silent mix") => {
+                PART.fetch_add(1, Relaxed);
+            }
+            other => {
+                other?;
+            }
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 pub fn export(
     p: &Project,
@@ -219,6 +259,61 @@ fn output_frame(a: Frame, mono: bool) -> Result<Frame> {
         return Err("Invalid audio sample. Check the mixer and effects.".into());
     }
     Ok(if mono { [a[0] * 0.5 + a[1] * 0.5, 0.] } else { a })
+}
+
+#[test]
+fn effects_stay_out_of_an_export() {
+    use crate::native::Kind;
+    let clip = |ceiling: f32| {
+        let mut s = Kind::Drive.insert();
+        let mut v = Kind::Drive.values(&[]);
+        v[0] = ceiling;
+        s.data = crate::native::encode(&v);
+        s
+    };
+    let mut p = Project::blank();
+    p.tracks = vec![Track::new(Sound::Kick, 0), Track::new(Sound::Keys, 1), Track::new(Sound::Hat, 2)];
+    for t in &mut p.tracks[..2] {
+        t.used = true;
+        t.clips = vec![Clip::new(0., 16., 0)];
+        t.patterns[0] = vec![Note::new(0., 60)];
+    }
+    p.tracks[2].clips.clear();
+    let bare = p.clone();
+    p.tracks[0].inserts = vec![clip(20.)];
+    p.tracks[0].comp = 1.;
+    p.bus.inserts = vec![clip(20.)];
+    let dir = std::env::temp_dir().join(format!("rustle-dry-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("Song.wav");
+    let run = |p: &Project| {
+        export(p, &path, 48000, 32, false, false, false).unwrap();
+        hound::WavReader::open(&path).unwrap().into_samples::<f32>().map(|x| x.unwrap()).collect::<Vec<_>>()
+    };
+    let with = |tracks, master| {
+        let mut q = p.clone();
+        dry(&mut q, tracks, master);
+        run(&q)
+    };
+    let mut only = [bare.clone(), bare.clone()];
+    only[0].bus.inserts = p.bus.inserts.clone();
+    only[1].tracks = p.tracks.clone();
+    let plain = run(&bare);
+    assert!(with(true, true) == plain, "nothing is left");
+    assert!(with(true, false) == run(&only[0]) && with(true, false) != plain, "only the master's");
+    assert!(with(false, true) == run(&only[1]) && with(false, true) != plain, "only the mixer's");
+    // Separate files, without one for the empty track.
+    let mut q = p.clone();
+    dry(&mut q, true, true);
+    stems(q.clone(), &path, 48000, 32, false, false, None).unwrap();
+    let has = |n: usize| path.with_extension(format!("{n:02}.wav")).exists();
+    assert_eq!([has(1), has(2), has(3)], [true, true, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    q.tracks[1].solo = true;
+    stems(q, &path, 48000, 32, false, false, None).unwrap();
+    assert_eq!([has(1), has(2), has(3)], [false, true, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

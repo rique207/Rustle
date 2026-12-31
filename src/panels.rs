@@ -695,7 +695,9 @@ impl View<'_> {
                 if eq::is_on(self.v, band) {
                     let q = &mut self.v[eq::core(band) + 3];
                     *q = (*q * 1.14f32.powf(-wheel)).clamp(0.2, 12.);
-                    ui.data_mut(|d| d.insert_temp(id.with("turned"), ui.input(|i| i.time)));
+                    // Read first: asking for it inside data_mut waits for itself forever.
+                    let now = ui.input(|i| i.time);
+                    ui.data_mut(|d| d.insert_temp(id.with("turned"), now));
                     self.act = Act::Changed;
                 }
             }
@@ -2405,14 +2407,14 @@ impl Studio {
 impl Studio {
     // Walks through every window for screenshots. Scene n is captured as view{n * 40 + 71}.
     pub fn tour(&mut self, ctx: &Context, pass: usize) {
-        let pass = if pass < 40 { pass } else { pass + tour_from() * 40 };
-        if (1160..1200).contains(&pass) {
-            let ac = self.accent();
-            Window::new("notes-view")
-                .title_bar(false)
-                .fixed_size([780., 560.])
-                .show(ctx, |ui| self.notes.show(ui, ac, "0:42"));
+        if let (30, Some(clip)) = (pass, std::env::var_os("RUSTLE_TOUR_VIDEO")) {
+            let bin = std::env::var_os("RUSTLE_FFMPEG").unwrap_or_default().into();
+            self.video = Some(crate::video::Screen::open(bin, clip.into()));
         }
+        if pass % 100 == 0 {
+            eprintln!("pass {pass} at {:.3}", ctx.input(|i| i.time));
+        }
+        let pass = if pass < 40 { pass } else { pass + tour_from() * 40 };
         if pass < 40 || pass % 40 != 0 && pass % 40 != 30 {
             return;
         }
@@ -2500,6 +2502,7 @@ impl Studio {
                 }
                 28 => {
                     self.fx.rename = false;
+                    self.notepad = true;
                     self.notes = crate::notes::Book::parse("<!-- page: Song plan -->\n## Structure\nIntro stays quiet, the *drop* comes at bar 17.\n- Pads only\n  - no drums yet\n- Add the clap\n1. Verse\n2. Chorus\n### Finish\n- [x] Mix balance\n- [ ] Check on headphones\n> Less is more\n---\nSend to Ana\n<!-- page: Lyrics -->\nla la\n");
                 }
                 29 => {
@@ -2711,6 +2714,14 @@ impl Studio {
                         self.play();
                     }
                     self.open_panel(i, 0);
+                }
+                140 => self.up = Some(std::sync::mpsc::channel().1),
+                141 => {
+                    self.updates = true;
+                    self.ready = None;
+                    self.up = None;
+                    self.upmsg = "You have the latest version.".into();
+                    *update::NOTES.lock().unwrap() = "**New**\n- One\n**Fixed**\n- Two".into();
                 }
                 131 | 132 => {
                     self.sel = if n == 131 { 0 } else { 3 };

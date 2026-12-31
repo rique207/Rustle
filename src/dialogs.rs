@@ -206,6 +206,139 @@ pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(6.);
     out
 }
+fn all_notes(ui: &mut Ui) {
+    ui.hyperlink_to("All release notes", "https://github.com/rique207/Rustle/releases");
+}
+// Head of the update window: the crab, what is going on, and a soft light in its color.
+fn banner(ui: &mut Ui, glyph: &str, c: Color32, title: &str, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.), Sense::hover());
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.rect_filled(r, 12, ui.visuals().text_color().gamma_multiply(0.05));
+    let at = pos2(r.left() + 58., r.center().y);
+    for k in 1..=14 {
+        p.circle_filled(at, 3.6 * k as f32, c.gamma_multiply(0.02));
+    }
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    let logo = Rect::from_center_size(at, vec2(64., 64.));
+    p.image(crate::launch::crab(ui.ctx(), 64.).id(), logo, whole, Color32::WHITE);
+    let badge = at + vec2(27., 25.);
+    p.circle_filled(badge, 13., ui.visuals().window_fill.to_opaque());
+    p.circle_filled(badge, 11., c);
+    p.text(badge, Align2::CENTER_CENTER, glyph, FontId::proportional(13.), rgb(22, 24, 28));
+    let wide = r.right() - at.x - 72.;
+    let title = p.layout(title.into(), FontId::proportional(25.), ui.visuals().strong_text_color(), wide);
+    let text = p.layout(text.into(), FontId::proportional(13.), sub(ui), wide);
+    let top = r.center().y - (title.size().y + 3. + text.size().y) / 2.;
+    let next = top + title.size().y + 3.;
+    p.galley(pos2(at.x + 58., top), title, Color32::WHITE);
+    p.galley(pos2(at.x + 58., next), text, Color32::WHITE);
+}
+// A bar for a download, or one that wanders while its length is unknown.
+fn progress(ui: &mut Ui, had: Option<f32>, c: Color32) {
+    ui.add_space(6.);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.), Sense::hover());
+    let side = if had.is_some() { 44. } else { 0. };
+    let bar = Rect::from_center_size(r.center() - vec2(side / 2., 0.), vec2(r.width() - side, 6.));
+    let p = ui.painter();
+    p.rect_filled(bar, 3, ui.visuals().text_color().gamma_multiply(0.1));
+    let (a, z) = match had {
+        Some(u) => (0., ui.ctx().animate_value_with_time(ui.id().with("had"), u, 0.2)),
+        None => {
+            let u = (ui.input(|i| i.time) * 0.7).fract() as f32 * 1.3 - 0.3;
+            (u.max(0.), (u + 0.3).min(1.))
+        }
+    };
+    let x = |u: f32| bar.left() + u * bar.width();
+    p.rect_filled(Rect::from_x_y_ranges(x(a)..=x(z), bar.y_range()), 3, c);
+    if let Some(u) = had {
+        let ink = ui.visuals().text_color();
+        p.text(r.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", u * 100.), FontId::proportional(12.), ink);
+    }
+}
+// What a line of release notes is.
+#[derive(Debug, PartialEq)]
+enum News {
+    Part(String),
+    Item(String),
+    Text(String),
+}
+fn read_news(notes: &str) -> Vec<News> {
+    let mut all = vec![];
+    for line in notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        // The name of the version is on the banner, and the signature is of no use here.
+        if line.contains("Authenticode") || line.contains("detached signature") {
+            continue;
+        }
+        let plain = line.replace("**", "").replace('`', "");
+        let head = plain.trim_start_matches('#').trim();
+        let bold = line.len() > 4 && line.starts_with("**") && line.ends_with("**");
+        all.push(if line.starts_with('#') || bold && !line[2..line.len() - 2].contains("**") {
+            if head.starts_with("Rustle ") {
+                continue;
+            }
+            News::Part(head.into())
+        } else if let Some(item) = plain.strip_prefix("- ").or(plain.strip_prefix("* ")) {
+            News::Item(item.into())
+        } else {
+            News::Text(plain)
+        });
+    }
+    all
+}
+fn news(ui: &mut Ui, notes: &str, tall: f32, ac: Color32) {
+    let all = read_news(notes);
+    if all.is_empty() {
+        return;
+    }
+    let ink = ui.visuals().text_color();
+    egui::Frame::NONE
+        .fill(ink.gamma_multiply(0.04))
+        .corner_radius(12)
+        .inner_margin(Margin { left: 14, right: 6, top: 10, bottom: 10 })
+        .show(ui, |ui| {
+            ScrollArea::vertical().max_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                let width = ui.available_width() - 12.;
+                for (k, one) in all.iter().enumerate() {
+                    let (glyph, c, text, size) = match one {
+                        News::Part(t) => {
+                            let (glyph, c) = match t.to_lowercase() {
+                                t if t.contains("fix") => (icon::WRENCH, rgb(255, 184, 92)),
+                                t if t.contains("improve") => (icon::TREND_UP, rgb(80, 224, 164)),
+                                _ => (icon::SPARKLE, ac),
+                            };
+                            ui.add_space(if k > 0 { 8. } else { 0. });
+                            (glyph, c, t, 15.)
+                        }
+                        News::Item(t) => ("", ink.gamma_multiply(0.45), t, 13.5),
+                        News::Text(t) => {
+                            ui.add(Label::new(RichText::new(t).color(sub(ui))).wrap());
+                            continue;
+                        }
+                    };
+                    let tone = if glyph.is_empty() { ink } else { ui.visuals().strong_text_color() };
+                    let text = ui.painter().layout(text.clone(), FontId::proportional(size), tone, width - 30.);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, text.size().y.max(18.)), Sense::hover());
+                    let p = ui.painter();
+                    if glyph.is_empty() {
+                        p.circle_filled(r.left_top() + vec2(10., 9.5), 2.2, c);
+                    } else {
+                        let spot = pos2(r.left() + 10., r.center().y);
+                        p.circle_filled(spot, 11., c.gamma_multiply(0.18));
+                        p.text(spot, Align2::CENTER_CENTER, glyph, FontId::proportional(13.), c);
+                    }
+                    p.galley(pos2(r.left() + 30., r.top()), text, ink);
+                }
+            });
+        });
+    ui.add_space(8.);
+}
+#[test]
+fn release_notes_are_read() {
+    let all = read_news("## Rustle 1.4.1\n\n**Fixed**\n- The **wheel** in `EQ`\n\nPlain **words**\nThe installer has no Windows Authenticode certificate.");
+    let want = [News::Part("Fixed".into()), News::Item("The wheel in EQ".into()), News::Text("Plain words".into())];
+    assert_eq!(all, want);
+}
 // Name on the left, control on the right.
 pub fn field<R>(ui: &mut Ui, name: &str, hint: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
@@ -869,87 +1002,48 @@ impl Studio {
         let mut open = self.updates;
         let mut later = false;
         Sheet::new("updates", icon::DOWNLOAD_SIMPLE, "Updates")
-            .note(format!("Installed: {}", update::VERSION))
-            .width(430.)
+            .width(480.)
             .show(ctx, ac, &mut open, |ui| {
-                let busy = self.up.is_some();
+                let busy = self.up.is_some() && self.ready.is_none();
+                let coming = update::COMING.lock().unwrap().clone().filter(|_| busy);
+                let good = rgb(80, 224, 164);
                 let (glyph, c, title, text) = if let Some((v, ..)) = &self.ready {
-                    (
-                        icon::DOWNLOAD_SIMPLE,
-                        ac,
-                        format!("Rustle {v} is ready"),
-                        "Downloaded and verified. Installing takes a few seconds.".to_owned(),
-                    )
+                    let text = format!("Downloaded and verified. You have {}.", update::VERSION);
+                    (icon::ARROW_UP, ac, format!("Rustle {v}"), text)
+                } else if let Some(v) = &coming {
+                    (icon::DOWNLOAD_SIMPLE, ac, format!("Rustle {v}"), "Downloading. You can keep working.".into())
                 } else if busy {
-                    (
-                        icon::ARROWS_CLOCKWISE,
-                        ac,
-                        "Looking for updates".into(),
-                        "A new version downloads here by itself.".into(),
-                    )
+                    let text = "Looking for a newer version…".to_owned();
+                    (icon::ARROWS_CLOCKWISE, ac, format!("Rustle {}", update::VERSION), text)
                 } else if let Some(e) = &self.uperr {
-                    (
-                        icon::WARNING_CIRCLE,
-                        PAL[7],
-                        "Could not check for updates".into(),
-                        e.clone(),
-                    )
+                    (icon::WARNING, PAL[7], "Could not update".into(), e.clone())
                 } else {
-                    (
-                        icon::CHECK_CIRCLE,
-                        rgb(80, 224, 164),
-                        "Rustle is up to date".into(),
-                        self.upmsg.clone(),
-                    )
+                    (icon::CHECK, good, format!("Rustle {}", update::VERSION), self.upmsg.clone())
                 };
-                ui.horizontal(|ui| {
-                    if busy && self.ready.is_none() {
-                        ui.add(Spinner::new().size(16.).color(c));
-                    } else {
-                        ui.label(RichText::new(glyph).size(18.).color(c));
-                    }
-                    ui.label(RichText::new(title).size(16.).strong());
-                });
-                ui.weak(text);
-                ui.add_space(10.);
-                let Some((v, path, notes)) = self.ready.clone() else {
+                banner(ui, glyph, c, &title, &text);
+                if busy {
+                    let had = update::ARRIVED.load(Relaxed) as f32 / 1000.;
+                    progress(ui, coming.as_ref().map(|_| had), ac);
+                    ui.ctx().request_repaint();
+                }
+                ui.add_space(8.);
+                let notes = match &self.ready {
+                    Some((_, _, notes)) => notes.clone(),
+                    None if busy || self.uperr.is_some() => String::new(),
+                    None => update::NOTES.lock().unwrap().clone(),
+                };
+                let tall = (ui.ctx().screen_rect().height() - 330.).clamp(90., 300.);
+                news(ui, &notes, tall, ac);
+                let Some((v, path, _)) = self.ready.clone() else {
                     ui.horizontal(|ui| {
-                        if ui
-                            .enabled_button(!busy, Button::new("Check again"))
-                            .clicked()
-                        {
+                        let again = Button::new(format!("{}  Check again", icon::ARROWS_CLOCKWISE));
+                        if ui.add_enabled(!busy, again.min_size(vec2(130., 32.))).clicked() {
                             self.check_update();
                         }
-                        ui.hyperlink_to(
-                            "All release notes",
-                            "https://github.com/rique207/Rustle/releases",
-                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), all_notes);
                     });
                     return;
                 };
-                if !notes.trim().is_empty() {
-                    group(ui, "WHAT'S NEW", |ui| {
-                        ScrollArea::vertical().max_height(210.).show(ui, |ui| {
-                            for line in notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                                let plain = line.replace("**", "").replace('`', "");
-                                let head = plain.trim_start_matches('#');
-                                if head.len() < plain.len() {
-                                    ui.add_space(3.);
-                                    ui.strong(head.trim());
-                                } else if let Some(item) =
-                                    plain.strip_prefix("- ").or(plain.strip_prefix("* "))
-                                {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.colored_label(ac, "•");
-                                        ui.label(item);
-                                    });
-                                } else {
-                                    ui.label(plain);
-                                }
-                            }
-                        });
-                    });
-                }
                 let wait = if self.recording() {
                     Some("Finish the recording first")
                 } else if self.job.is_some() {
@@ -990,11 +1084,12 @@ impl Studio {
                     }
                 });
                 ui.add_space(4.);
-                ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
                     later = ui
                         .add(Button::new("Later").frame(false))
                         .on_hover_text("The Update button stays at the top")
                         .clicked();
+                    ui.with_layout(Layout::right_to_left(Align::Center), all_notes);
                 });
             });
         self.updates = open && !later;

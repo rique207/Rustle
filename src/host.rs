@@ -701,6 +701,79 @@ fn reopen_real() {
     }
 }
 
+// Turns the wheel all over the window of a real plug-in while it plays, and then ends its
+// process. Whatever happens there, this side has to go on.
+#[test]
+#[ignore = "VST3 local"]
+fn the_wheel_on_a_real_plugin() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(h: isize, m: u32, w: usize, l: isize) -> i32;
+        fn EnumChildWindows(h: isize, f: unsafe extern "system" fn(isize, isize) -> i32, data: isize) -> i32;
+    }
+    unsafe extern "system" fn child(h: isize, all: isize) -> i32 {
+        (*(all as *mut Vec<isize>)).push(h);
+        1
+    }
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let fx = Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    let live = fx.live.clone().unwrap();
+    let mut ed = Editor::open(live.clone()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let pid = live.control.lock().unwrap().isolation_pid().unwrap();
+    let top = editor_window(pid);
+    assert_ne!(top, 0);
+    let mut all = vec![top];
+    let mut r = [0i32; 4];
+    unsafe {
+        EnumChildWindows(top, child, &mut all as *mut _ as isize);
+        GetWindowRect(top, &mut r);
+    }
+    let mut buf = AudioBuffers::new(2, 2, N, 48000.);
+    let mut play = |blocks: usize| {
+        for n in 0..blocks {
+            let mut f = std::array::from_fn(|i| [((n * N + i) as f32 * 0.05).sin() * 0.3; 2]);
+            fx.process(&mut f, &mut buf, 0.);
+            assert!(f.iter().flatten().all(|v| v.is_finite()));
+        }
+    };
+    let mut sent = 0;
+    for y in 1..12 {
+        for x in 1..16 {
+            let (dx, dy) = ((r[2] - r[0]) * x / 16, (r[3] - r[1]) * y / 12);
+            let at = |x: i32, y: i32| ((y as u16 as isize) << 16) | x as u16 as isize;
+            for (k, h) in all.iter().enumerate() {
+                let turn = if (x + y) as usize % 2 == k % 2 { 120i16 } else { -120 };
+                unsafe {
+                    PostMessageW(*h, 0x0200, 0, at(dx, dy));
+                    PostMessageW(*h, 0x020A, (turn as u16 as usize) << 16, at(r[0] + dx, r[1] + dy));
+                }
+                sent += 1;
+            }
+            play(3);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        ed.poll();
+        let _ = ed.changes();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!fx.disconnected(), "the plug-in did not survive the wheel");
+    let still = std::time::Instant::now();
+    live.control.lock().unwrap().get_editor_size().unwrap();
+    println!("{}: {sent} turns, answers after {:?}", fx.name, still.elapsed());
+    let end = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap();
+    assert!(end.status.success());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let start = std::time::Instant::now();
+    play(20);
+    ed.poll();
+    let _ = ed.changes();
+    assert!(fx.disconnected());
+    drop(ed);
+    println!("{}: went on {:?} after its process ended", fx.name, start.elapsed());
+    assert!(start.elapsed().as_secs() < 3);
+}
+
 // Plays into a real plug-in with its window open, for measuring how the window moves.
 #[test]
 #[ignore = "VST3 local"]

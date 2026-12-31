@@ -252,7 +252,6 @@ impl Studio {
                     ui.close_menu();
                 }
                 crate::ui::check(ui, &mut self.library, "Library");
-                crate::ui::check(ui, &mut self.inspect, "Inspector");
                 let mut lower = !self.expanded;
                 if crate::ui::check(ui, &mut lower, "Editors and mixer").changed() {
                     self.expanded = !lower;
@@ -641,7 +640,7 @@ impl eframe::App for Studio {
                 self.video = None;
             }
         }
-        self.notes_window(ctx);
+        self.keep_notes();
         self.midi_tick();
         #[cfg(feature = "png")]
         {

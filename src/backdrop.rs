@@ -737,6 +737,12 @@ fn spot(rect: Rect, screen: Rect, tex: Vec2) -> Rect {
     let f = |p: Pos2| ((p - all.min) / all.size()).to_pos2();
     Rect::from_min_max(f(rect.min), f(rect.max))
 }
+// Glass of this frame, and the bright edges that still have to be drawn over the windows.
+#[derive(Default)]
+struct Panes {
+    count: usize,
+    lines: Vec<Shape>,
+}
 fn finish(ctx: &Context) {
     let shared = stage(ctx);
     let st = shared.lock().unwrap();
@@ -746,28 +752,33 @@ fn finish(ctx: &Context) {
     let screen = ctx.screen_rect();
     let mut layers = vec![LayerId::background()];
     layers.extend(ctx.memory(|m| m.layer_ids().filter(|l| *l != LayerId::background()).collect::<Vec<_>>()));
-    let mut panes = 0;
+    let mut panes = Panes::default();
     ctx.graphics_mut(|g| {
         for layer in layers {
             let Some(list) = g.get_mut(layer) else { continue };
+            let mut lines = vec![];
             for i in 0..list.next_idx().0 {
                 list.mutate_shape(layers::ShapeIdx(i), |s| {
-                    st.touch(&mut s.shape, layer.order, i, screen, &mut panes)
+                    st.touch(&mut s.shape, layer.order, i, screen, &mut panes);
+                    lines.extend(panes.lines.drain(..).map(|line| (s.clip_rect, line)));
                 });
+            }
+            for (clip, line) in lines {
+                list.add(clip, line);
             }
         }
     });
 }
 impl Stage {
-    fn touch(&self, shape: &mut Shape, order: Order, i: usize, screen: Rect, panes: &mut usize) {
+    fn touch(&self, shape: &mut Shape, order: Order, i: usize, screen: Rect, panes: &mut Panes) {
         match shape {
             Shape::Vec(all) => {
                 let shadow = all.len() == 2
                     && matches!(&all[0], Shape::Rect(r) if r.blur_width > 0.);
-                let before = *panes;
+                let before = panes.count;
                 all.iter_mut().for_each(|s| self.touch(s, order, i, screen, panes));
                 // The picture is taken before the shadow falls on it.
-                if shadow && *panes > before {
+                if shadow && panes.count > before {
                     if let Shape::Vec(pane) = &mut all[1] {
                         let grab = pane.remove(0);
                         all.insert(0, grab);
@@ -810,10 +821,14 @@ impl Stage {
                     }
                     2
                 };
-                if kind == 2 && order != Order::Background && half > 6. && *panes < 12 {
+                if kind == 2 && order != Order::Background && half > 6. && panes.count < 12 {
                     if let Some(pane) = &self.glass {
-                        *panes += 1;
-                        let [grab, draw] = pane.shapes(r.rect, most_of(r.corner_radius), alpha);
+                        panes.count += 1;
+                        let corner = most_of(r.corner_radius);
+                        let [grab, draw] = pane.shapes(r.rect, corner, alpha);
+                        if pane.rim > 0. {
+                            panes.lines.push(pane.line(r.rect, corner, alpha));
+                        }
                         r.fill = Color32::TRANSPARENT;
                         if self.glass.as_ref().is_some_and(|g| g.rim > 0.) {
                             r.stroke = Stroke::NONE;

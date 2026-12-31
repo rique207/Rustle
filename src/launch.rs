@@ -245,7 +245,7 @@ fn plain_button(ui: &mut Ui, text: &str, wide: f32) -> Response {
     b
 }
 // Drawn for the exact pixels it covers, because its lines are thin.
-fn crab(ctx: &Context, size: f32) -> TextureHandle {
+pub fn crab(ctx: &Context, size: f32) -> TextureHandle {
     let n = ((size * ctx.pixels_per_point()).round() as usize).max(16);
     let id = Id::new(("crab", n));
     ctx.data_mut(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {

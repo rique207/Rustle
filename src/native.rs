@@ -478,7 +478,7 @@ impl Scope {
             ..Default::default()
         })
     }
-    fn write(&self, frames: &[Frame; N]) {
+    pub fn write(&self, frames: &[Frame; N]) {
         if self.ring.is_empty() {
             return;
         }

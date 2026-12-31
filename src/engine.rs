@@ -1,0 +1,975 @@
+use crate::driver::{Output, Plan, Recording};
+use crate::host::N;
+use crate::{dsp::*, project::*};
+use cpal::traits::*;
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+    Arc,
+};
+struct Event {
+    at: f64,
+    end: f64,
+    until: f64,
+    n: Note,
+    c: usize,
+}
+struct Lane {
+    notes: Vec<(u64, u8, u8)>,
+    next: Option<u64>,
+    input_delay: Vec<Frame>,
+    input_at: usize,
+    duck: f32,
+    delay: Vec<Frame>,
+    delay_at: usize,
+    enabled: bool,
+    events: Vec<Event>,
+    fx: Fx,
+    peak: Arc<AtomicU32>,
+}
+pub struct Engine {
+    pub latency: usize,
+    bus: Fx,
+    cache: [Frame; N],
+    at: u64,
+    buf: vst3_host::AudioBuffers,
+    p: Project,
+    lanes: Vec<Lane>,
+    order: Vec<usize>,
+    inputs: Vec<[Frame; N]>,
+    keys: Vec<[f32; N]>,
+    sr: f64,
+    step: f64,
+    pub len: u64,
+}
+impl Engine {
+    pub fn new(p: &Project, hz: u32) -> Self {
+        let sr = hz as f64;
+        let step = sr * 15. / p.bpm as f64;
+        let solo = p.tracks.iter().any(|t| t.solo);
+        let lag = |t: &Track| {
+            if t.bypass || t.mute {
+                0
+            } else {
+                t.inserts
+                    .iter()
+                    .filter(|x| x.live.is_some() && x.enabled && x.wet > 0.)
+                    .map(|x| x.latency as usize)
+                    .sum::<usize>()
+                    .min(hz as usize * 3)
+            }
+        };
+        let order = p.order().unwrap_or_default();
+        let mut before = vec![0; order.len()];
+        let mut active = vec![!solo; order.len()];
+        let mut audible = active.clone();
+        for &i in order.iter().rev() {
+            let t = &p.tracks[i];
+            active[i] |= t.solo || t.routing.parent.is_some_and(|j| active[j]);
+        }
+        let mut latency = 0;
+        for &i in &order {
+            let t = &p.tracks[i];
+            audible[i] |= active[i];
+            let arrival = before[i] + lag(t);
+            for (j, _, _) in t.routing.edges() {
+                before[j] = before[j].max(arrival);
+                audible[j] |= audible[i];
+            }
+            latency = latency.max(arrival);
+        }
+        let mut after = vec![0; order.len()];
+        for &i in &order {
+            let t = &p.tracks[i];
+            let dest = t.routing.parent.map_or(latency, |j| before[j]);
+            after[i] = dest.saturating_sub(before[i] + lag(t)).min(3 * hz as usize);
+        }
+
+        let lanes = p
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let mut events = vec![];
+                if !t.mute && active[idx] {
+                    for (i, c) in t.clips.iter().enumerate() {
+                        for n in &t.patterns[c.pat] {
+                            let seed = (n.at.to_bits() ^ c.at.to_bits() ^ n.key as u32)
+                                .wrapping_mul(2654435761);
+                            if (seed >> 8) as f32 / 16777216. >= n.chance {
+                                continue;
+                            }
+                            for j in 0..n.repeat {
+                                let l = n.len / n.repeat as f32;
+                                let at = c.at + n.at - c.offset
+                                    + j as f32 * l
+                                    + if n.at as i32 % 2 == 1 {
+                                        p.swing + t.swing
+                                    } else {
+                                        0.
+                                    };
+                                let end = (at + l).min(c.at + c.len);
+                                if end > c.at && at < c.at + c.len {
+                                    events.push(Event {
+                                        at: at as f64 * step,
+                                        end: end as f64 * step,
+                                        until: 0.,
+                                        n: *n,
+                                        c: i,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                events.sort_by(|a, b| a.at.total_cmp(&b.at));
+                let mut end = 0f64;
+                for e in &mut events {
+                    end = end.max(e.end);
+                    e.until = end
+                }
+                Lane {
+                    input_delay: vec![[0.; 2]; before[idx].min(3 * hz as usize)],
+                    input_at: 0,
+                    duck: 0.,
+                    delay: vec![[0.; 2]; after[idx]],
+                    delay_at: 0,
+                    enabled: !t.mute && audible[idx],
+                    notes: if t.instrument.is_some() {
+                        let mut notes = Vec::new();
+                        for e in &events {
+                            let clip = &t.clips[e.c];
+                            if clip.source.is_some() || clip.muted {
+                                continue;
+                            }
+                            let start = e.at.max(clip.at as f64 * step) as u64;
+                            let end = e.end as u64;
+                            if end > start {
+                                notes.push((
+                                    start,
+                                    e.n.key,
+                                    (e.n.vel * clip.gain * 127.).round().clamp(1., 127.) as u8,
+                                ));
+                                notes.push((end, e.n.key, 0));
+                            }
+                        }
+                        notes.sort_by_key(|n| (n.0, n.2));
+                        notes
+                    } else {
+                        vec![]
+                    },
+                    next: None,
+                    events,
+                    fx: Fx::new(t, hz as f32, p.bpm),
+                    peak: Arc::default(),
+                }
+            })
+            .collect();
+        Self {
+            bus: Fx::new(&p.bus, hz as f32, p.bpm),
+            latency: latency
+                + if p.bus.bypass {
+                    0
+                } else {
+                    p.bus
+                        .inserts
+                        .iter()
+                        .filter(|x| x.live.is_some() && x.enabled && x.wet > 0.)
+                        .map(|x| x.latency as usize)
+                        .sum::<usize>()
+                        .min(hz as usize * 3)
+                },
+            cache: [[0.; 2]; N],
+            at: u64::MAX,
+            buf: vst3_host::AudioBuffers::new(2, 2, N, sr),
+            p: p.clone(),
+            inputs: vec![[[0.; 2]; N]; order.len()],
+            keys: vec![[0.; N]; order.len()],
+            order,
+            lanes,
+            sr,
+            step,
+            len: (p.bars as f64 * 16. * step).round() as u64,
+        }
+    }
+    pub fn frame(&mut self, frame: u64, metro: bool) -> Frame {
+        if frame.wrapping_sub(self.at) >= N as u64 || self.at == u64::MAX {
+            self.at = frame;
+            self.cache.fill([0.; 2]);
+            self.inputs.fill([[0.; 2]; N]);
+            self.keys.fill([0.; N]);
+            for &idx in &self.order {
+                let l = &mut self.lanes[idx];
+                let t = &mut self.p.tracks[idx];
+                l.fx.automate(t, (frame as f64 / self.step) as f32);
+                if !l.enabled {
+                    continue;
+                }
+                let mut block = [[0.; 2]; N];
+                let first_event = l.events.partition_point(|e| e.until <= frame as f64);
+                let last_event = l
+                    .events
+                    .partition_point(|e| e.at < (frame + N as u64) as f64);
+                let events = &l.events[first_event.min(last_event)..last_event];
+                let clean = t.width == 1.
+                    && !t.flip
+                    && t.pan == 0.
+                    && t.auto.is_empty()
+                    && (t.bypass
+                        || (t.comp == 0.
+                            && t.drive == 0.
+                            && t.limit >= 1.
+                            && t.eq == [0.; 3]
+                            && t.cutoff >= 19999.
+                            && t.deess == 0.
+                            && t.tune == 0.
+                            && t.gate == 0.
+                            && t.echo == 0.
+                            && t.room == 0.
+                            && t.native.pulse == 0.
+                            && t.native.bands.iter().all(|b| b[1] == 0.)
+                            && t.native.lanes.is_empty()));
+                let ducking = l.duck > 0.000001 || self.keys[idx].iter().any(|k| *k != 0.);
+                if clean
+                    && events.is_empty()
+                    && l.delay.is_empty()
+                    && l.input_delay.is_empty()
+                    && !ducking
+                    && t.instrument.is_none()
+                    && t.inserts.is_empty()
+                    && self.inputs[idx].iter().all(|v| *v == [0.; 2])
+                {
+                    continue;
+                }
+
+                if let Some(inst) = &t.instrument {
+                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
+                        use vst3_host::midi::{MidiChannel, MidiEvent};
+                        let channel = MidiChannel::Ch1;
+                        if l.next != Some(frame) {
+                            let _ = plug.send_midi_cc(123, 0, channel);
+                            for e in events
+                                .iter()
+                                .filter(|e| e.at < frame as f64 && e.end > frame as f64)
+                            {
+                                let c = &t.clips[e.c];
+                                if !c.muted
+                                    && c.source.is_none()
+                                    && frame as f64 >= c.at as f64 * self.step
+                                {
+                                    let _ = plug.send_midi_note(
+                                        e.n.key,
+                                        (e.n.vel * c.gain * 127.).clamp(1., 127.) as u8,
+                                        channel,
+                                    );
+                                }
+                            }
+                        }
+                        l.next = Some(frame + N as u64);
+                        let first = l.notes.partition_point(|n| n.0 < frame);
+                        for &(at, note, velocity) in &l.notes[first..] {
+                            if at >= frame + N as u64 {
+                                break;
+                            }
+                            let msg = if velocity == 0 {
+                                MidiEvent::NoteOff {
+                                    channel,
+                                    note,
+                                    velocity,
+                                }
+                            } else {
+                                MidiEvent::NoteOn {
+                                    channel,
+                                    note,
+                                    velocity,
+                                }
+                            };
+                            if plug.send_midi_event_at(msg, (at - frame) as i32).is_err() {
+                                inst.errors.fetch_add(1, Relaxed);
+                            }
+                        }
+                        for ch in &mut self.buf.inputs {
+                            ch.fill(0.)
+                        }
+                        for ch in &mut self.buf.outputs {
+                            ch.fill(0.)
+                        }
+                        if plug.process_audio(&mut self.buf).is_ok() {
+                            for (j, x) in block.iter_mut().enumerate() {
+                                for k in 0..2 {
+                                    let y = self.buf.outputs[k][j];
+                                    if y.is_finite() {
+                                        x[k] = y;
+                                    }
+                                }
+                            }
+                        } else {
+                            inst.errors.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+                for (j, sample) in block.iter_mut().enumerate() {
+                    let f = (frame + j as u64) as f64;
+                    let pos = (f / self.step) as f32;
+                    let mut v = *sample;
+                    for e in events {
+                        if e.at > f {
+                            break;
+                        }
+                        let c = &t.clips[e.c];
+                        if (t.instrument.is_some() && c.source.is_none())
+                            || f >= e.end
+                            || pos < c.at
+                        {
+                            continue;
+                        }
+                        let gain = c.envelope(pos);
+                        let source = c.source.as_deref().unwrap_or(t);
+                        let s = precise(
+                            source,
+                            t.pitch,
+                            e.n,
+                            (f - e.at) / self.sr,
+                            ((e.end - e.at) / self.sr) as f32,
+                        );
+                        for k in 0..2 {
+                            v[k] += s[k] * gain
+                        }
+                    }
+
+                    if !l.input_delay.is_empty() {
+                        std::mem::swap(&mut v, &mut l.input_delay[l.input_at]);
+                        l.input_at = (l.input_at + 1) % l.input_delay.len();
+                    }
+                    for k in 0..2 {
+                        v[k] += self.inputs[idx][j][k];
+                    }
+                    if clean && !ducking {
+                        *sample = [v[0] * t.level, v[1] * t.level];
+                        continue;
+                    }
+                    let key = self.keys[idx][j];
+                    l.duck += (key - l.duck)
+                        * if key > l.duck {
+                            500. / self.sr as f32
+                        } else {
+                            9. / self.sr as f32
+                        };
+                    let duck = if t.bypass {
+                        1.
+                    } else {
+                        1. / (1. + l.duck * 5.)
+                    };
+                    let pulse = if t.native.pulse > 0. && !t.bypass {
+                        let phase = (pos * 0.5).fract();
+                        1. - t.native.pulse
+                            * (1. - (phase * 40.).min(1.) * ((0.72 - phase) * 15.).clamp(0., 1.))
+                    } else {
+                        1.
+                    };
+                    *sample = l.fx.apply(t, v).map(|x| x * t.gain(pos) * duck * pulse);
+                }
+                if !t.bypass {
+                    for insert in &t.inserts {
+                        insert.process(&mut block, &mut self.buf, (frame as f64 / self.step) as f32)
+                    }
+                }
+                let mut peak = 0f32;
+                for (j, (out, mut v)) in self.cache.iter_mut().zip(block).enumerate() {
+                    if !l.delay.is_empty() {
+                        std::mem::swap(&mut v, &mut l.delay[l.delay_at]);
+                        l.delay_at = (l.delay_at + 1) % l.delay.len();
+                    }
+                    peak = peak.max(v[0].abs()).max(v[1].abs());
+                    if t.routing.parent.is_none() {
+                        out[0] += v[0];
+                        out[1] += v[1];
+                    }
+                    for (dst, mix, key) in t.routing.edges() {
+                        if key {
+                            self.keys[dst][j] += mix * v[0].abs().max(v[1].abs());
+                        } else {
+                            for k in 0..2 {
+                                self.inputs[dst][j][k] += mix * v[k];
+                            }
+                        }
+                    }
+                }
+                l.peak.fetch_max(peak.to_bits(), Relaxed);
+            }
+            let t = &mut self.p.bus;
+            self.bus.automate(t, (frame as f64 / self.step) as f32);
+            for frame in &mut self.cache {
+                *frame = self.bus.apply(t, *frame)
+            }
+            if !t.bypass {
+                for fx in &t.inserts {
+                    fx.process(
+                        &mut self.cache,
+                        &mut self.buf,
+                        (frame as f64 / self.step) as f32,
+                    )
+                }
+            }
+        }
+        let mut y = self.cache[(frame - self.at) as usize];
+        let f = frame as f64;
+        let pos = (f / self.step) as f32;
+        if metro {
+            let x = (f % (self.step * 4.) / self.sr) as f32;
+            if x < 0.04 {
+                let tick = (x * if pos % 16. < 1. { 9400. } else { 6200. }).sin()
+                    * 0.32
+                    * (-130. * x).exp();
+                y[0] += tick;
+                y[1] += tick
+            }
+        }
+        y.map(|v| (v * self.p.master).clamp(-1., 1.))
+    }
+}
+#[derive(Default)]
+pub struct State {
+    pub single: AtomicBool,
+    pub run: AtomicBool,
+
+    pub looping: AtomicBool,
+    pub metro: AtomicBool,
+    pub origin: AtomicU64,
+    pub range_start: AtomicU64,
+    pub range_end: AtomicU64,
+    pub pos: AtomicU64,
+    pub seek: AtomicU64,
+    pub peak: AtomicU32,
+    pub errors: AtomicU32,
+    pub block_frames: AtomicU32,
+    pub render_us: AtomicU32,
+    pub overruns: AtomicU32,
+    pub xruns: AtomicU32,
+    pub faulted: AtomicBool,
+    pub monitor: AtomicBool,
+    pub input: AtomicU32,
+    pub count: AtomicU64,
+}
+impl State {
+    fn render_timing(&self, frames: usize, hz: u32, elapsed: std::time::Duration) {
+        self.block_frames.store(frames as u32, Relaxed);
+        self.render_us
+            .store(elapsed.as_micros().min(u32::MAX as u128) as u32, Relaxed);
+        // A missed rendering budget is distinct from a driver-reported discontinuity.
+        if frames != 0 && elapsed.as_nanos() * hz as u128 > frames as u128 * 1_000_000_000 {
+            self.overruns.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub(crate) fn fault(&self) {
+        self.run.store(false, Relaxed);
+        if !self.faulted.swap(true, Relaxed) {
+            self.errors.fetch_add(1, Relaxed);
+        }
+    }
+
+    // Never re-enter a partially unwound DSP graph. Reopening audio creates fresh state.
+    fn guarded(&self, work: impl FnOnce()) -> bool {
+        if self.faulted.load(Relaxed) {
+            self.run.store(false, Relaxed);
+            return false;
+        }
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            self.fault();
+            return false;
+        }
+        true
+    }
+
+    fn render_block(
+        &self,
+        out: &mut [f32],
+        ch: usize,
+        hz: u32,
+        render: &mut impl FnMut(&mut [f32]),
+    ) {
+        let start = std::time::Instant::now();
+        if self.guarded(|| render(out)) {
+            self.render_timing(out.len() / ch, hz, start.elapsed());
+        } else {
+            out.fill(0.);
+            self.peak.store(0, Relaxed);
+        }
+    }
+}
+
+fn finite_sample(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-1., 1.)
+    } else {
+        0.
+    }
+}
+
+pub struct Audio {
+    pub reference: Arc<crate::video::Reference>,
+    pub notes: Arc<crossbeam_queue::ArrayQueue<(u8, u8, usize)>>,
+    pub state: Arc<State>,
+    pub hz: u32,
+    pub name: String,
+    pub meters: Vec<Arc<AtomicU32>>,
+    pub audition: Arc<std::sync::Mutex<Option<(Vec<Frame>, usize)>>>,
+    send: Producer<Engine>,
+    back: Consumer<Engine>,
+    _stream: Output,
+    pub rec: Option<(Recording, Consumer<Frame>, Vec<Frame>, f32)>,
+    monitor: Arc<crossbeam_queue::ArrayQueue<Frame>>,
+}
+pub fn devices(input: bool) -> Vec<String> {
+    let h = cpal::default_host();
+    (if input {
+        h.input_devices()
+    } else {
+        h.output_devices()
+    })
+    .into_iter()
+    .flatten()
+    .filter_map(|d| d.name().ok())
+    .collect()
+}
+fn device(input: bool, name: &str) -> Result<cpal::Device> {
+    let h = cpal::default_host();
+    if !name.is_empty() {
+        return h
+            .devices()
+            .map_err(err)?
+            .find(|d| d.name().ok().as_deref() == Some(name))
+            .ok_or("Device missing".into());
+    }
+    (if input {
+        h.default_input_device()
+    } else {
+        h.default_output_device()
+    })
+    .ok_or("No audio device".into())
+}
+impl Audio {
+    pub fn open(p: &Project, name: &str, buf: u32) -> Result<Self> {
+        Self::configured(p, 0, name, "", buf)
+    }
+    pub fn configured(
+        p: &Project,
+        driver: usize,
+        name: &str,
+        input: &str,
+        buf: u32,
+    ) -> Result<Self> {
+        let mut wasapi = None;
+        let mut native = None;
+        let (hz, ch, display) = if driver == 0 {
+            let d = device(false, name)?;
+            let mut cfg = d.default_output_config().map_err(err)?.config();
+            if buf > 0 {
+                cfg.buffer_size = cpal::BufferSize::Fixed(buf)
+            }
+            let data = (
+                cfg.sample_rate.0,
+                cfg.channels as usize,
+                d.name().unwrap_or_default(),
+            );
+            wasapi = Some((d, cfg));
+            data
+        } else {
+            let plan = Plan::new(driver, name, input)?;
+            let data = (plan.hz, plan.ch, plan.name.clone());
+            native = Some(plan);
+            data
+        };
+        if ch == 0 || hz == 0 || hz > 768_000 {
+            return Err("Invalid output channel count or sample rate".into());
+        }
+        let mut e = Engine::new(p, hz);
+        let meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
+        let (send, mut rx) = RingBuffer::<Engine>::new(2);
+        let (mut tx, back) = RingBuffer::new(4);
+        let monitor = Arc::new(crossbeam_queue::ArrayQueue::<Frame>::new(8192));
+        let mic = monitor.clone();
+        let reference = crate::video::Reference::new(hz);
+        let video = reference.clone();
+        let state = Arc::new(State::default());
+        let s = state.clone();
+        let er = s.clone();
+        let mut pos = 0u64;
+        let mut last = [0.; 2];
+        let mut ramp = 0f32;
+        let mut held = [0.; 2];
+        let notes = Arc::new(crossbeam_queue::ArrayQueue::<(u8, u8, usize)>::new(512));
+        let incoming = notes.clone();
+        let mut voices = crate::keys::Voices::default();
+        let audition: Arc<std::sync::Mutex<Option<(Vec<Frame>, usize)>>> = Default::default();
+        let preview_slot = audition.clone();
+        let mut was_running = false;
+        let mut idle_track: Option<usize> = None;
+        let mut idle_left = 0u32;
+        let mut idle_at = N;
+        let mut idle = [[0f32; 2]; N];
+        let mut render = move |out: &mut [f32]| {
+            if tx.slots() > 0 {
+                if let Ok(mut new) = rx.pop() {
+                    let smooth = s.run.load(Relaxed)
+                        && e.lanes.len() == new.lanes.len()
+                        && e.step == new.step;
+                    if smooth {
+                        new.bus.carry(&mut e.bus);
+                        for (i, (a, b)) in new.lanes.iter_mut().zip(&mut e.lanes).enumerate() {
+                            if new.p.tracks[i].name != e.p.tracks[i].name {
+                                continue;
+                            }
+                            a.fx.carry(&mut b.fx);
+                            a.duck = b.duck;
+                            if a.delay.len() == b.delay.len() {
+                                std::mem::swap(&mut a.delay, &mut b.delay);
+                                a.delay_at = b.delay_at;
+                            }
+                            if a.input_delay.len() == b.input_delay.len() {
+                                std::mem::swap(&mut a.input_delay, &mut b.input_delay);
+                                a.input_at = b.input_at;
+                            }
+                        }
+                        if pos.wrapping_sub(e.at) < N as u64 && e.at != u64::MAX {
+                            new.at = e.at;
+                            new.cache = e.cache;
+                        }
+                    }
+
+                    let _ = tx.push(std::mem::replace(&mut e, new));
+                    if !smooth {
+                        held = last;
+                        ramp = 1.;
+                    }
+                }
+            }
+            let running = s.run.load(Relaxed);
+            if was_running && !running {
+                for t in &e.p.tracks {
+                    if let Some(mut plug) = t
+                        .instrument
+                        .as_ref()
+                        .and_then(|i| i.live.as_ref())
+                        .and_then(|p| p.try_lock().ok())
+                    {
+                        let _ = plug.send_midi_cc(123, 0, vst3_host::midi::MidiChannel::Ch1);
+                    }
+                }
+                idle_track = None;
+                idle_at = N;
+            }
+            was_running = running;
+            // Defer new arrivals to the next block even during a continuous MIDI flood.
+            for _ in 0..incoming.len() {
+                let Some(event) = incoming.pop() else { break };
+                let (key, velocity, track) = event;
+                if let Some(inst) = e.p.tracks.get(track).and_then(|t| t.instrument.as_ref()) {
+                    if let Some(mut plug) = inst.live.as_ref().and_then(|p| p.try_lock().ok()) {
+                        let ch = vst3_host::midi::MidiChannel::Ch1;
+                        let result = if velocity > 0 {
+                            plug.send_midi_note(key, velocity, ch)
+                        } else {
+                            plug.send_midi_note_off(key, ch)
+                        };
+                        if result.is_err() {
+                            inst.errors.fetch_add(1, Relaxed);
+                        }
+                        if !running {
+                            idle_track = Some(track);
+                            idle_left = if velocity > 0 { hz * 30 } else { hz * 2 };
+                            idle_at = N;
+                        }
+                    }
+                } else {
+                    voices.event(event);
+                }
+            }
+            let mut preview = audition.try_lock().ok();
+
+            let seek = s.seek.swap(0, Relaxed);
+            if seek > 0 {
+                pos = seek - 1;
+                held = last;
+                ramp = 1.
+            }
+            let mut peak = 0f32;
+            let start = s.range_start.load(Relaxed);
+            let end = s.range_end.load(Relaxed).min(e.len);
+            for o in out.chunks_exact_mut(ch) {
+                if s.run.load(Relaxed) {
+                    if end > start && (pos >= end || pos < start) {
+                        if pos >= end && s.single.load(Relaxed) {
+                            s.run.store(false, Relaxed);
+                        }
+                        pos = start;
+                    } else if pos >= e.len {
+                        if s.looping.load(Relaxed) {
+                            pos = 0;
+                        } else {
+                            pos = s.origin.load(Relaxed);
+                            s.run.store(false, Relaxed);
+                        }
+                    }
+                }
+                let mut v = if s.run.load(Relaxed) {
+                    let mut v = e.frame(pos, s.metro.load(Relaxed));
+                    video.mix(pos, &mut v);
+                    pos += 1;
+                    v
+                } else if idle_left > 0 && idle_track.is_some() {
+                    idle_left -= 1;
+                    if idle_at == N {
+                        idle_at = 0;
+                        idle.fill([0.; 2]);
+                        if let Some(track) = idle_track.and_then(|i| e.p.tracks.get(i)) {
+                            if let Some(mut plug) = track
+                                .instrument
+                                .as_ref()
+                                .and_then(|i| i.live.as_ref())
+                                .and_then(|p| p.try_lock().ok())
+                            {
+                                for c in &mut e.buf.inputs {
+                                    c.fill(0.)
+                                }
+                                for c in &mut e.buf.outputs {
+                                    c.fill(0.)
+                                }
+                                if plug.process_audio(&mut e.buf).is_ok() && !track.mute {
+                                    for (j, pair) in idle.iter_mut().enumerate() {
+                                        for k in 0..2 {
+                                            let v = e.buf.outputs[k][j] * track.level * e.p.master;
+                                            if v.is_finite() {
+                                                pair[k] = v.clamp(-1., 1.)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    idle_at += 1;
+                    idle[idle_at - 1]
+                } else {
+                    [0.; 2]
+                };
+                if let Some((frames, index)) = preview.as_deref_mut().and_then(|p| p.as_mut()) {
+                    if let Some(f) = frames.get(*index) {
+                        for k in 0..2 {
+                            v[k] = (v[k] + f[k]).clamp(-1., 1.)
+                        }
+                        *index += 1;
+                    }
+                }
+                voices.mix(&e.p, hz, &mut v);
+                if let Some(a) = mic.pop() {
+                    if s.monitor.load(Relaxed) {
+                        for i in 0..2 {
+                            v[i] = (v[i] + a[i]).clamp(-1., 1.)
+                        }
+                    }
+                }
+                if ramp > 0. {
+                    for i in 0..2 {
+                        v[i] = v[i] * (1. - ramp) + held[i] * ramp
+                    }
+                    ramp -= 1. / 128.
+                }
+                v = v.map(finite_sample);
+                last = v;
+                peak = peak.max(v[0].abs()).max(v[1].abs());
+                o.fill(0.);
+                o[0] = v[0];
+                if ch > 1 {
+                    o[1] = v[1]
+                }
+            }
+            s.peak.fetch_max(peak.to_bits(), Relaxed);
+            s.pos.store(pos, Relaxed);
+            s.count.fetch_add(1, Relaxed);
+        };
+        let health = state.clone();
+        let mut protected_render = move |out: &mut [f32]| {
+            health.render_block(out, ch, hz, &mut render);
+        };
+        let stream = if let Some((d, cfg)) = wasapi {
+            let stream = d
+                .build_output_stream(
+                    &cfg,
+                    move |out: &mut [f32], _| protected_render(out),
+                    move |_| {
+                        er.errors.fetch_add(1, Relaxed);
+                    },
+                    None,
+                )
+                .map_err(err)?;
+            stream.play().map_err(err)?;
+            Output::Wasapi(stream)
+        } else {
+            native
+                .unwrap()
+                .start(buf, Box::new(protected_render), state.clone())?
+        };
+        Ok(Self {
+            notes,
+            state,
+            hz,
+            name: display,
+            meters,
+            send,
+            back,
+            audition: preview_slot,
+            _stream: stream,
+            rec: None,
+            monitor,
+            reference,
+        })
+    }
+    pub fn sync(&mut self, p: &Project) -> bool {
+        while self.back.pop().is_ok() {}
+        if self.send.slots() == 0 {
+            return false;
+        }
+        let e = Engine::new(p, self.hz);
+        self.meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
+        self.send.push(e).is_ok()
+    }
+    pub fn record(
+        &mut self,
+        name: &str,
+        mono: bool,
+        at: f32,
+        track: &Track,
+        bpm: f32,
+        wet: bool,
+        print: bool,
+    ) -> Result<()> {
+        if self.rec.is_some() || self.state.faulted.load(Relaxed) {
+            return Err("Recording already active or audio needs to be reopened".into());
+        }
+        let mut fx = Fx::new(track, self.hz as f32, bpm);
+        let track = track.clone();
+        let input = self._stream.input()?;
+        let mut wasapi = None;
+        let ch = if let Some((ch, _)) = &input {
+            *ch
+        } else {
+            let d = device(true, name)?;
+            let mut cfg = d
+                .default_input_config()
+                .or_else(|_| d.default_output_config())
+                .map_err(err)?
+                .config();
+            cfg.sample_rate = cpal::SampleRate(self.hz);
+            let ch = cfg.channels as usize;
+            wasapi = Some((d, cfg));
+            ch
+        };
+        if ch == 0 {
+            return Err("Invalid recording channel count".into());
+        }
+        let (mut tx, rx) = RingBuffer::new(self.hz as usize * 8);
+        let s = self.state.clone();
+        let er = s.clone();
+        let mon = self.monitor.clone();
+
+        let mut capture = move |data: &[f32]| {
+            for a in data.chunks_exact(ch) {
+                let f = [a[0], if mono || ch == 1 { a[0] } else { a[1] }].map(finite_sample);
+                s.input
+                    .fetch_max(f[0].abs().max(f[1].abs()).to_bits(), Relaxed);
+                let processed = if print || wet {
+                    fx.apply(&track, f).map(finite_sample)
+                } else {
+                    f
+                };
+                if tx.push(if print { processed } else { f }).is_err() {
+                    s.errors.fetch_add(1, Relaxed);
+                }
+                if s.monitor.load(Relaxed) {
+                    let _ = mon.push(if wet { processed } else { f });
+                }
+            }
+        };
+        let health = self.state.clone();
+        let mut protected_capture = move |data: &[f32]| {
+            health.guarded(|| capture(data));
+        };
+        let st = if let Some((d, cfg)) = wasapi {
+            let st = d
+                .build_input_stream(
+                    &cfg,
+                    move |data: &[f32], _| protected_capture(data),
+                    move |_| {
+                        er.errors.fetch_add(1, Relaxed);
+                    },
+                    None,
+                )
+                .map_err(err)?;
+            st.play().map_err(err)?;
+            Recording::Wasapi(st)
+        } else {
+            let (_, slot) = input.unwrap();
+            *slot.lock().map_err(err)? = Some(Box::new(protected_capture));
+            Recording::Native(slot)
+        };
+        self.rec = Some((st, rx, vec![], at));
+        self.state.run.store(true, Relaxed);
+        Ok(())
+    }
+    pub fn drain(&mut self) {
+        while self.back.pop().is_ok() {}
+        if let Some((_, rx, v, _)) = &mut self.rec {
+            while let Ok(f) = rx.pop() {
+                v.push(f)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn budget_uses_observed_frames_and_rate() {
+        let s = State::default();
+        s.render_timing(480, 48_000, Duration::from_millis(10));
+        assert_eq!(s.overruns.load(Relaxed), 0);
+        s.render_timing(441, 44_100, Duration::from_nanos(10_000_001));
+        assert_eq!(s.overruns.load(Relaxed), 1);
+        assert_eq!(s.render_us.load(Relaxed), 10_000);
+        assert_eq!(s.block_frames.load(Relaxed), 441);
+        assert_eq!(s.xruns.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn panic_mutes_partial_block_and_latches_fault() {
+        let s = State::default();
+        s.run.store(true, Relaxed);
+        let mut out = [1.; 8];
+        s.render_block(&mut out, 2, 48000, &mut |o| {
+            o[0] = 0.8;
+            panic!("synthetic DSP fault");
+        });
+        assert_eq!(out, [0.; 8]);
+        assert!(s.faulted.load(Relaxed));
+        assert!(!s.run.load(Relaxed));
+        let mut called = false;
+        out.fill(1.);
+        s.render_block(&mut out, 2, 48000, &mut |_| called = true);
+        assert!(!called);
+        assert_eq!(out, [0.; 8]);
+        assert_eq!(s.errors.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn sanitize_non_finite_samples() {
+        assert_eq!(
+            [f32::NAN, f32::INFINITY, -2., 0.25].map(finite_sample),
+            [0., 0., -1., 0.25]
+        );
+    }
+}

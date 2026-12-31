@@ -1,0 +1,894 @@
+use super::{engine::*, midi, project::*, render};
+use std::sync::atomic::Ordering::Relaxed;
+#[test]
+fn instrument_project_and_pause() {
+    let mut s = super::Studio::new(None);
+    s.p = Project::blank();
+    s.empty_track();
+    assert!(s.p.tracks[0].clips.is_empty());
+    let mut slot = crate::host::Insert::default();
+    slot.name = "Mock generator".into();
+    slot.data = vec![7, 9, 11];
+    s.p.tracks[0].instrument = Some(slot);
+    let path =
+        std::env::temp_dir().join(format!("rustle-instrument-{}.rustle", std::process::id()));
+    s.p.save(&path).unwrap();
+    let p = Project::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        p.tracks[0].instrument.as_ref().unwrap().data,
+        vec![7, 9, 11]
+    );
+    assert!(p.tracks[0].inserts.is_empty());
+    s.a = Some(Audio::configured(&s.p, 4, "", "", 256).unwrap());
+    s.play();
+    assert!(s.playing());
+    s.pause_for_edit();
+    s.seek(12.);
+    assert!(!s.playing());
+}
+#[test]
+#[ignore = "Requires local synth and effect"]
+fn synth_path() {
+    let path = std::path::PathBuf::from(std::env::var("RUSTLE_SYNTH").unwrap());
+    let fx = std::path::PathBuf::from(std::env::var("RUSTLE_TEST_FX").unwrap());
+    assert!(crate::host::Insert::load_role(&fx, 48000, &[], true).is_err());
+    let synth = crate::host::Insert::load_role(&path, 48000, &[], true).unwrap();
+    let mut t = Track::new(Sound::Keys, 0);
+    t.instrument = Some(synth);
+    let mut note = Note::new(0., 60);
+    note.len = 3.;
+    t.patterns[0].push(note);
+    let mut p = Project::blank();
+    p.tracks.push(t);
+    let mut engine = Engine::new(&p, 48000);
+    let peak = (0..24000)
+        .map(|i| engine.frame(i, false)[0].abs())
+        .fold(0., f32::max);
+    println!(
+        "synth peak {peak}, errors {}",
+        p.tracks[0]
+            .instrument
+            .as_ref()
+            .unwrap()
+            .errors
+            .load(Relaxed)
+    );
+    assert!(peak > 0.00001);
+    p.capture().unwrap();
+    drop(engine);
+    let stream=Audio::configured(&p,4,"","",256).unwrap();
+    stream.notes.push((67,100,0)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let live_peak=f32::from_bits(stream.state.peak.load(Relaxed));
+    stream.notes.push((67,0,0)).unwrap();
+    println!("live input peak {live_peak}");
+    assert!(live_peak>0.00001);
+    drop(stream);
+    let file=std::env::temp_dir().join(format!("rustle-synth-{}.rustle",std::process::id()));
+    p.save(&file).unwrap();
+    drop(p);
+    let saved=Project::load(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    let slot=saved.tracks[0].instrument.as_ref().unwrap();
+    let restored=crate::host::Insert::load_role(&slot.path,48000,&slot.data,true).unwrap();
+    assert!(restored.live.is_some());
+    drop(restored);
+    assert!(crate::host::Insert::load(&path, 48000, &[]).is_err());
+}
+#[test]
+fn settings_and_export_dialogs() {
+    use eframe::egui::*;
+    let ctx = Context::default();
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    for tab in 0..7 {
+        s.settings = tab != 6;
+        s.config_tab = tab;
+        s.export = tab == 6;
+        for _ in 0..2 {
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                    ..Default::default()
+                },
+                |ctx| s.dialogs(ctx),
+            );
+            assert!(!out.shapes.is_empty());
+        }
+    }
+}
+#[test]
+fn released_demo_roundtrip() {
+    let original=Project::load(std::path::Path::new("Neon.rustle")).unwrap();
+    let file=std::env::temp_dir().join(format!("rustle-preview-neon-{}.rustle",std::process::id()));
+    assert!(!file.exists());
+    original.save(&file).unwrap();
+    let restored=Project::load(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(restored.tracks.len(),original.tracks.len());
+    assert_eq!(restored.bpm,original.bpm);
+    assert_eq!(restored.title,original.title);
+}
+#[test]
+fn dummy_transport() {
+    let p = Project::demo();
+    let mut a = Audio::configured(&p, 4, "", "", 256).unwrap();
+    a.state.run.store(true, Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(240));
+    assert!(a.state.pos.load(Relaxed) > 0);
+    assert!(a
+        .record("", false, 0., &p.tracks[0], p.bpm, false, false)
+        .is_err());
+}
+#[test]
+#[ignore = "Requires local PortAudio and a Windows device"]
+fn windows_backend() {
+    let driver: usize = std::env::var("RUSTLE_DRIVER").unwrap().parse().unwrap();
+    let outs = crate::driver::devices(driver, false).unwrap();
+    println!("{:?}", outs);
+    let output = std::env::var("RUSTLE_DRIVER_NAME").unwrap_or_default();
+    let p = Project::demo();
+    let a = Audio::configured(&p, driver, &output, "", 0).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(640));
+    println!(
+        "{} {} Hz {} callbacks",
+        a.name,
+        a.hz,
+        a.state.count.load(Relaxed)
+    );
+    assert!(a.state.count.load(Relaxed) > 0);
+}
+#[test]
+#[ignore = "Requires an isolated Windows audio route; opt in manually"]
+fn audio() {
+    let p = Project::demo();
+    let a = Audio::open(&p, "", 0).unwrap();
+    a.state.run.store(true, Relaxed);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    println!(
+        "{} {} Hz {} callbacks {} frames peak {} errors {} inputs {:?}",
+        a.name,
+        a.hz,
+        a.state.count.load(Relaxed),
+        a.state.pos.load(Relaxed),
+        f32::from_bits(a.state.peak.load(Relaxed)),
+        a.state.errors.load(Relaxed),
+        devices(true)
+    );
+    assert!(a.state.pos.load(Relaxed) > a.hz as u64);
+    assert!(a.state.peak.load(Relaxed) > 0);
+    assert_eq!(a.state.errors.load(Relaxed), 0)
+}
+#[test]
+fn roundtrip() {
+    let mut p = Project::demo();
+    p.bars = 1;
+    let dir = std::env::temp_dir().join(format!("rustle-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.rustle");
+    p.save(&path).unwrap();
+    p.save(&path).unwrap();
+    let q = Project::load(&path.with_extension("rustle.bak")).unwrap();
+    let w = dir.join("test.wav");
+    println!(
+        "{}",
+        render::export(&q, &w, 48000, 32, false, false, false).unwrap()
+    );
+    let t = wav(&w, p.bpm, 0.).unwrap();
+    let mut e = Engine::new(&p, 48000);
+    assert_eq!(t.audio.len() as u64, e.len);
+    for (i, &v) in t.audio.iter().enumerate() {
+        assert_eq!(e.frame(i as u64, false), v)
+    }
+    let m = dir.join("test.mid");
+    midi::write(&m, &p).unwrap();
+    assert_eq!(midi::read(&m).unwrap().len(), 6);
+    for bits in [16, 24] {
+        render::export(&q, &w, 44100, bits, true, true, false).unwrap();
+        assert!(wav(&w, 106., 0.).is_ok())
+    }
+    std::fs::remove_dir_all(dir).unwrap()
+}
+#[test]
+fn impulse() {
+    let mut t = Track::sample("impulse".into(), vec![[1., 1.], [0., 0.]], 48000, 120., 0.);
+    t.echo = 0.5;
+    t.level = 1.;
+    t.auto = vec![[0., 0.], [8., 1.]];
+    assert_eq!(t.gain(4.), 0.5);
+    let mut fx = crate::dsp::Fx::new(&t, 48000., 120.);
+    assert_eq!(fx.apply(&t, [1.; 2]), [1.; 2]);
+    for _ in 1..18000 {
+        assert_eq!(fx.apply(&t, [0.; 2]), [0.; 2])
+    }
+    assert_eq!(fx.apply(&t, [0.; 2]), [0.5; 2])
+}
+#[test]
+fn bench() {
+    for count in [6, 60, 120] {
+        let mut p = Project::demo();
+        p.tracks = p.tracks.iter().cycle().take(count).cloned().collect();
+        let mut e = Engine::new(&p, 48000);
+        let start = std::time::Instant::now();
+        for i in 0..96000 {
+            std::hint::black_box(e.frame(i, false));
+        }
+        println!("{count} tracks 2s {:?}", start.elapsed())
+    }
+}
+#[test]
+#[ignore = "Requires an isolated Windows audio route; opt in manually"]
+fn loopback() {
+    let p = Project::demo();
+    let mut a = Audio::open(&p, "", 0).unwrap();
+    a.record(
+        &a.name.clone(),
+        false,
+        0.,
+        &p.tracks[0],
+        p.bpm,
+        false,
+        false,
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(650));
+    a.drain();
+    a.state.run.store(false, Relaxed);
+    let (_, _, v, _) = a.rec.take().unwrap();
+    let peak = v.iter().map(|x| x[0].abs()).fold(0., f32::max);
+    println!("WASAPI loopback {} frames peak {peak}", v.len());
+    assert!(v.len() > 10000 && peak > 0.00001);
+}
+#[test]
+fn tone() {
+    let mut t = Track::new(Sound::Keys, 0);
+    t.level = 1.;
+    t.cutoff = 700.;
+    let mut fx = crate::dsp::Fx::new(&t, 48000., 120.);
+    let mut sum = 0.;
+    for i in 0..48000 {
+        let s = (std::f32::consts::TAU * i as f32 / 8.).sin();
+        let v = fx.apply(&t, [s, s]);
+        sum += v[0] * v[0];
+        assert_eq!(v[0], v[1])
+    }
+    assert!(sum / 48000. < 0.015);
+}
+#[test]
+fn edit() {
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    s.tab = 0;
+    s.p = Project::demo();
+    let ctx = Context::default();
+    let frame = |s: &mut super::Studio, ev: Vec<Event>| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 400.))),
+                events: ev,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| s.lower(ui));
+            },
+        );
+    };
+    let click = |s: &mut super::Studio, x: f32, y: f32| {
+        let pos = pos2(x, y);
+        for pressed in [true, false] {
+            frame(
+                s,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    };
+    frame(&mut s, vec![]);
+    let count = s.p.tracks[0].patterns[0].len();
+    click(&mut s, 260., 68.);
+    assert_eq!(s.p.tracks[0].patterns[0].len(), count + 1);
+    s.tab = 1;
+    frame(&mut s, vec![]);
+    click(&mut s, 320., 130.);
+    assert_eq!(s.p.tracks[0].patterns[0].len(), count + 2);
+    s.tab = 3;
+    frame(&mut s, vec![]);
+    click(&mut s, 400., 210.);
+    assert_eq!(s.p.tracks[0].auto.len(), 1);
+}
+#[test]
+fn navigation() {
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    assert!(s.p.tracks.is_empty());
+    s.push(Track::new(Sound::Keys, 0));
+    let ctx = Context::default();
+    let frame = |s: &mut super::Studio, events: Vec<Event>| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 400.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| s.playlist(ui));
+            },
+        );
+    };
+    let a = pos2(605., 120.);
+    frame(&mut s, vec![Event::PointerMoved(a)]);
+    let wheel = |modifiers, y| Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0., y),
+        modifiers,
+    };
+    frame(&mut s, vec![wheel(Modifiers::CTRL, 1.)]);
+    assert!(s.zoom > 1.);
+    let x = s.nav.offset.x;
+    assert!(x > 0.);
+    frame(&mut s, vec![wheel(Modifiers::SHIFT, -1.)]);
+    assert!(s.nav.offset.x > x);
+    let x = s.nav.offset.x;
+    frame(
+        &mut s,
+        vec![Event::PointerButton {
+            pos: a,
+            button: PointerButton::Middle,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+    );
+    frame(&mut s, vec![Event::PointerMoved(a - vec2(36., 0.))]);
+    assert!(s.nav.offset.x > x);
+    let mut c = Clip::new(0., 16., 0);
+    let orig = c.clone();
+    crate::navigation::edit(&mut c, &orig, 0, vec2(32., 0.), 8., 1., false);
+    crate::navigation::edit(&mut c, &orig, 1, vec2(-16., 0.), 8., 1., false);
+    assert_eq!(c.envelope(2.), 0.5);
+    assert_eq!(c.envelope(15.), 0.5);
+    assert_eq!(c.envelope(8.), 1.);
+    crate::navigation::edit(&mut c, &orig, 2, vec2(0., -30.), 8., 1., false);
+    assert!((20. * c.gain.log10() - 6.).abs() < 0.01);
+}
+#[test]
+fn tune() {
+    let mut t = Track::new(Sound::Keys, 0);
+    t.level = 1.;
+    t.tune = 1.;
+    let mut fx = crate::dsp::Fx::new(&t, 48000., 120.);
+    let mut crossings = 0;
+    let mut prev = 0.;
+    for i in 0..96000 {
+        let a = (i as f32 * std::f32::consts::TAU * 432. / 48000.).sin() * 0.5;
+        let v = fx.apply(&t, [a, a])[0];
+        if i >= 48000 && v >= 0. && prev < 0. {
+            crossings += 1
+        }
+        prev = v;
+    }
+    println!("432 Hz -> {crossings} Hz");
+    assert!((436..=444).contains(&crossings))
+}
+#[test]
+#[ignore = "VST3 local"]
+fn external_chain() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let mut p = Project::demo();
+    p.bars = 1;
+    p.tracks.truncate(1);
+    let dir = std::env::temp_dir().join(format!("rustle-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = dir.join("dry.wav");
+    render::export(&p, &w, 48000, 32, false, false, false).unwrap();
+    let dry = wav(&w, p.bpm, 0.).unwrap();
+    let mut fx = crate::host::Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    if fx.name.contains("Kotelnikov") || fx.name.contains("RCompressor") {
+        let mut plug = fx.live.as_ref().unwrap().lock().unwrap();
+        for p in plug.get_parameters().unwrap() {
+            println!("{} {} {}", p.id, p.name, p.value);
+            let name = p.name.to_lowercase();
+            if name == "threshold" {
+                fx.curves
+                    .push((p.id, p.name.clone(), vec![[0., 0.25], [8., 0.45]]));
+                plug.set_parameter(p.id, 0.25).unwrap()
+            }
+            if name == "gain" && fx.name.contains("RCompressor") {
+                plug.set_parameter(p.id, 0.65).unwrap();
+            }
+            if name == "ratio" {
+                plug.set_parameter(p.id, 0.75).unwrap()
+            }
+        }
+    }
+    p.tracks[0].inserts.push(fx);
+    p.capture().unwrap();
+    let file = dir.join("mix.rustle");
+    p.save(&file).unwrap();
+    let mut saved = Project::load(&file).unwrap();
+    let slot = &mut saved.tracks[0].inserts[0];
+    assert!(slot.live.is_none());
+    let curves = slot.curves.clone();
+    assert_eq!(curves, p.tracks[0].inserts[0].curves);
+    *slot = crate::host::Insert::load(&slot.path, 48000, &slot.data).unwrap();
+    slot.curves = curves;
+    if slot.name.contains("RCompressor") {
+        let plug = slot.live.as_ref().unwrap().lock().unwrap();
+        for p in plug.get_parameters().unwrap() {
+            println!("Restored {} {}", p.name, p.value);
+        }
+    }
+    let mut e = Engine::new(&saved, 48000);
+    for i in 0..48000 {
+        let y = e.frame(i, false);
+        assert!(y[0].is_finite());
+    }
+    let n = saved.tracks[0].inserts[0].errors.load(Relaxed);
+    assert_eq!(n, 0);
+    let w = dir.join("wet.wav");
+    render::export(&saved, &w, 48000, 32, false, false, false).unwrap();
+    let wet = wav(&w, p.bpm, 0.).unwrap();
+    let diff: f32 = dry
+        .audio
+        .iter()
+        .zip(wet.audio.iter())
+        .map(|(x, y)| (x[0] - y[0]).powi(2))
+        .sum();
+    println!(
+        "{} latency {} difference {} errors {n}",
+        saved.tracks[0].inserts[0].name, e.latency, diff
+    );
+    assert!(diff > 0.001);
+    assert!(wet.audio.iter().any(|a| a[0].abs() > 0.01));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn legacy_load() {
+    let p = Project::load(std::path::Path::new("Neon.rustle")).unwrap();
+    assert_eq!(p.tracks.len(), 9);
+    assert!(p.tracks[0].audio.len() > 0);
+}
+#[test]
+fn bus_effect() {
+    let p = Project::demo();
+    let mut q = p.clone();
+    q.bus.width = 0.;
+    q.bus.level = 0.25;
+    let mut a = Engine::new(&p, 48000);
+    let mut b = Engine::new(&q, 48000);
+    for i in 0..6000 {
+        let av = a.frame(i, false);
+        let bv = b.frame(i, false);
+        assert_eq!(bv[0], bv[1]);
+        assert!((bv[0] - (av[0] + av[1]) * 0.125).abs() < 0.00001);
+    }
+}
+#[test]
+#[ignore = "VST3 local"]
+fn editor_open() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let fx = crate::host::Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    let win = crate::host::Editor::open(fx.live.unwrap()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let size = win.0.lock().unwrap().get_editor_size().unwrap();
+    println!("size {size:?}");
+    assert!(size.0 > 100);
+}
+
+#[test]
+fn folders_and_routing() {
+    let mut p = Project::blank();
+    p.bpm = 120.;
+    let src = Track::sample("A".into(), vec![[0.25, 0.25]; 48000], 48000, 120., 0.);
+    p.tracks.push(src);
+    for _ in 0..2 {
+        let mut t = Track::new(Sound::Keys, 1);
+        t.level = 1.;
+        t.clips.clear();
+        p.tracks.push(t);
+    }
+    let baseline = Engine::new(&p, 48000).frame(100, false)[0];
+    assert!(baseline > 0.);
+    assert!(p.route(0, 1, 1));
+    assert!(p.route(1, 2, 1));
+    assert!(!p.route(2, 0, 1));
+    p.tracks[1].level = 0.5;
+    assert!((Engine::new(&p, 48000).frame(100, false)[0] - baseline * 0.5).abs() < 0.00001);
+    assert!(p.route(0, 2, 2));
+    assert!((Engine::new(&p, 48000).frame(100, false)[0] - baseline).abs() < 0.00001);
+    assert!(p.route(0, 2, 3));
+    assert!(Engine::new(&p, 48000).frame(200, false)[0] < baseline * 0.5);
+    p.move_clip(0, 0, 1).unwrap();
+    let path = std::env::temp_dir().join(format!("rustle-child-{}.rustle", std::process::id()));
+    p.save(&path).unwrap();
+    let restored = Project::load(&path).unwrap();
+    assert_eq!(restored.tracks[1].routing.parent, Some(2));
+    assert_eq!(
+        restored.tracks[1].clips[0].source.as_ref().unwrap().name,
+        "A"
+    );
+    assert!(Engine::new(&restored, 48000).frame(250, false)[0] > 0.);
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn loop_export_and_pitch() {
+    let mut p = Project::blank();
+    p.bpm = 120.;
+    let a = (0..96000)
+        .map(|k| [(k as f32 * std::f32::consts::TAU * 400. / 48000.).sin() * 0.5; 2])
+        .collect();
+    p.tracks
+        .push(Track::sample("test".into(), a, 48000, 120., 0.));
+    let path = std::env::temp_dir().join(format!("rustle-zone-{}.wav", std::process::id()));
+    for pitch in [-12., 0., 12.] {
+        p.tracks[0].pitch = pitch;
+        render::section(&p, &path, 48000, 24, false, false, true, Some((10., 14.))).unwrap();
+        let t = wav(&path, 120., 0.).unwrap();
+        assert_eq!(t.audio.len(), 24000);
+        let freq = t
+            .audio
+            .windows(2)
+            .filter(|a| a[0][0] < 0. && a[1][0] >= 0.)
+            .count()
+            * 2;
+        assert!(
+            (freq as f32 - 400. * 2f32.powf(pitch / 12.)).abs() < 5.,
+            "{freq}"
+        );
+    }
+    let handle = std::fs::File::open(&path).unwrap();
+    let m = render::section(&p, &path, 48000, 16, true, true, false, Some((8., 12.))).unwrap();
+    assert!(m.contains("wav"));
+    drop(handle);
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn cycle_and_return() {
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    s.zone = Some((2., 3.));
+    s.update_zone();
+    s.seek(2.5);
+    s.play();
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let a = s.a.as_ref().unwrap();
+    let unit = 15. * a.hz as f32 / s.p.bpm;
+    let pos = a.state.pos.load(Relaxed) as f32 / unit;
+    assert!((2.0..3.01).contains(&pos));
+    s.stop();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!((s.a.as_ref().unwrap().state.pos.load(Relaxed) as f32 / unit - 2.5).abs() < 0.001);
+}
+#[test]
+fn peak_cache() {
+    let mut t = Track::sample("test".into(), vec![[0.; 2]; 1000000], 48000, 120., 0.);
+    std::sync::Arc::make_mut(&mut t.audio)[502342] = [-0.8, 0.9];
+    assert_eq!(t.range(200, 850000), [-0.8, 0.9]);
+    assert_eq!(t.range(600000, 850000), [0., 0.]);
+    let a = t.clone();
+    assert!(std::sync::Arc::ptr_eq(&a.peaks, &t.peaks));
+}
+
+#[test]
+fn gestures4() {
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    s.push(Track::new(Sound::Keys, 1));
+    let ctx = Context::default();
+    let frame = |s: &mut super::Studio, events: Vec<Event>, modifiers: Modifiers| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 400.))),
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| s.playlist(ui));
+            },
+        );
+    };
+    let drag = |s: &mut super::Studio, a: Pos2, b: Pos2, button, mods| {
+        frame(s, vec![Event::PointerMoved(a)], mods);
+        frame(
+            s,
+            vec![Event::PointerButton {
+                pos: a,
+                button,
+                pressed: true,
+                modifiers: mods,
+            }],
+            mods,
+        );
+        frame(s, vec![Event::PointerMoved(b)], mods);
+        frame(
+            s,
+            vec![Event::PointerButton {
+                pos: b,
+                button,
+                pressed: false,
+                modifiers: mods,
+            }],
+            mods,
+        );
+    };
+    drag(
+        &mut s,
+        pos2(90., 127.),
+        pos2(159., 127.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert!(s.p.tracks[0].level > 1.4);
+    drag(
+        &mut s,
+        pos2(207., 127.),
+        pos2(207., 97.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert!(s.p.tracks[0].pan > 0.1);
+    drag(
+        &mut s,
+        pos2(19., 88.),
+        pos2(19., 88.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert!(s.p.tracks[0].mute);
+    drag(
+        &mut s,
+        pos2(19., 144.),
+        pos2(19., 144.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert!(s.p.tracks[0].solo);
+    drag(
+        &mut s,
+        pos2(267., 80.),
+        pos2(402., 193.),
+        PointerButton::Primary,
+        Modifiers::CTRL,
+    );
+    assert_eq!(s.nav.selected.len(), 2);
+    drag(
+        &mut s,
+        pos2(265., 80.),
+        pos2(430., 127.),
+        PointerButton::Secondary,
+        Modifiers::NONE,
+    );
+    assert!(s.zone.is_some());
+    assert_eq!(s.p.tracks[0].clips.len(), 1);
+    s.nav.selected.clear();
+    drag(
+        &mut s,
+        pos2(292., 98.),
+        pos2(295., 200.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert_eq!(s.p.tracks[1].clips.len(), 2);
+    let del = |s: &mut super::Studio| {
+        let _ = ctx.run(
+            RawInput {
+                events: vec![
+                    Event::Key {
+                        key: Key::Delete,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::Key {
+                        key: Key::Delete,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| s.shortcuts(ctx),
+        );
+    };
+    del(&mut s);
+    assert_eq!(s.p.tracks[1].clips.len(), 1);
+    del(&mut s);
+    assert_eq!(s.p.tracks.len(), 2);
+    drag(
+        &mut s,
+        pos2(48., 90.),
+        pos2(48., 90.),
+        PointerButton::Primary,
+        Modifiers::NONE,
+    );
+    assert!(s.nav.track_focus);
+    assert_eq!(s.sel, 0);
+    del(&mut s);
+    assert_eq!(s.p.tracks.len(), 1);
+    del(&mut s);
+    assert_eq!(s.p.tracks.len(), 1);
+}
+#[test]
+fn automation_returns_to_manual_value() {
+    let mut t = Track::new(Sound::Keys, 0);
+    t.level = 0.75;
+    t.auto = vec![[4., 0.2], [8., 0.6]];
+    t.native
+        .lanes
+        .push(("Volume".into(), 0., 1., t.auto.clone()));
+    let mut fx = crate::dsp::Fx::new(&t, 48000., 120.);
+    for (x, v, gain) in [
+        (0., 0.75, 1.),
+        (4., 0.2, 0.2),
+        (6., 0.4, 0.4),
+        (8., 0.6, 0.6),
+        (9., 0.75, 1.),
+        (6., 0.4, 0.4),
+        (2., 0.75, 1.),
+    ] {
+        fx.automate(&mut t, x);
+        assert!((t.level - v).abs() < 0.0001);
+        assert!((t.gain(x) - gain).abs() < 0.0001);
+    }
+}
+#[test]
+#[ignore = "Requires an isolated Windows audio route; opt in manually"]
+fn live_take() {
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    s.a = Some(Audio::open(&s.p, "", 0).unwrap());
+    s.sel = 1;
+    s.prefs.input = s.a.as_ref().unwrap().name.clone();
+    s.prefs.monitor = false;
+    let ctx = Context::default();
+    let key = |s: &mut super::Studio| {
+        let _ = ctx.run(
+            RawInput {
+                modifiers: Modifiers::CTRL,
+                events: vec![Event::Key {
+                    key: Key::R,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                }],
+                ..Default::default()
+            },
+            |ctx| s.shortcuts(ctx),
+        );
+    };
+    key(&mut s);
+    assert!(s.recording());
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 600.))),
+            events: vec![Event::Key {
+                key: Key::R,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |ctx| {
+            s.tick(ctx);
+            CentralPanel::default().show(ctx, |ui| s.playlist(ui));
+        },
+    );
+    assert!(s.record_peaks.len() > 100);
+    assert!(s.record_peaks.iter().any(|v| v[1] > 0.00001));
+    s.path = Some(std::env::temp_dir().join("test-live.rustle"));
+    key(&mut s);
+    assert!(!s.recording());
+    assert_eq!(s.p.tracks.len(), 7);
+    assert_eq!(s.p.tracks[6].routing.parent, Some(1));
+    assert!(s.p.tracks[6].clips.last().unwrap().source.is_some());
+    assert_eq!(s.sel, 1);
+    s.new_take();
+    assert_eq!(s.p.tracks[7].routing.parent, Some(1));
+    assert_eq!(s.p.tracks[6].clips.len(), 1);
+}
+#[test]
+fn flp_copy() {
+    let mut raw = b"FLhd".to_vec();
+    raw.extend([6, 0, 0, 0, 0, 0, 1, 0, 96, 0]);
+    raw.extend(b"FLdt");
+    let mut evt = vec![156];
+    evt.extend(120000u32.to_le_bytes());
+    evt.extend([65, 1, 0, 224, 24]);
+    let mut note = [0u8; 24];
+    note[8] = 96;
+    note[12] = 64;
+    note[21] = 100;
+    evt.extend(note);
+    evt.extend([233, 32]);
+    let mut clip = [0u8; 32];
+    clip[5] = 80;
+    clip[6] = 1;
+    clip[7] = 80;
+    clip[8] = 192;
+    evt.extend(clip);
+    raw.extend((evt.len() as u32).to_le_bytes());
+    raw.extend(evt);
+    let path = std::env::temp_dir().join(format!("example-{}.flp", std::process::id()));
+    std::fs::write(&path, &raw).unwrap();
+    let p = super::flp::parse(&path, &[]).unwrap().0;
+    assert_eq!(p.bpm, 120.);
+    assert_eq!(p.tracks[0].patterns[1][0].key, 64);
+    assert_eq!(p.tracks[0].clips[0].len, 8.);
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn precision_and_session() {
+    let mut p = Project::arrangement();
+    p.tracks[0].native.bands[3] = [1200., 4., 1.4];
+    let path = std::env::temp_dir().join(format!("rustle05-{}.rustle", std::process::id()));
+    p.save(&path).unwrap();
+    let q = Project::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(q.tracks[0].native.bands, p.tracks[0].native.bands);
+    assert_eq!(q.tracks[0].native.lanes, p.tracks[0].native.lanes);
+    let mut c = Clip::new(0., 8., 0);
+    c.fade = 4.;
+    c.curve = 2.;
+    assert!(c.envelope(2.) < 0.5);
+    assert_eq!(c.envelope(4.), 1.);
+}
+
+#[test]
+#[ignore]
+fn automatic_recall() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let mut p = Project::demo();
+    let mut insert = crate::host::Insert::load(std::path::Path::new(&path), 48000, &[]).unwrap();
+    insert.wet = 0.7;
+    p.tracks[0].inserts.push(insert);
+    p.capture().unwrap();
+    let file = std::env::temp_dir().join(format!("rustle-auto-{}.rustle", std::process::id()));
+    p.save(&file).unwrap();
+    drop(p);
+    let mut s = super::Studio::new(Some(file.clone()));
+    let (rx, _, _) = s.opening.take().unwrap();
+    let (p, _, errors) = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let slot = &p.tracks[0].inserts[0];
+    assert!(slot.live.is_some());
+    assert_eq!(slot.wet, 0.7);
+}
+
+#[test]
+fn dummy_take_rejects_recording_without_adding_track() {
+    let mut s = super::Studio::new(None);
+    s.p = Project::demo();
+    s.sel = 1;
+    let tracks = s.p.tracks.len();
+    s.record();
+    assert!(!s.recording());
+    assert_eq!(s.p.tracks.len(), tracks);
+    assert!(s.status.contains("Dummy Audio"));
+}

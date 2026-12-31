@@ -1,0 +1,1111 @@
+use bincode::Options;
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path, sync::Arc};
+pub type Result<T> = std::result::Result<T, String>;
+pub type Frame = [f32; 2];
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
+pub enum Sound {
+    Kick,
+    Clap,
+    Hat,
+    Bass,
+    Keys,
+    Pluck,
+    Sample,
+}
+pub const BANK: [Sound; 6] = [
+    Sound::Kick,
+    Sound::Clap,
+    Sound::Hat,
+    Sound::Bass,
+    Sound::Keys,
+    Sound::Pluck,
+];
+#[derive(Clone, Serialize, Deserialize, Copy, Debug)]
+pub struct Note {
+    pub at: f32,
+    pub len: f32,
+    pub key: u8,
+    pub vel: f32,
+    pub pan: f32,
+    pub chance: f32,
+    pub repeat: u8,
+}
+impl Note {
+    pub fn new(at: f32, key: u8) -> Self {
+        Self {
+            at,
+            key,
+            len: 1.,
+            vel: 0.85,
+            pan: 0.,
+            chance: 1.,
+            repeat: 1,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Clip {
+    #[serde(skip)]
+    pub source: Option<Arc<Track>>,
+    pub at: f32,
+    pub offset: f32,
+    pub len: f32,
+    pub gain: f32,
+    pub fade: f32,
+    pub out: f32,
+    pub curve: f32,
+    pub muted: bool,
+    pub pat: usize,
+}
+impl Clip {
+    pub fn new(at: f32, len: f32, pat: usize) -> Self {
+        Self {
+            at,
+            len,
+            offset: 0.,
+            source: None,
+            gain: 1.,
+            fade: 0.,
+            out: 0.,
+            curve: 1.,
+            muted: false,
+            pat,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Native {
+    pub lanes: Vec<(String, f32, f32, Vec<[f32; 2]>)>,
+    pub bands: [[f32; 3]; 7],
+    pub pulse: f32,
+}
+impl Default for Native {
+    fn default() -> Self {
+        Self {
+            lanes: vec![],
+            bands: [60., 150., 380., 950., 2300., 5600., 13500.].map(|f| [f, 0., 1.]),
+            pulse: 0.,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Track {
+    #[serde(skip)]
+    pub native: Native,
+    #[serde(skip)]
+    pub instrument: Option<crate::host::Insert>,
+    #[serde(skip)]
+    pub routing: Routing,
+    pub name: String,
+    pub sound: Sound,
+    pub color: usize,
+    pub patterns: Vec<Vec<Note>>,
+    pub size: f32,
+    pub clips: Vec<Clip>,
+    pub audio: Arc<Vec<Frame>>,
+    #[serde(skip)]
+    pub peaks: Arc<std::sync::OnceLock<Vec<Frame>>>,
+    pub hz: u32,
+    pub level: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub rev: bool,
+    pub pitch: f32,
+    pub start: f32,
+    pub end: f32,
+    pub swing: f32,
+    pub width: f32,
+    pub flip: bool,
+    pub cutoff: f32,
+    pub drive: f32,
+    pub comp: f32,
+    pub echo: f32,
+    pub room: f32,
+    pub gate: f32,
+    pub bypass: bool,
+    pub auto: Vec<[f32; 2]>,
+    pub inserts: Vec<crate::host::Insert>,
+    pub eq: [f32; 3],
+    pub tune: f32,
+    pub deess: f32,
+    pub limit: f32,
+    pub patch: u8,
+}
+impl Track {
+    pub fn new(s: Sound, color: usize) -> Self {
+        Self {
+            name: format!("{s:?}"),
+            routing: Default::default(),
+            native: Default::default(),
+            instrument: None,
+            sound: s,
+            color: color % 8,
+            patterns: vec![vec![]],
+            size: 16.,
+            clips: vec![Clip::new(0., 16., 0)],
+            audio: Arc::default(),
+            peaks: Default::default(),
+            hz: 48000,
+            level: 0.75,
+            pan: 0.,
+            mute: false,
+            solo: false,
+            rev: false,
+            pitch: 0.,
+            start: 0.,
+            end: 1.,
+            swing: 0.,
+            width: 1.,
+            flip: false,
+            cutoff: 20000.,
+            drive: 0.,
+            comp: 0.,
+            echo: 0.,
+            room: 0.,
+            gate: 0.,
+            bypass: false,
+            auto: vec![],
+            inserts: vec![],
+            eq: [0.; 3],
+            tune: 0.,
+            deess: 0.,
+            limit: 1.,
+            patch: 0,
+        }
+    }
+    pub fn sample(name: String, a: Vec<Frame>, hz: u32, bpm: f32, at: f32) -> Self {
+        let mut t = Self::new(Sound::Sample, 6);
+        t.size = a.len() as f32 / hz as f32 * bpm / 15.;
+        t.name = name;
+        t.hz = hz;
+        t.audio = Arc::new(a);
+        t.clips = vec![Clip::new(at, t.size, 0)];
+        let mut n = Note::new(0., 60);
+        n.len = t.size;
+        n.vel = 1.;
+        t.patterns[0].push(n);
+        t
+    }
+    pub fn key(&self) -> u8 {
+        match self.sound {
+            Sound::Bass => 36,
+            Sound::Keys => 64,
+            Sound::Pluck => 72,
+            _ => 60,
+        }
+    }
+    pub fn gain(&self, x: f32) -> f32 {
+        if outside_clip(&self.auto, x) {
+            return 1.;
+        }
+        let i = self.auto.partition_point(|a| a[0] <= x);
+        if i == 0 {
+            return self.auto.first().map_or(1., |a| a[1]);
+        }
+        let a = self.auto[i - 1];
+        if i == self.auto.len() {
+            return a[1];
+        }
+        let b = self.auto[i];
+        a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+    }
+}
+pub fn outside_clip(points: &[[f32; 2]], pos: f32) -> bool {
+    !points.is_empty()
+        && (pos < points[0][0] || (points.len() > 1 && pos > points[points.len() - 1][0]))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub title: String,
+    pub bpm: f32,
+    pub bars: usize,
+    pub master: f32,
+    pub bus: Track,
+    pub swing: f32,
+    pub tracks: Vec<Track>,
+}
+impl Project {
+    pub fn bus() -> Track {
+        let mut b = Track::new(Sound::Keys, 0);
+        b.level = 1.;
+        b.name = "Master".into();
+        b.clips.clear();
+        b
+    }
+    pub fn channel(&self, i: usize) -> Option<&Track> {
+        if i == usize::MAX {
+            Some(&self.bus)
+        } else {
+            self.tracks.get(i)
+        }
+    }
+    pub fn channel_mut(&mut self, i: usize) -> Option<&mut Track> {
+        if i == usize::MAX {
+            Some(&mut self.bus)
+        } else {
+            self.tracks.get_mut(i)
+        }
+    }
+    pub fn blank() -> Self {
+        Self {
+            title: "Untitled".into(),
+            bpm: 112.,
+            bars: 8,
+            master: 0.8,
+            bus: Self::bus(),
+            swing: 0.,
+            tracks: vec![],
+        }
+    }
+    pub fn demo() -> Self {
+        let mut p = Self::blank();
+        p.title = "Neon Light".into();
+        p.tracks.clear();
+        p.bpm = 106.;
+        for (i, s) in BANK.into_iter().enumerate() {
+            let mut t = Track::new(s, i);
+            t.name = [
+                "Velvet Kick",
+                "Air Clap",
+                "Hi-Hat",
+                "Sub Bass",
+                "Soft Keys",
+                "Glass Pluck",
+            ][i]
+                .into();
+            t.clips.clear();
+            t.patterns.clear();
+            for (j, root) in [38, 34, 41, 36].into_iter().enumerate() {
+                let mut pat = vec![];
+                let mut put = |a, key, l, v| {
+                    let mut n = Note::new(a as f32, key);
+                    n.len = l;
+                    n.vel = v;
+                    pat.push(n)
+                };
+                match i {
+                    0 => {
+                        for k in [0, 6, 10, 14] {
+                            put(k, 60, 2., 0.9)
+                        }
+                    }
+                    1 => {
+                        for k in [4, 12] {
+                            put(k, 60, 1., 0.8)
+                        }
+                    }
+                    2 => {
+                        for k in (0..16).step_by(2) {
+                            put(k, 60, 1., if k % 4 == 0 { 0.42 } else { 0.82 })
+                        }
+                    }
+                    3 => {
+                        for k in [0, 6, 10] {
+                            put(k, root, 4., 0.8)
+                        }
+                    }
+                    4 => {
+                        for k in [0, 7] {
+                            for d in [24, if j == 0 { 27 } else { 28 }, 31, 38] {
+                                put(k, root + d, 6., 0.53)
+                            }
+                        }
+                    }
+                    _ => {
+                        for (k, d) in [(2, 43), (5, 38), (11, 36), (14, 43)] {
+                            put(k, root + d, 1.8, 0.64)
+                        }
+                    }
+                }
+                t.patterns.push(pat)
+            }
+            for b in 0..8 {
+                if (i == 5 && b < 2)
+                    || (i == 1 && b == 0)
+                    || (i == 2 && b == 6)
+                    || (i == 3 && b == 7)
+                {
+                    continue;
+                }
+                t.clips.push(Clip::new(
+                    b as f32 * 16.,
+                    16.,
+                    if i < 3 { 0 } else { b % 4 },
+                ))
+            }
+            if i >= 4 {
+                t.room = 0.25;
+                t.echo = 0.19
+            }
+            p.tracks.push(t)
+        }
+        p
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = WRITER.lock().map_err(err)?;
+        self.validate()?;
+        let (tmp, file) = PendingFile::new(path)?;
+        let mut w = std::io::BufWriter::new(file);
+        use std::io::Write;
+        if self.tracks.iter().any(|t| t.instrument.is_some()) {
+            w.write_all(b"RUSTLE06").map_err(err)?;
+            bincode::serialize_into(
+                &mut w,
+                &self
+                    .tracks
+                    .iter()
+                    .map(|t| &t.instrument)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(err)?;
+        } else {
+            w.write_all(b"RUSTLE05").map_err(err)?;
+        }
+        let meta = self
+            .tracks
+            .iter()
+            .chain(std::iter::once(&self.bus))
+            .map(|t| &t.native)
+            .collect::<Vec<_>>();
+        bincode::serialize_into(&mut w, &meta).map_err(err)?;
+        let curves = self
+            .tracks
+            .iter()
+            .chain(std::iter::once(&self.bus))
+            .flat_map(|t| t.inserts.iter().map(|x| &x.curves))
+            .collect::<Vec<_>>();
+        let mut pool = Vec::new();
+        let mut ids = std::collections::HashMap::new();
+        let map = self
+            .tracks
+            .iter()
+            .map(|t| {
+                (
+                    &t.routing,
+                    t.clips
+                        .iter()
+                        .map(|c| {
+                            c.source.as_ref().map(|src| {
+                                *ids.entry(Arc::as_ptr(src)).or_insert_with(|| {
+                                    pool.push(src);
+                                    pool.len() - 1
+                                })
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        bincode::serialize_into(&mut w, &(self, curves, pool, map)).map_err(err)?;
+        w.flush().map_err(err)?;
+        w.get_ref().sync_all().map_err(err)?;
+        drop(w);
+        if path.try_exists().map_err(err)? {
+            let backup = path.with_extension("rustle.bak");
+            let (staged, mut output) = PendingFile::new(&backup)?;
+            let mut previous = fs::File::open(path).map_err(err)?;
+            std::io::copy(&mut previous, &mut output).map_err(err)?;
+            output.sync_all().map_err(err)?;
+            drop(output);
+            drop(previous);
+            staged.commit(&backup)?;
+        }
+        tmp.commit(path)
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        let data = fs::read(path).map_err(err)?;
+        let bad = "Invalid or incompatible project";
+        let opts = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_limit(data.len() as u64);
+        let v6 = data.starts_with(b"RUSTLE06");
+        let modern = v6 || data.starts_with(b"RUSTLE05");
+        let mut payload = data.get(8..).ok_or(bad)?;
+        let instruments: Vec<Option<crate::host::Insert>> = if v6 {
+            bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(data.len() as u64)
+                .deserialize_from(&mut payload)
+                .map_err(err)?
+        } else {
+            vec![]
+        };
+        let extra: Vec<Native> = if modern {
+            bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(data.len() as u64)
+                .deserialize_from(&mut payload)
+                .map_err(err)?
+        } else {
+            vec![]
+        };
+        let p: Self = if let Some(b) = data.strip_prefix(b"RUSTLE01") {
+            opts.deserialize::<crate::legacy::Project>(b)
+                .map_err(err)?
+                .upgrade()
+        } else if modern || data.starts_with(b"RUSTLE03") || data.starts_with(b"RUSTLE04") {
+            let (mut p, curves): (Self, Vec<crate::host::Curves>) =
+                if modern || data.starts_with(b"RUSTLE04") {
+                    let (mut p, curves, pool, map): (
+                        Self,
+                        Vec<crate::host::Curves>,
+                        Vec<Arc<Track>>,
+                        Vec<(Routing, Vec<Option<usize>>)>,
+                    ) = opts.deserialize(payload).map_err(err)?;
+                    if p.tracks.len() != map.len()
+                        || pool.iter().any(|t| {
+                            t.hz == 0
+                                || t.audio.is_empty()
+                                || t.sound != Sound::Sample
+                                || !t.valid_session_track()
+                        })
+                    {
+                        return Err(bad.into());
+                    }
+                    for (t, (routing, ids)) in p.tracks.iter_mut().zip(map) {
+                        t.routing = routing;
+                        if ids.len() != t.clips.len() {
+                            return Err(bad.into());
+                        }
+                        for (c, id) in t.clips.iter_mut().zip(ids) {
+                            if let Some(id) = id {
+                                c.source = Some(pool.get(id).ok_or(bad)?.clone());
+                            }
+                        }
+                    }
+
+                    (p, curves)
+                } else {
+                    opts.deserialize(&data[8..]).map_err(err)?
+                };
+            if modern {
+                if extra.len() != p.tracks.len() + 1 {
+                    return Err(bad.into());
+                }
+                for (t, n) in p
+                    .tracks
+                    .iter_mut()
+                    .chain(std::iter::once(&mut p.bus))
+                    .zip(extra)
+                {
+                    t.native = n;
+                }
+            }
+            if v6 {
+                if instruments.len() != p.tracks.len() {
+                    return Err(bad.into());
+                }
+                for (t, slot) in p.tracks.iter_mut().zip(instruments) {
+                    t.instrument = slot;
+                }
+            }
+            let mut iter = curves.into_iter();
+            for slot in p
+                .tracks
+                .iter_mut()
+                .chain(std::iter::once(&mut p.bus))
+                .flat_map(|t| &mut t.inserts)
+            {
+                slot.curves = iter.next().ok_or(bad)?;
+            }
+            p
+        } else {
+            opts.deserialize(data.strip_prefix(b"RUSTLE02").ok_or(bad)?)
+                .map_err(err)?
+        };
+        p.validate()?;
+        Ok(p)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !(1..=4096).contains(&self.bars)
+            || !(20.0..=400.0).contains(&self.bpm)
+            || !self.master.is_finite()
+            || !self.swing.is_finite()
+            || !self.bus.valid_session_track()
+            || self.order().is_none()
+        {
+            return Err("Invalid project settings, master or routing".into());
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            if !t.valid_session_track() {
+                return Err(format!("Invalid project data on track {}", i + 1));
+            }
+        }
+        Ok(())
+    }
+}
+
+// A failed copy must never truncate the last backup, even on a full disk.
+struct PendingFile(std::path::PathBuf);
+
+impl PendingFile {
+    fn new(path: &Path) -> Result<(Self, fs::File)> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("{}.{}.part", std::process::id(), id));
+            match fs::File::options().create_new(true).write(true).open(&tmp) {
+                Ok(file) => return Ok((Self(tmp), file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(err(e)),
+            }
+        }
+    }
+
+    fn commit(self, destination: &Path) -> Result<()> {
+        fs::rename(&self.0, destination).map_err(err)
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl Track {
+    fn valid_session_track(&self) -> bool {
+        let points_ok = |v: &[[f32; 2]]| v.iter().flatten().all(|x| x.is_finite());
+        !self.patterns.is_empty()
+            && self.color < 8
+            && self.size.is_finite()
+            && self.size > 0.
+            && (self.sound != Sound::Sample || !self.audio.is_empty())
+            && (self.audio.is_empty() || (1..=u32::MAX / 8).contains(&self.hz))
+            && [
+                self.level,
+                self.pan,
+                self.pitch,
+                self.start,
+                self.end,
+                self.swing,
+                self.width,
+                self.cutoff,
+                self.drive,
+                self.comp,
+                self.echo,
+                self.room,
+                self.gate,
+                self.tune,
+                self.deess,
+                self.limit,
+                self.native.pulse,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
+            && self
+                .eq
+                .iter()
+                .chain(self.native.bands.iter().flatten())
+                .all(|v| v.is_finite())
+            && points_ok(&self.auto)
+            && self.native.lanes.iter().all(|(_, lo, hi, pts)| {
+                lo.is_finite() && hi.is_finite() && lo <= hi && points_ok(pts)
+            })
+            && self
+                .inserts
+                .iter()
+                .chain(&self.instrument)
+                .all(|s| s.wet.is_finite() && s.curves.iter().all(|(_, _, pts)| points_ok(pts)))
+            && self.clips.iter().all(|c| {
+                c.pat < self.patterns.len()
+                    && (0.0..=65536.).contains(&c.len)
+                    && [c.at, c.offset, c.gain, c.fade, c.out, c.curve]
+                        .into_iter()
+                        .all(f32::is_finite)
+            })
+            && self.patterns.iter().flatten().all(|n| {
+                n.repeat > 0
+                    && n.key <= 127
+                    && n.len >= 0.
+                    && [n.at, n.len, n.vel, n.pan, n.chance]
+                        .into_iter()
+                        .all(f32::is_finite)
+            })
+    }
+}
+pub fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+pub fn wav(path: &Path, bpm: f32, at: f32) -> Result<Track> {
+    let mut w = hound::WavReader::open(path).map_err(err)?;
+    let s = w.spec();
+    if s.channels == 0 || s.sample_rate == 0 {
+        return Err("Invalid WAV".into());
+    }
+    let ch = s.channels as usize;
+    let mut frames = Vec::with_capacity((w.duration() as usize).min(1_000_000));
+    let mut current = [0f32; 2];
+    let mut put = |i: usize, v: f32| -> Result<()> {
+        if !v.is_finite() {
+            return Err("Invalid sample value".into());
+        }
+        match i % ch {
+            0 => current = [v, v],
+            1 => current[1] = v,
+            _ => {}
+        }
+        if i % ch == ch - 1 {
+            frames.push(current);
+        }
+        Ok(())
+    };
+    match s.sample_format {
+        hound::SampleFormat::Float => {
+            for (i, v) in w.samples::<f32>().enumerate() {
+                put(i, v.map_err(err)?)?;
+            }
+        }
+        _ => {
+            let scale = 2f32.powi(1 - s.bits_per_sample as i32);
+            for (i, v) in w.samples::<i32>().enumerate() {
+                put(i, v.map_err(err)? as f32 * scale)?;
+            }
+        }
+    }
+    if frames.is_empty() {
+        return Err("Empty or invalid audio".into());
+    }
+    Ok(Track::sample(
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+        frames,
+        s.sample_rate,
+        bpm,
+        at,
+    ))
+}
+impl Project {
+    pub fn arrangement() -> Self {
+        let mut p = Self::demo();
+        p.bars = 16;
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            let copy = t.clips.clone();
+            for mut c in copy {
+                c.at += 128.;
+                if !(i == 2 && c.at >= 224.) {
+                    t.clips.push(c)
+                }
+            }
+            if i == 0 || i == 2 {
+                t.clips.retain(|c| c.at >= 32. && c.at != 112.)
+            }
+            if i == 1 {
+                t.clips.retain(|c| c.at >= 48. && c.at != 112.)
+            }
+            if i == 3 {
+                t.clips.retain(|c| c.at >= 32.)
+            }
+            if i == 4 {
+                t.auto = vec![
+                    [0., 0.4],
+                    [32., 1.],
+                    [112., 0.92],
+                    [127., 0.45],
+                    [144., 1.],
+                    [244., 1.],
+                    [256., 0.],
+                ];
+            }
+        }
+        let hz = 24000;
+        let bar = (hz as f32 * 240. / p.bpm) as usize;
+        for i in 0..3 {
+            let mut hash = 1991u32;
+            let mut lp = 0.;
+            let audio = (0..bar * (if i == 0 { 4 } else { 1 }))
+                .map(|k| {
+                    let x = k as f32 / hz as f32;
+                    let beat = k as f32 / bar as f32;
+                    hash = hash.wrapping_mul(1664525).wrapping_add(1013904223);
+                    lp += 0.18 * (hash as i32 as f32 / 2147483648. - lp);
+                    let amp = if i == 0 {
+                        let s = beat.fract();
+                        let a = x * std::f32::consts::TAU * 293.665;
+                        ((1. - s) * s * 4.) * (a.sin() * 0.06 + (1.5 * a).sin() * 0.04 + lp * 0.16)
+                    } else if i == 1 {
+                        lp * beat.powi(3) * 0.63 * (1. - beat).min(0.05) * 20.
+                    } else {
+                        let q = beat * 8.;
+                        let gate = if [0, 3, 5, 7].contains(&(q as i32)) {
+                            1.
+                        } else {
+                            0.
+                        };
+                        lp * gate * 0.49 * (-7. * q.fract()).exp()
+                    };
+                    [amp, amp * 0.92]
+                })
+                .collect();
+            let mut t = Track::sample(
+                ["Air Pad", "Rise", "Perc Loop"][i].into(),
+                audio,
+                hz,
+                p.bpm,
+                0.,
+            );
+            t.color = [3, 6, 7][i];
+            t.level = 0.56;
+            t.clips.clear();
+            for b in [
+                vec![0, 4, 8, 12],
+                vec![1, 7, 11, 14],
+                vec![4, 5, 6, 9, 10, 11, 12, 13],
+            ][i]
+                .iter()
+            {
+                t.clips.push(Clip::new(*b as f32 * 16., t.size, 0))
+            }
+            p.tracks.push(t)
+        }
+        p.tracks.rotate_right(3);
+        p.tracks[0].room = 0.28;
+        p.tracks[0].width = 1.2;
+        p.tracks[0].auto = vec![
+            [0., 0.25],
+            [24., 1.],
+            [112., 0.7],
+            [128., 0.4],
+            [152., 1.],
+            [256., 0.1],
+        ];
+        p.tracks[3].comp = 0.18;
+        p.tracks[7].patch = 1;
+        p.tracks[7].echo = 0.12;
+        p.bus.limit = 0.98;
+        p.tracks[0].native.pulse = 0.28;
+        p.tracks[7].native.bands[2][1] = -2.;
+        p.tracks[0].native.lanes.push((
+            "Pan".into(),
+            -1.,
+            1.,
+            vec![
+                [0., 0.35],
+                [64., 0.65],
+                [128., 0.35],
+                [192., 0.65],
+                [256., 0.5],
+            ],
+        ));
+        p
+    }
+    pub fn pattern(&self, index: usize, pat: usize) -> Self {
+        let mut p = self.clone();
+        let Some(track) = p.tracks.get(index) else {
+            return p;
+        };
+        let size = track.size;
+        p.bars = (size / 16.).ceil().max(1.) as usize;
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            let j = if i == index { pat } else { 0 };
+            t.clips.clear();
+            if i == index || t.sound != Sound::Sample {
+                t.clips.push(Clip::new(0., t.size, j))
+            }
+            t.auto.clear();
+        }
+        p
+    }
+}
+
+impl Clip {
+    pub fn envelope(&self, pos: f32) -> f32 {
+        if self.muted {
+            return 0.;
+        }
+        let a = if self.fade > 0. {
+            ((pos - self.at) / self.fade).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let b = if self.out > 0. {
+            ((self.at + self.len - pos) / self.out).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let bend = (1. - self.curve) / (1. + self.curve);
+        let bezier = |v: f32| v + v * (1. - v) * bend;
+        self.gain * bezier(a) * bezier(b)
+    }
+}
+impl Project {
+    pub fn capture(&mut self) -> Result<()> {
+        for insert in self
+            .tracks
+            .iter_mut()
+            .chain(std::iter::once(&mut self.bus))
+            .flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts))
+        {
+            insert.capture()?
+        }
+        Ok(())
+    }
+    pub fn offline(&self, hz: u32) -> Result<Project> {
+        let mut p = self.clone();
+        for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
+            if let Some(slot) = &mut t.instrument {
+                if slot.live.is_none() {
+                    return Err(format!("Missing instrument: {}", slot.name));
+                }
+                *slot = crate::host::Insert::load_role(&slot.path, hz, &slot.data, true)?;
+            }
+            if t.bypass || t.mute {
+                continue;
+            }
+            for slot in &mut t.inserts {
+                if !slot.enabled {
+                    continue;
+                }
+                if slot.live.is_none() {
+                    continue;
+                }
+                let curves = slot.curves.clone();
+                let wet = slot.wet;
+                *slot = crate::host::Insert::load(&slot.path, hz, &slot.data)?;
+                slot.wet = wet;
+                slot.curves = curves;
+            }
+        }
+        Ok(p)
+    }
+}
+
+impl Project {
+    pub fn capture_changes(&mut self) -> Result<bool> {
+        let mut changed = false;
+        for slot in self
+            .tracks
+            .iter_mut()
+            .chain(std::iter::once(&mut self.bus))
+            .flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts))
+        {
+            let old = slot.data.clone();
+            slot.capture()?;
+            changed |= old != slot.data;
+        }
+        Ok(changed)
+    }
+}
+
+impl Track {
+    pub fn range(&self, lo: usize, hi: usize) -> Frame {
+        let (mut l, r) = if self.rev {
+            (self.audio.len() - hi, self.audio.len() - lo)
+        } else {
+            (lo, hi)
+        };
+        let mut y = [0f32; 2];
+        let mut add = |f: Frame| {
+            y[0] = y[0].min(f[0]).min(f[1]);
+            y[1] = y[1].max(f[0]).max(f[1]);
+        };
+        if r - l >= 128 {
+            let cache = self.peaks.get_or_init(|| {
+                self.audio
+                    .chunks(128)
+                    .map(|a| {
+                        a.iter().fold([0f32; 2], |v, f| {
+                            [v[0].min(f[0]).min(f[1]), v[1].max(f[0]).max(f[1])]
+                        })
+                    })
+                    .collect()
+            });
+            while l % 128 != 0 && l < r {
+                add(self.audio[l]);
+                l += 1;
+            }
+            while l + 128 <= r {
+                add(cache[l / 128]);
+                l += 128;
+            }
+        }
+        for &f in &self.audio[l..r] {
+            add(f);
+        }
+        y
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Routing {
+    pub parent: Option<usize>,
+    pub sends: Vec<(usize, f32, bool)>,
+}
+impl Routing {
+    pub fn edges(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
+        self.parent
+            .into_iter()
+            .map(|j| (j, 1., false))
+            .chain(self.sends.iter().copied())
+    }
+    pub fn remap(&mut self, mut f: impl FnMut(usize) -> Option<usize>) {
+        self.parent = self.parent.and_then(&mut f);
+        self.sends.retain_mut(|(j, _, _)| {
+            if let Some(k) = f(*j) {
+                *j = k;
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+impl Project {
+    pub fn order(&self) -> Option<Vec<usize>> {
+        let mut deg = vec![0usize; self.tracks.len()];
+        for t in &self.tracks {
+            for (j, g, _) in t.routing.edges() {
+                if !(0.0..=2.).contains(&g) {
+                    return None;
+                }
+                *deg.get_mut(j)? += 1;
+            }
+        }
+        let mut order: Vec<_> = (0..deg.len()).filter(|&j| deg[j] == 0).collect();
+        let mut i = 0;
+        while i < order.len() {
+            for (j, _, _) in self.tracks[order[i]].routing.edges() {
+                deg[j] -= 1;
+                if deg[j] == 0 {
+                    order.push(j);
+                }
+            }
+            i += 1;
+        }
+        (order.len() == deg.len()).then_some(order)
+    }
+    pub fn route(&mut self, src: usize, dst: usize, kind: u8) -> bool {
+        if src >= self.tracks.len() || src == dst {
+            return false;
+        }
+        let old = self.tracks[src].routing.clone();
+        let r = &mut self.tracks[src].routing;
+        r.sends.retain(|e| e.0 != dst);
+        if r.parent == Some(dst) || dst == usize::MAX {
+            r.parent = None;
+        }
+        if dst != usize::MAX {
+            match kind {
+                1 => r.parent = Some(dst),
+                2 | 3 => r
+                    .sends
+                    .push((dst, if kind == 2 { 0.5 } else { 1. }, kind == 3)),
+                _ => {}
+            }
+        }
+        if self.order().is_none() {
+            self.tracks[src].routing = old;
+            false
+        } else {
+            true
+        }
+    }
+    pub fn move_clip(&mut self, src: usize, j: usize, dst: usize) -> Option<usize> {
+        if src == dst || dst >= self.tracks.len() || j >= self.tracks.get(src)?.clips.len() {
+            return None;
+        }
+        let t = &mut self.tracks[src];
+        let mut c = t.clips.remove(j);
+        if c.source.is_none() && t.sound == Sound::Sample {
+            c.source = Some(t.sample_source(c.pat));
+        }
+        let notes = t.patterns[c.pat].clone();
+        let t = &mut self.tracks[dst];
+        c.pat = t.patterns.len();
+        t.patterns.push(notes);
+        t.clips.push(c);
+        Some(t.clips.len() - 1)
+    }
+}
+impl Track {
+    pub fn sample_source(&self, pat: usize) -> Arc<Self> {
+        let mut src = Self::new(Sound::Sample, self.color);
+        src.name = self.name.clone();
+        src.hz = self.hz;
+        src.audio = self.audio.clone();
+        src.peaks = self.peaks.clone();
+        src.start = self.start;
+        src.end = self.end;
+        src.rev = self.rev;
+        src.size = self.size;
+        src.patterns = vec![self.patterns[pat].clone()];
+        src.clips.clear();
+        Arc::new(src)
+    }
+}
+
+#[cfg(test)]
+mod session_safety {
+    use super::*;
+
+    fn fixture() -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rustle-session-{}-{:?}-{nonce}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir.join("test.rustle")
+    }
+
+    #[test]
+    fn interrupted_backup_leaves_original_and_cleans_staging() {
+        let path = fixture();
+        let backup = path.with_extension("rustle.bak");
+        let mut p = Project::blank();
+        p.save(&path).unwrap();
+        fs::create_dir(&backup).unwrap();
+        p.title = "Second".into();
+        assert!(p.save(&path).is_err());
+        assert_eq!(Project::load(&path).unwrap().title, "Untitled");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
+        fs::remove_dir(&backup).unwrap();
+        p.save(&path).unwrap();
+        p.bus.auto.push([f32::NAN, 0.]);
+        assert!(p.save(&path).is_err());
+        assert_eq!(Project::load(&path).unwrap().title, "Second");
+        assert_eq!(Project::load(&backup).unwrap().title, "Untitled");
+        fs::remove_file(backup).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn legacy_project_rejects_invalid_timing_and_sample_rate() {
+        let path = fixture();
+        let mut p = Project::blank();
+        p.tracks.push(Track::sample(
+            "test".into(),
+            vec![[0.; 2]; 64],
+            48000,
+            120.,
+            0.,
+        ));
+        let write = |p: &Project| {
+            let mut bytes = b"RUSTLE02".to_vec();
+            bincode::serialize_into(&mut bytes, p).unwrap();
+            fs::write(&path, bytes).unwrap();
+            Project::load(&path)
+        };
+        assert!(write(&p).is_ok());
+        p.tracks[0].clips[0].offset = f32::INFINITY;
+        assert!(write(&p).is_err());
+        p.tracks[0].clips[0].offset = 0.;
+        p.tracks[0].hz = 0;
+        assert!(write(&p).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+}

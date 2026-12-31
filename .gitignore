@@ -1,0 +1,13 @@
+/target/
+/work/
+/outputs/
+/package/
+/test-profile/
+*.exe
+*.dll
+*.sig
+*.dpapi
+*.pem
+*.pfx
+*.key
+.env

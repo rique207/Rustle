@@ -1,0 +1,592 @@
+use super::*;
+use crate::ui::StudioButton as _;
+use egui::*;
+use ui::*;
+fn text(p: &Painter, v: Pos2, s: impl ToString, c: Color32, size: f32) {
+    p.text(v, Align2::CENTER_CENTER, s, FontId::proportional(size), c);
+}
+fn arc(p: &Painter, center: Pos2, r: f32, start: f32, end: f32, c: Color32) {
+    p.add(Shape::line(
+        (0..=32)
+            .map(|i| center + Vec2::angled(start + (end - start) * i as f32 / 32.) * r)
+            .collect(),
+        Stroke::new(2f32, c),
+    ));
+}
+fn knob(ui: &Ui, center: Pos2, pan: &mut f32, c: Color32, id: Id, stereo: bool) -> bool {
+    let r = Rect::from_center_size(center, vec2(32., 30.));
+    let resp = ui
+        .interact(r, id, Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeVertical);
+    let old = *pan;
+    if resp.dragged() {
+        let delta = resp.drag_delta();
+        *pan = (*pan + (delta.x - delta.y) * 0.012).clamp(-1., 1.)
+    }
+    if resp.double_clicked() {
+        *pan = 0.
+    }
+    let p = ui.painter();
+    let a = -std::f32::consts::FRAC_PI_2;
+    let angle = a + *pan * 2.35;
+    let hot =
+        ui.ctx()
+            .animate_bool_with_time(id.with("hover"), resp.hovered() || resp.dragged(), 0.12);
+    p.circle_filled(center, 12., ui.visuals().extreme_bg_color);
+    arc(
+        p,
+        center,
+        12. + hot,
+        a - 2.35,
+        a + 2.35,
+        sub(ui).gamma_multiply(0.35),
+    );
+    if stereo {
+        arc(
+            p,
+            center,
+            12. + hot,
+            a - 2.35,
+            a + 2.35 * (1. - pan.max(0.)),
+            c,
+        );
+    } else {
+        arc(p, center, 12. + hot, a, angle, c);
+    }
+    p.line_segment(
+        [
+            center + Vec2::angled(angle) * 4.,
+            center + Vec2::angled(angle) * 10.,
+        ],
+        (2., c),
+    );
+    resp.on_hover_text(format!(
+        "{}  {:+.0}%   ·   Drag or double-click",
+        if stereo {
+            "Stereo separation • Left widens, right sums to mono"
+        } else {
+            "Pan"
+        },
+        *pan * 100.
+    ));
+    old != *pan
+}
+fn fader(ui: &Ui, r: Rect, id: Id, v: &mut f32, max: f32, peak: f32, ac: Color32) -> bool {
+    let old = *v;
+    let p = ui.painter();
+    let mid = r.center().x - 6.;
+    let top = r.top() + 8.;
+    let h = (r.height() - 16.).max(20.);
+    let resp = ui
+        .interact(
+            Rect::from_center_size(pos2(mid, r.center().y), vec2(32., r.height())),
+            id,
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(CursorIcon::ResizeVertical);
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            *v = ((top + h - pos.y) / h).clamp(0., 1.).powi(2) * max
+        }
+    }
+    if resp.double_clicked() {
+        *v = 1.
+    }
+    let pos = top + h * (1. - (*v / max).sqrt());
+    let track = Rect::from_min_max(pos2(mid - 2.5, top), pos2(mid + 2.5, top + h));
+    p.rect_filled(track, 2, rgb(14, 17, 21));
+    p.rect_filled(Rect::from_min_max(pos2(mid - 2.5, pos), track.max), 2, ac);
+    for db in [0., -12., -24.] {
+        let y = top + h * (1. - (10f32.powf(db / 20.) / max).sqrt());
+        if h > 83. || db == 0. {
+            p.text(
+                pos2(mid - 9., y),
+                Align2::RIGHT_CENTER,
+                format!("{db:.0}"),
+                FontId::monospace(9.),
+                sub(ui),
+            );
+        }
+    }
+    let grip = pos2(mid, pos);
+    p.circle_filled(grip + vec2(0., 1.5), 6., Color32::from_black_alpha(85));
+    p.circle_filled(
+        grip,
+        if resp.dragged() { 6.5 } else { 5.5 },
+        rgb(226, 232, 241),
+    );
+    let bar = Rect::from_min_size(pos2(mid + 13., top), vec2(7., h));
+    p.rect_filled(bar, 3, rgb(14, 17, 21));
+    let level = ((20. * peak.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
+    for (lo, hi, c) in [
+        (0., 0.815, rgb(80, 224, 164)),
+        (0.815, 0.963, PAL[2]),
+        (0.963, 1., PAL[7]),
+    ] {
+        if level > lo {
+            p.rect_filled(
+                Rect::from_min_max(
+                    pos2(bar.left(), bar.bottom() - h * level.min(hi)),
+                    pos2(bar.right(), bar.bottom() - h * lo),
+                ),
+                0,
+                c,
+            );
+        }
+    }
+    resp.on_hover_text("Volume  ·  Double-click for 0 dB");
+    old != *v
+}
+impl Studio {
+    pub fn console(&mut self, ui: &mut Ui) {
+        let ac = self.accent();
+        let fg = ui.visuals().text_color();
+        let muted = sub(ui);
+        let bg = ui.visuals().extreme_bg_color;
+        let h = (ui.available_height() - 14.).max(250.);
+        let total = ui.available_width();
+        let fxw = if total > 1140. { 273. } else { 244. };
+        let busw = total - fxw - 12.;
+        let w = ((busw - 66.) / (self.p.tracks.len() + 1) as f32).clamp(68., 74.);
+        let mut pick = None;
+        let mut rename = false;
+        let mut reorder = None;
+        let mut track_cmd = None;
+        let mut route = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(busw, h + 8.), Layout::top_down(Align::Min), |ui| {
+                ScrollArea::both()
+                    .id_salt("bus")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let (area, _) = ui.allocate_exact_size(
+                            vec2(w * (self.p.tracks.len() + 1) as f32, h),
+                            Sense::hover(),
+                        );
+                        for i in 0..=self.p.tracks.len() {
+                            let id = ui.id().with(("strip", i));
+                            let r = Rect::from_min_size(
+                                area.min + vec2(w * i as f32, 0.),
+                                vec2(w - 2., h - 23.),
+                            );
+                            if !ui.is_rect_visible(r) {
+                                continue;
+                            }
+                            let p = ui.painter_at(r);
+                            let x = r.center().x;
+                            let y = r.top();
+                            let master = i == 0;
+                            let selected = if self.fx.master {
+                                master
+                            } else {
+                                self.sel + 1 == i
+                            };
+                            let c = if master {
+                                ac
+                            } else {
+                                PAL[self.p.tracks[i - 1].color]
+                            };
+                            let focus =
+                                ui.ctx()
+                                    .animate_bool_with_time(id.with("lit"), selected, 0.17);
+                            let base = ui.visuals().panel_fill;
+                            p.rect_filled(
+                                r,
+                                0,
+                                if master {
+                                    ui.visuals().extreme_bg_color
+                                } else {
+                                    base
+                                },
+                            );
+                            p.rect_filled(r, 0, c.gamma_multiply(0.045 + focus * 0.10));
+                            p.vline(r.right(), r.y_range(), (1., muted.gamma_multiply(0.16)));
+                            let header = Rect::from_min_size(r.min, vec2(r.width(), 29.));
+                            p.rect_filled(
+                                header,
+                                4,
+                                c.gamma_multiply(if selected { 1. } else { 0.78 }),
+                            );
+                            p.rect_filled(Rect::from_min_size(header.min, vec2(3., 29.)), 1, c);
+                            let title = if master {
+                                "MASTER".into()
+                            } else {
+                                format!(
+                                    "{:02}  {}",
+                                    i,
+                                    self.p.tracks[i - 1]
+                                        .name
+                                        .chars()
+                                        .take(6)
+                                        .collect::<String>()
+                                )
+                            };
+                            text(&p, pos2(x, y + 14.), title, rgb(16, 19, 23), 11.5);
+                            if master
+                                && ui
+                                    .interact(
+                                        Rect::from_min_size(r.min, vec2(w - 3., 25.)),
+                                        id.with("master"),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text("Master effects")
+                                    .clicked()
+                            {
+                                self.nav.track_focus = false;
+                                self.fx.master = true
+                            }
+                            if !master {
+                                let head = ui
+                                    .interact(
+                                        Rect::from_min_size(r.min, vec2(w - 3., 25.)),
+                                        id.with("name"),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(
+                                        "Double-click or F2 to rename • Shift + wheel to move",
+                                    );
+                                if head.clicked() || head.secondary_clicked() {
+                                    pick = Some(i - 1);
+                                    rename = head.double_clicked()
+                                }
+                                if let Some(cmd) =
+                                    crate::editors::track_menu(&head, self.recording())
+                                {
+                                    track_cmd = Some((i - 1, cmd));
+                                }
+                                if ui.rect_contains_pointer(r) {
+                                    if let Some(d) = crate::navigation::shift_wheel(ui) {
+                                        reorder = Some((i - 1, d))
+                                    }
+                                }
+                            }
+                            let fr = Rect::from_min_max(
+                                pos2(x - 30., y + 78.),
+                                pos2(x + 30., r.bottom() - if master { 55. } else { 74. }),
+                            );
+                            let dst = if master { usize::MAX } else { i - 1 };
+                            let fxrect = Rect::from_center_size(
+                                pos2(x - 12., r.bottom() - 15.),
+                                vec2(34., 19.),
+                            );
+                            let fx = ui
+                                .interact(fxrect, id.with("bypass"), Sense::click())
+                                .on_hover_text("Toggle channel effects");
+                            let track = self.p.channel_mut(dst).unwrap();
+                            if fx.clicked() {
+                                track.bypass = !track.bypass;
+                                self.changed = true;
+                            }
+                            p.rect_filled(
+                                fxrect,
+                                3,
+                                if track.bypass {
+                                    bg
+                                } else {
+                                    c.gamma_multiply(0.12)
+                                },
+                            );
+                            text(
+                                &p,
+                                fxrect.center(),
+                                "FX",
+                                if track.bypass { muted } else { c },
+                                11.,
+                            );
+                            if !self.fx.master && self.sel != dst {
+                                let source = &mut self.p.tracks[self.sel];
+                                let link = source.routing.parent.unwrap_or(usize::MAX) == dst
+                                    || source.routing.sends.iter().any(|e| e.0 == dst);
+                                let rr = Rect::from_center_size(
+                                    pos2(x + 19., r.bottom() - 15.),
+                                    vec2(23., 20.),
+                                );
+                                let btn = ui
+                                    .interact(rr, id.with("send"), Sense::click_and_drag())
+                                    .on_hover_cursor(if link {
+                                        CursorIcon::ResizeVertical
+                                    } else {
+                                        CursorIcon::PointingHand
+                                    });
+                                let send = source.routing.sends.iter_mut().find(|e| e.0 == dst);
+                                if link {
+                                    let (amount, ink) = if let Some((_, g, side)) = send {
+                                        let old = *g;
+                                        if btn.dragged() {
+                                            *g = (*g - btn.drag_delta().y * 0.012).clamp(0., 2.);
+                                        }
+                                        self.changed |= old != *g;
+                                        (*g, if *side { PAL[3] } else { ac })
+                                    } else {
+                                        (1., ac)
+                                    };
+                                    let center = rr.center();
+                                    p.circle_filled(center, 9., bg);
+                                    arc(&p, center, 9., 2.35, 7.07, muted.gamma_multiply(0.38));
+                                    let angle = 2.35 + amount * 2.36;
+                                    arc(&p, center, 9., 2.35, angle, ink);
+                                    p.line_segment(
+                                        [center, center + Vec2::angled(angle) * 6.],
+                                        (1.7, ink),
+                                    );
+                                    btn.clone().on_hover_text(
+                                        if source.routing.sends.iter().any(|e| e.0 == dst) {
+                                            format!(
+                                                "Send {:.0}% • Drag to adjust, click to disconnect",
+                                                amount * 100.
+                                            )
+                                        } else {
+                                            "Main output • right-click to route".into()
+                                        },
+                                    );
+                                } else {
+                                    text(
+                                        &p,
+                                        rr.center(),
+                                        "↑",
+                                        if btn.hovered() { ac } else { fg },
+                                        18.,
+                                    );
+                                    btn.clone().on_hover_text(
+                                        "Send audio • right-click for routing or sidechain",
+                                    );
+                                }
+                                if btn.clicked() {
+                                    route = Some((dst, if link || master { 0 } else { 2 }));
+                                }
+                                btn.context_menu(|ui| {
+                                    ui.strong(&source.name);
+                                    ui.separator();
+                                    if master {
+                                        if ui.key_button("Route to Master").clicked() {
+                                            route = Some((dst, 0));
+                                            ui.close_menu();
+                                        }
+                                    } else {
+                                        for (kind, name) in [
+                                            (1, "Route only to this track / parent"),
+                                            (2, "Send a copy"),
+                                            (3, "Sidechain • duck volume"),
+                                            (0, "Disconnect"),
+                                        ] {
+                                            if ui.key_button(name).clicked() {
+                                                route = Some((dst, kind));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        if let Some((_, g, _)) =
+                                            source.routing.sends.iter_mut().find(|e| e.0 == dst)
+                                        {
+                                            self.changed |= ui
+                                                .add(Slider::new(g, 0.0..=2.).text("Level"))
+                                                .changed();
+                                        }
+                                    }
+                                });
+                            } else if !master {
+                                let br = Rect::from_center_size(
+                                    pos2(x + 19., r.bottom() - 15.),
+                                    vec2(22., 20.),
+                                );
+                                p.rect_filled(br, 3, bg);
+                                text(&p, br.center(), "+", ac, 15.);
+                                if ui
+                                    .interact(br, id.with("child"), Sense::click())
+                                    .on_hover_text("Add child track")
+                                    .clicked()
+                                {
+                                    route = Some((dst, 4));
+                                }
+                            }
+                            let level = if master {
+                                let db = 20. * self.meter.max(0.00001).log10();
+                                text(
+                                    &p,
+                                    pos2(x, y + 45.),
+                                    if db < -80. {
+                                        "—".into()
+                                    } else {
+                                        format!("{db:.1} dB")
+                                    },
+                                    ac,
+                                    14.,
+                                );
+                                self.changed |= fader(
+                                    ui,
+                                    fr,
+                                    id.with(1),
+                                    &mut self.p.master,
+                                    1.5,
+                                    self.meter,
+                                    ac,
+                                );
+                                text(&p, pos2(x, r.bottom() - 39.), "OUT  1/2", muted, 10.);
+                                self.p.master
+                            } else {
+                                let t = &mut self.p.tracks[i - 1];
+                                let peak = self.peaks.get(i - 1).copied().unwrap_or_default();
+                                self.changed |= knob(
+                                    ui,
+                                    pos2(x - 16., y + 49.),
+                                    &mut t.pan,
+                                    c,
+                                    id.with("pan"),
+                                    false,
+                                );
+                                let mut stereo = 1. - t.width;
+                                if knob(
+                                    ui,
+                                    pos2(x + 16., y + 49.),
+                                    &mut stereo,
+                                    ac,
+                                    id.with("width"),
+                                    true,
+                                ) {
+                                    t.width = 1. - stereo;
+                                    self.changed = true;
+                                }
+                                text(&p, pos2(x - 16., y + 69.), "PAN", muted, 9.);
+                                text(&p, pos2(x + 16., y + 69.), "WIDTH", muted, 9.);
+                                self.changed |=
+                                    fader(ui, fr, id.with(1), &mut t.level, 2., peak, c);
+                                for (j, on) in [&mut t.mute, &mut t.solo].into_iter().enumerate() {
+                                    let br = Rect::from_center_size(
+                                        pos2(x + if j == 0 { -14. } else { 14. }, r.bottom() - 41.),
+                                        vec2(24., 20.),
+                                    );
+                                    let b = ui
+                                        .interact(br, id.with(("switch", j)), Sense::click())
+                                        .on_hover_text(if j == 0 { "Mute" } else { "Solo" });
+                                    if b.clicked() {
+                                        *on = !*on;
+                                        self.changed = true
+                                    }
+                                    p.rect_filled(
+                                        br,
+                                        3,
+                                        if *on {
+                                            c
+                                        } else if b.hovered() {
+                                            muted.gamma_multiply(0.3)
+                                        } else {
+                                            bg
+                                        },
+                                    );
+                                    text(
+                                        &p,
+                                        br.center(),
+                                        if j == 0 { "M" } else { "S" },
+                                        if *on { Color32::BLACK } else { fg },
+                                        11.,
+                                    );
+                                }
+                                t.level
+                            };
+                            text(
+                                &p,
+                                pos2(x, if master { y + 62. } else { r.bottom() - 64. }),
+                                if level < 0.0001 {
+                                    "-inf".into()
+                                } else {
+                                    format!("{:+.1} dB", 20. * level.log10())
+                                },
+                                muted,
+                                10.,
+                            );
+                        }
+                        if !self.fx.master && self.sel < self.p.tracks.len() {
+                            let y = area.bottom() - 38.;
+                            let x = area.min.x + w * (self.sel as f32 + 1.5) + 18.;
+                            let p = ui.painter_at(area);
+                            let src = &self.p.tracks[self.sel];
+                            for (j, _, key) in
+                                src.routing
+                                    .edges()
+                                    .chain(src.routing.parent.is_none().then_some((
+                                        usize::MAX,
+                                        1.,
+                                        false,
+                                    )))
+                            {
+                                let end = area.min.x
+                                    + w * (if j == usize::MAX { 0.5 } else { j as f32 + 1.5 })
+                                    + 18.;
+                                let ink = if key { PAL[3] } else { ac };
+                                let sink = y + 23. + ((end - x).abs() / w).min(9.) * 1.35;
+                                let path = [
+                                    pos2(x, y + 9.),
+                                    pos2(x, sink),
+                                    pos2(end, sink),
+                                    pos2(end, y + 9.),
+                                ];
+                                p.add(Shape::CubicBezier(
+                                    epaint::CubicBezierShape::from_points_stroke(
+                                        path,
+                                        false,
+                                        Color32::TRANSPARENT,
+                                        Stroke::new(1.6_f32, ink),
+                                    ),
+                                ));
+                            }
+                        }
+                        if area.width() + 62. < busw {
+                            let r =
+                                Rect::from_min_size(area.right_top() + vec2(10., 0.), vec2(44., h));
+                            let b = ui
+                                .interact(r, ui.id().with("addbus"), Sense::click())
+                                .on_hover_text("Add track");
+                            ui.painter().rect_stroke(
+                                r,
+                                4,
+                                (1., muted.gamma_multiply(0.3)),
+                                StrokeKind::Inside,
+                            );
+                            text(
+                                ui.painter(),
+                                r.center(),
+                                "+",
+                                if b.hovered() { ac } else { muted },
+                                22.,
+                            );
+                            if b.clicked() {
+                                self.empty_track()
+                            }
+                        }
+                    });
+            });
+            if let Some(i) = pick {
+                self.focus_track(i)
+            }
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(fxw - 10.);
+                self.slots(ui, fxw);
+            });
+        });
+        if let Some((i, cmd)) = track_cmd {
+            self.track_command(i, cmd);
+            return;
+        }
+        if let Some((dst, kind)) = route {
+            if kind == 4 {
+                let mut t = Track::new(Sound::Keys, self.p.tracks[dst].color);
+                t.clips.clear();
+                t.name = format!("Child {}", self.p.tracks.len() + 1);
+                t.level = 1.;
+                t.routing.parent = Some(dst);
+                self.push(t);
+            } else if self.p.route(self.sel, dst, kind) {
+                self.changed = true;
+            } else {
+                self.notice = Some("Connection blocked to prevent feedback.".into());
+            }
+        }
+        if rename {
+            self.rename_track()
+        }
+        if let Some((i, d)) = reorder {
+            self.reorder(i, d)
+        }
+    }
+}

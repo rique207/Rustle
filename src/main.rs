@@ -1,0 +1,1278 @@
+#![windows_subsystem = "windows"]
+mod catalog;
+mod console;
+mod driver;
+mod dsp;
+mod editors;
+mod engine;
+mod flp;
+mod host;
+mod inserts;
+mod keys;
+mod legacy;
+mod library;
+mod midi;
+mod navigation;
+mod pitch;
+mod project;
+mod render;
+mod splash;
+#[cfg(test)]
+mod tests;
+mod ui;
+mod update;
+mod video;
+mod workspace;
+use eframe::egui::{self, ViewportBuilder};
+use engine::*;
+use project::*;
+use rfd::FileDialog;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{atomic::Ordering::Relaxed, mpsc::*},
+    time::{Duration, Instant},
+};
+use update::home;
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Prefs {
+    ffmpeg: PathBuf,
+    compensation: f32,
+    light: bool,
+    theme: usize,
+    scale: f32,
+    floating: [bool; 4],
+    reverse: bool,
+    above: bool,
+    input: String,
+    output: String,
+    driver: usize,
+    buf: u32,
+    monitor: bool,
+    stereo: bool,
+    wet: bool,
+    print: bool,
+    folder: PathBuf,
+    manual: bool,
+    roots: Vec<PathBuf>,
+    recent: Vec<PathBuf>,
+    accent: usize,
+}
+struct Studio {
+    pitch_editor: Option<pitch::Pitch>,
+    video: Option<video::Screen>,
+    preparing: Option<(PathBuf, Receiver<project::Result<PathBuf>>)>,
+    demo: bool,
+    notes: String,
+    notepad: bool,
+    last_sync: Instant,
+    opening: Option<(
+        Receiver<Result<(Project, PathBuf, Vec<String>)>>,
+        Receiver<String>,
+        String,
+    )>,
+
+    recording_lane: usize,
+    opening_name: String,
+    record_peaks: Vec<[f32; 2]>,
+    zone: Option<(f32, f32)>,
+    saving: Option<Receiver<Result<()>>>,
+    drag_panel: Option<usize>,
+    midi: keys::Inputs,
+    browser: library::Browser,
+    config_tab: usize,
+    audio_draft: (usize, String, String, u32),
+    notice: Option<String>,
+    landing: bool,
+    p: Project,
+    path: Option<PathBuf>,
+    prev: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    changed: bool,
+    dirty: bool,
+    sync: bool,
+    history: bool,
+    prefs: Prefs,
+    a: Option<Audio>,
+    sel: usize,
+    pat: usize,
+    clip: Option<usize>,
+    note: Option<usize>,
+    tab: usize,
+    tool: usize,
+    pattern_mode: bool,
+    expanded: bool,
+    settings: bool,
+    plugins: bool,
+    export: bool,
+    library: bool,
+    inspect: bool,
+    status: String,
+    query: String,
+    files: Vec<PathBuf>,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    bits: u16,
+    format: usize,
+    quality: usize,
+    hz: u32,
+    mono: bool,
+    norm: bool,
+    tail: bool,
+    stems: bool,
+    zoom: f32,
+    grid: f32,
+    key: i32,
+    cell: f32,
+    vel: f32,
+    head: f32,
+    meter: f32,
+    peaks: Vec<f32>,
+    lastsave: Instant,
+    check: Instant,
+    up: Option<Receiver<Result<Option<(String, PathBuf)>>>>,
+    ready: Option<(String, PathBuf)>,
+    when: Instant,
+    upmsg: String,
+    job: Option<Receiver<Result<String>>>,
+    exit: bool,
+    nav: navigation::Navigation,
+    fx: inserts::Rack,
+    ndrag: Option<(usize, f32, f32, u8, bool)>,
+}
+fn open_dialog() -> FileDialog {
+    FileDialog::new().add_filter("Rustle and FL Studio projects", &["rustle", "flp"])
+}
+fn dialog() -> FileDialog {
+    FileDialog::new().add_filter("Rustle", &["rustle"])
+}
+fn confirm(text: &str) -> bool {
+    rfd::MessageDialog::new()
+        .set_title("Rustle")
+        .set_description(text)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+impl Studio {
+    fn new(path: Option<PathBuf>) -> Self {
+        let mut prefs: Prefs = fs::read(home().join("prefs.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if cfg!(test) || cfg!(feature = "png") {
+            prefs.driver = 4;
+            prefs.input.clear();
+            prefs.output.clear();
+        }
+        if prefs.scale == 0. || prefs.scale == 0.75 {
+            prefs.scale = 0.9;
+        }
+        let mut status = "Ready".to_string();
+        let initial = path;
+        let path: Option<PathBuf> = None;
+        let p = Project::blank();
+        prefs.driver = prefs.driver.min(driver::NAMES.len() - 1);
+        let a = Audio::configured(&p, prefs.driver, &prefs.output, &prefs.input, prefs.buf)
+            .or_else(|e| {
+                status = format!(
+                    "{} unavailable ({e}). Using WASAPI.",
+                    driver::NAMES[prefs.driver]
+                );
+                prefs.driver = 0;
+                prefs.output.clear();
+                prefs.input.clear();
+                prefs.buf = 0;
+                Audio::open(&p, "", 0)
+            })
+            .map_err(|e| status = e)
+            .ok();
+        let backend = prefs.driver;
+        let mut s = Self {
+            pitch_editor: None,
+            video: None,
+            preparing: None,
+            demo: false,
+            notes: String::new(),
+            notepad: false,
+            last_sync: Instant::now(),
+            opening: None,
+            recording_lane: 0,
+            opening_name: String::new(),
+            record_peaks: vec![],
+            zone: None,
+            landing: path.is_none() && !cfg!(any(test, feature = "png")),
+            saving: None,
+            drag_panel: None,
+            midi: keys::Inputs::default(),
+            browser: Default::default(),
+            config_tab: 0,
+            audio_draft: (
+                prefs.driver,
+                prefs.output.clone(),
+                prefs.input.clone(),
+                prefs.buf,
+            ),
+            notice: None,
+            prev: p.clone(),
+            p,
+            path,
+            prefs,
+            a,
+            undo: vec![],
+            redo: vec![],
+            changed: false,
+            dirty: false,
+            sync: false,
+            history: false,
+            sel: 0,
+            pat: 0,
+            clip: None,
+            note: None,
+            tab: 2,
+            tool: 0,
+            pattern_mode: false,
+            expanded: false,
+            settings: false,
+            plugins: false,
+            export: false,
+            library: true,
+            inspect: false,
+            status,
+            query: String::new(),
+            files: vec![],
+            inputs: driver::devices(backend, true).unwrap_or_default(),
+            outputs: driver::devices(backend, false).unwrap_or_default(),
+            bits: 24,
+            format: 0,
+            quality: 2,
+            hz: 48000,
+            mono: false,
+            norm: false,
+            tail: true,
+            stems: false,
+            zoom: 1.,
+            grid: 1.,
+            key: 60,
+            cell: 19.,
+            vel: 0.85,
+            head: 0.,
+            meter: 0.,
+            peaks: vec![],
+            lastsave: Instant::now(),
+            check: Instant::now(),
+            up: None,
+            ready: None,
+            when: Instant::now(),
+            upmsg: String::new(),
+            job: None,
+            exit: false,
+            nav: Default::default(),
+            fx: Default::default(),
+            ndrag: None,
+        };
+        if let Some(x) = initial {
+            s.open_async(x);
+        }
+        s.remember();
+        s.refresh();
+        if !cfg!(test) {
+            s.check_update();
+            if !home().join("inventory").exists() {
+                catalog::launch();
+            }
+        }
+        s
+    }
+    fn check_update(&mut self) {
+        if update::VERSION.contains('-') {
+            self.upmsg = "Preview builds are installed manually.".into();
+            self.check = Instant::now();
+            return;
+        }
+        let (tx, rx) = channel();
+        self.up = Some(rx);
+        self.check = Instant::now();
+        self.upmsg = "Checking GitHub…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check());
+        });
+    }
+    fn refresh(&mut self) {
+        self.files = fs::read_dir(&self.prefs.folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|x| x.path())
+            .filter(|p| {
+                p.is_dir()
+                    || matches!(
+                        p.extension()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .as_str(),
+                        "wav" | "flac" | "mp3" | "ogg" | "mid" | "midi" | "rustle" | "flp"
+                    )
+            })
+            .collect();
+        self.files.sort_by_cached_key(|p| (!p.is_dir(), p.clone()))
+    }
+    fn select(&mut self, i: usize) {
+        self.nav.track_focus = false;
+        self.nav.selected.clear();
+        self.nav.note_ids.clear();
+        self.nav.note_box = None;
+        self.nav.moving = None;
+        self.nav.marquee = None;
+        self.fx.target = None;
+        self.fx.master = false;
+        if self.pattern_mode {
+            self.sync = true;
+        }
+        self.sel = i;
+        self.clip = None;
+        self.pat = 0;
+        self.note = None;
+        self.key = self.p.tracks.get(i).map_or(60, |t| t.key() as i32);
+        if self.p.tracks.is_empty() {
+            self.fx.master = true;
+            self.pattern_mode = false;
+        }
+    }
+    fn push(&mut self, t: Track) {
+        self.p.bars = self
+            .p
+            .bars
+            .max((t.clips.iter().map(|c| c.at + c.len).fold(0., f32::max) / 16.).ceil() as usize)
+            .min(4096);
+        self.p.tracks.push(t);
+        self.select(self.p.tracks.len().saturating_sub(1));
+        self.changed = true
+    }
+    fn playing(&self) -> bool {
+        self.a.as_ref().is_some_and(|a| a.state.run.load(Relaxed))
+    }
+    fn recording(&self) -> bool {
+        self.a.as_ref().is_some_and(|a| a.rec.is_some())
+    }
+    fn pause_for_edit(&self) {
+        if !self.recording() && self.playing() {
+            if let Some(a) = &self.a {
+                a.state.run.store(false, Relaxed);
+            }
+            self.tell_plugins(false);
+        }
+    }
+    fn seek(&self, x: f32) {
+        if let Some(a) = &self.a {
+            a.state
+                .seek
+                .store(1 + (x * 15. * a.hz as f32 / self.p.bpm) as u64, Relaxed)
+        }
+    }
+    fn tell_plugins(&self, playing: bool) {
+        let Some(a) = &self.a else {
+            return;
+        };
+        let mut state = vst3_host::transport::TransportState::default()
+            .with_playing(playing)
+            .with_tempo(Some(self.p.bpm as f64));
+        state.project_time_samples = a.state.pos.load(Relaxed) as i64;
+        state.project_time_music = Some(self.head as f64 / 4.);
+        for t in self.p.tracks.iter().chain(std::iter::once(&self.p.bus)) {
+            for slot in t.instrument.iter().chain(&t.inserts) {
+                if let Some(live) = &slot.live {
+                    if let Ok(mut plug) = live.try_lock() {
+                        let _ = plug.set_transport_state(state);
+                    }
+                }
+            }
+        }
+    }
+    fn play(&mut self) {
+        if let Some(p) = &mut self.pitch_editor {
+            p.silence();
+        }
+        if self.recording() {
+            self.stop();
+            return;
+        }
+        if let Some(a) = &self.a {
+            let state = &a.state;
+            if state.run.load(Relaxed) {
+                self.stop();
+                return;
+            }
+            let pending = state.seek.load(Relaxed);
+            let start = if pending > 0 {
+                pending - 1
+            } else {
+                state.pos.load(Relaxed)
+            };
+            state.origin.store(start, Relaxed);
+            if let Some((l, r)) = self.zone.filter(|_| !self.pattern_mode) {
+                let step = 15. * a.hz as f32 / self.p.bpm;
+                if (start as f32) < l * step || start as f32 >= r * step {
+                    self.seek(l);
+                }
+            }
+            self.tell_plugins(true);
+            state.run.store(true, Relaxed);
+        } else {
+            self.settings = true
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(p) = &mut self.pitch_editor {
+            p.silence();
+        }
+        if self.playing() {
+            self.tell_plugins(false);
+        }
+        if let Some(a) = &mut self.a {
+            a.state.run.store(false, Relaxed);
+            a.state
+                .seek
+                .store(a.state.origin.load(Relaxed) + 1, Relaxed);
+            a.drain();
+            if let Some((st, mut rx, mut v, at)) = a.rec.take() {
+                drop(st);
+                while let Ok(f) = rx.pop() {
+                    v.push(f)
+                }
+                let advance = (self.prefs.compensation.max(0.) * a.hz as f32 / 1000.) as usize;
+                if advance > 0 && advance < v.len() {
+                    v.drain(..advance);
+                }
+                if !v.is_empty() {
+                    let t = Track::sample(
+                        self.p
+                            .tracks
+                            .get(self.recording_lane)
+                            .map(|t| t.name.clone())
+                            .unwrap_or("Take".into()),
+                        v,
+                        a.hz,
+                        self.p.bpm,
+                        at,
+                    );
+                    let parent = self
+                        .p
+                        .tracks
+                        .get(self.recording_lane)
+                        .and_then(|t| t.routing.parent);
+                    self.put_audio(t, Some(self.recording_lane));
+                    if let Some(i) = parent {
+                        self.select(i);
+                    }
+                    self.record_peaks.clear();
+                    self.dirty = true;
+                    if self.path.is_none() {
+                        self.backup();
+                    } else {
+                        self.lastsave = Instant::now() - Duration::from_secs(5);
+                    }
+                }
+            }
+        }
+    }
+    fn record(&mut self) {
+        if let Some(p) = &mut self.pitch_editor {
+            p.silence();
+        }
+        if self.pattern_mode {
+            self.pattern_mode = false;
+            self.sync = true;
+        }
+        if self.recording() {
+            self.stop();
+            return;
+        }
+        if self.a.is_none() {
+            self.settings = true;
+            self.config_tab = 0;
+            return;
+        }
+        if let Some(a) = &mut self.a {
+            a.state.origin.store(a.state.pos.load(Relaxed), Relaxed);
+            if !a.state.run.load(Relaxed) {
+                self.sync = !a.sync(&self.p);
+            }
+            a.state.range_end.store(0, Relaxed);
+            a.state.looping.store(false, Relaxed);
+            a.state.monitor.store(self.prefs.monitor, Relaxed);
+            if let Err(e) = a.record(
+                &self.prefs.input,
+                !self.prefs.stereo,
+                self.head,
+                self.p.tracks.get(self.sel).unwrap_or(&self.p.bus),
+                self.p.bpm,
+                self.prefs.wet,
+                self.prefs.print,
+            ) {
+                self.status = e;
+                self.config_tab = 0;
+                self.settings = true
+            } else {
+                self.record_peaks.clear();
+                if self.p.tracks.is_empty() {
+                    let mut lane = Track::new(Sound::Keys, 0);
+                    lane.name = "Vocal 1".into();
+                    lane.clips.clear();
+                    lane.level = 1.;
+                    self.push(lane);
+                }
+                self.new_take();
+            }
+        }
+    }
+    fn new_take(&mut self) {
+        let parent = self.sel;
+        let color = self.p.tracks[parent].color;
+        let mut lane = Track::new(Sound::Keys, color);
+        lane.routing.parent = Some(parent);
+        let mut number = 1;
+        loop {
+            lane.name = format!("Take {number:02}");
+            if !self
+                .p
+                .tracks
+                .iter()
+                .any(|t| t.routing.parent == Some(parent) && t.name == lane.name)
+            {
+                break;
+            }
+            number += 1;
+        }
+        lane.clips.clear();
+        lane.level = 1.;
+        self.nav.folded.remove(&parent);
+        self.recording_lane = self.p.tracks.len();
+        self.p.tracks.push(lane);
+        self.changed = true;
+    }
+    fn backup(&self) {
+        if self.demo {
+            return;
+        }
+        let _ = self.p.save(&home().join("Autosave.rustle"));
+    }
+    fn remember(&mut self) {
+        if let Some(path) = &self.path {
+            self.prefs.recent.retain(|p| p != path);
+            self.prefs.recent.insert(0, path.clone());
+            self.prefs.recent.truncate(12);
+            if !cfg!(test) {
+                self.persist();
+            }
+        }
+    }
+    fn finish_write(&mut self) {
+        if let Some(rx) = self.saving.take() {
+            if !matches!(rx.recv(), Ok(Ok(()))) {
+                self.dirty = true;
+            }
+        }
+    }
+    fn save(&mut self, ask: bool) -> bool {
+        self.finish_write();
+        if self.demo {
+            self.dirty = false;
+            return true;
+        }
+        let path = if ask { None } else { self.path.clone() }.or_else(|| {
+            dialog()
+                .set_file_name(format!("{}.rustle", self.p.title))
+                .save_file()
+        });
+        if let Some(x) = path {
+            match self
+                .p
+                .capture()
+                .and_then(|_| self.p.archive(&x))
+                .and_then(|_| self.p.save(&x))
+            {
+                Ok(_) => {
+                    self.path = Some(x);
+                    self.remember();
+                    self.status = "Project saved".into();
+                    self.dirty = false;
+                    return true;
+                }
+                Err(e) => self.status = e,
+            }
+        }
+        false
+    }
+    fn replace(&mut self, p: Project, path: Option<PathBuf>) {
+        if self.recording() {
+            return;
+        }
+        self.finish_write();
+        if (self.dirty || self.changed || self.fx.window.is_some()) && !self.save(false) {
+            return;
+        }
+        self.stop();
+        self.pattern_mode = false;
+        self.zone = None;
+        self.seek(0.);
+        self.landing = false;
+        self.midi.notes.clear();
+        self.browser = Default::default();
+        self.p = p;
+        self.nav = Default::default();
+        self.fx = Default::default();
+        self.pitch_editor = None;
+        self.video = None;
+        self.preparing = None;
+        self.demo = false;
+        self.path = path;
+        self.notes = self
+            .path
+            .as_ref()
+            .and_then(|x| fs::read_to_string(x.with_extension("rustle.notes.txt")).ok())
+            .unwrap_or_default();
+        if let Some(stem) = self
+            .path
+            .as_ref()
+            .and_then(|x| x.parent())
+            .and_then(|x| x.file_name())
+        {
+            self.p.title = stem.to_string_lossy().into_owned();
+        }
+
+        self.remember();
+        self.ndrag = None;
+        if let Some(a) = &self.a {
+            if let Ok(mut preview) = a.audition.lock() {
+                *preview = None;
+            }
+        }
+        self.history = false;
+        self.select(0);
+        self.prev = self.p.clone();
+        self.undo.clear();
+        self.redo.clear();
+        self.sync = true;
+        self.changed = false;
+        self.dirty = self.path.is_none();
+        if self.dirty {
+            self.status = "Recovered".into();
+        }
+        self.zoom = 1.;
+        self.status = "Ready".into()
+    }
+    fn put_audio(&mut self, mut t: Track, dst: Option<usize>) {
+        if let Some(i) = dst.filter(|&i| i < self.p.tracks.len()) {
+            let dest = &mut self.p.tracks[i];
+            let mut clip = t.clips.remove(0);
+            clip.source = Some(t.sample_source(0));
+            clip.pat = dest.patterns.len();
+            dest.patterns.push(t.patterns.remove(0));
+            self.p.bars = self
+                .p
+                .bars
+                .max(((clip.at + clip.len) / 16.).ceil() as usize)
+                .min(4096);
+            dest.clips.push(clip);
+            let j = dest.clips.len() - 1;
+            self.select(i);
+            self.clip = Some(j);
+            self.pat = self.p.tracks[i].clips[j].pat;
+            self.changed = true;
+        } else {
+            self.push(t)
+        }
+    }
+    fn import(&mut self, x: PathBuf, at: f32) {
+        let dst = (!self.p.tracks.is_empty()).then_some(self.sel);
+        self.import_at(x, at, dst);
+    }
+    fn import_at(&mut self, x: PathBuf, at: f32, dst: Option<usize>) {
+        if x.is_dir() {
+            self.prefs.folder = x;
+            self.refresh();
+            return;
+        }
+        let r = match x
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .as_str()
+        {
+            "flp" => self.import_flp(&x),
+            "rustle" | "bak" => {
+                self.open_async(x.clone());
+                Ok(())
+            }
+            "wav" | "mp3" | "flac" | "ogg" => library::decode(&x, self.p.bpm, at).map(|t| {
+                self.put_audio(t, dst);
+            }),
+            "mid" | "midi" => midi::read(&x).and_then(|tracks| {
+                if let Some(path) = &self.path {
+                    workspace::copy_midi(path, &x)?;
+                }
+                for mut t in tracks {
+                    t.clips[0].at = at;
+                    self.push(t)
+                }
+                Ok(())
+            }),
+            _ => Err("Choose audio, MIDI, FLP or a Rustle project".into()),
+        };
+        if let Err(e) = r {
+            self.notice = Some(e.clone());
+            self.status = e
+        }
+    }
+    fn browse(&mut self) {
+        if let Some(x) = FileDialog::new()
+            .add_filter(
+                "Audio and MIDI",
+                &["wav", "mp3", "ogg", "flac", "mid", "midi"],
+            )
+            .pick_file()
+        {
+            self.import(x, 0.)
+        }
+    }
+    fn undo(&mut self, redo: bool) {
+        let (src, dst) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(p) = src.pop() {
+            dst.push(std::mem::replace(&mut self.p, p));
+            self.select(self.sel.min(self.p.tracks.len().saturating_sub(1)));
+            self.prev = self.p.clone();
+            self.dirty = true;
+            self.sync = true
+        }
+    }
+    fn render(&mut self) {
+        if let Err(e) = self.p.capture() {
+            self.notice = Some(e);
+            return;
+        }
+        let kind = self.format;
+        let quality = self.quality;
+        let (label, ext, _) = video::FORMATS[kind];
+        let Some(mut path) = FileDialog::new()
+            .add_filter(label, &[ext])
+            .set_file_name(format!("{}.{ext}", self.p.title))
+            .save_file()
+        else {
+            return;
+        };
+        if !path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+        {
+            let mut filename = path.into_os_string();
+            filename.push(format!(".{ext}"));
+            path = PathBuf::from(filename);
+            if path.exists() && !confirm("Replace the existing export?") {
+                return;
+            }
+        }
+        let encoder = self.prefs.ffmpeg.clone();
+        let source = self.video.as_ref().map(|v| v.file.clone());
+        if kind == 10 && (source.is_none() || self.zone.is_some()) {
+            return;
+        }
+        if kind != 0
+            && !encoder.is_file()
+            && !video::backend().is_file()
+            && !confirm("Download and verify FFmpeg for this format? The download is about 39 MB.")
+        {
+            return;
+        }
+
+        if self
+            .p
+            .tracks
+            .iter()
+            .chain(std::iter::once(&self.p.bus))
+            .flat_map(|t| &t.inserts)
+            .any(|s| s.enabled && s.live.is_none())
+            && !confirm("Some effects are inactive. Export without them?")
+        {
+            return;
+        }
+        let (mut p, hz, bits, mono, norm, tail, stems) = (
+            self.p.clone(),
+            self.hz,
+            self.bits,
+            self.mono,
+            self.norm,
+            self.tail,
+            self.stems,
+        );
+        let (tx, rx) = channel();
+        let zone = self.zone;
+        let video = self
+            .video
+            .as_ref()
+            .filter(|v| v.mux && zone.is_none())
+            .map(|v| (self.prefs.ffmpeg.clone(), v.file.clone()));
+        self.job = Some(rx);
+        self.status = "Rendering…".into();
+        self.export = false;
+        std::thread::spawn(move || {
+            let _ = tx.send((|| {
+                if kind != 0 {
+                    let bin = if encoder.is_file() && encoder != video::backend() {
+                        encoder
+                    } else {
+                        video::prepare()?
+                    };
+                    let tmp = path.with_extension(format!("{}.render.wav", std::process::id()));
+                    if tmp.exists() {
+                        return Err(
+                            "Temporary render already exists. Choose a different name.".into()
+                        );
+                    }
+                    let rate = if matches!(kind, 3 | 7 | 8 | 9) {
+                        hz
+                    } else {
+                        48000
+                    };
+                    let result = render::section(&p, &tmp, rate, 24, mono, norm, tail, zone)?;
+                    if result.starts_with("Destination busy") {
+                        return Err(result);
+                    }
+                    let result = video::encode(&bin, &tmp, &path, source.as_ref(), kind, quality);
+                    let _ = fs::remove_file(tmp);
+                    return result;
+                }
+                let msg = render::section(&p, &path, hz, bits, mono, norm, tail, zone)?;
+                if stems {
+                    for i in 0..p.tracks.len() {
+                        for (j, t) in p.tracks.iter_mut().enumerate() {
+                            t.solo = i == j;
+                            t.mute = false
+                        }
+                        render::section(
+                            &p,
+                            &path.with_extension(format!("{:02}.wav", i + 1)),
+                            hz,
+                            bits,
+                            mono,
+                            false,
+                            tail,
+                            zone,
+                        )?;
+                    }
+                }
+                if let Some((bin, src)) = video {
+                    if msg.starts_with("Destination busy") {
+                        return Err(msg);
+                    }
+                    return video::mux(&bin, &src, &path);
+                }
+                Ok(msg)
+            })());
+        });
+    }
+    fn update_zone(&self) {
+        if let Some(a) = &self.a {
+            let step = 15. * a.hz as f64 / self.p.bpm as f64;
+            let (l, r) = self
+                .zone
+                .filter(|_| !self.pattern_mode && a.rec.is_none())
+                .unwrap_or_default();
+            a.state
+                .range_start
+                .store((l as f64 * step).round() as u64, Relaxed);
+            a.state
+                .range_end
+                .store((r as f64 * step).round() as u64, Relaxed);
+        }
+    }
+    fn open_async(&mut self, path: PathBuf) {
+        if self.recording() || self.opening.is_some() {
+            return;
+        }
+        self.finish_write();
+        if (self.dirty || self.changed || self.fx.window.is_some()) && !self.save(false) {
+            return;
+        }
+        self.stop();
+        let hz = self.a.as_ref().map_or(48000, |a| a.hz);
+        let (send, rx) = channel();
+        let (progress, steps) = channel();
+        self.opening_name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        self.opening = Some((rx, steps, "Reading project and audio".into()));
+        std::thread::spawn(move || {
+            let result = (|| -> Result<_> {
+                let mut p = Project::load(&path)?;
+                let mut failed = vec![];
+                let inventory = fs::read_to_string(home().join("inventory")).unwrap_or_default();
+                let trusted = PathBuf::from(r"C:\Program Files\Common Files\VST3");
+                let total = p
+                    .tracks
+                    .iter()
+                    .chain(std::iter::once(&p.bus))
+                    .flat_map(|t| t.instrument.iter().chain(&t.inserts))
+                    .filter(|s| !s.path.as_os_str().is_empty())
+                    .count();
+                let mut current = 0;
+                for (instrument, slot) in p
+                    .tracks
+                    .iter_mut()
+                    .chain(std::iter::once(&mut p.bus))
+                    .flat_map(|t| {
+                        t.instrument
+                            .iter_mut()
+                            .map(|s| (true, s))
+                            .chain(t.inserts.iter_mut().map(|s| (false, s)))
+                    })
+                {
+                    if slot.path.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let binary = host::shell_class(&slot.path).map_or(slot.path.as_path(), |x| x.0);
+                    if !inventory
+                        .lines()
+                        .any(|x| std::path::Path::new(x) == slot.path)
+                        || !binary.starts_with(&trusted)
+                        || !binary.canonicalize().is_ok_and(|x| {
+                            trusted.canonicalize().is_ok_and(|root| x.starts_with(root))
+                        })
+                    {
+                        failed.push(slot.name.clone());
+                        continue;
+                    }
+                    current += 1;
+                    let _ = progress.send(format!("{current}/{total}   ·   {}", slot.name));
+                    match host::Insert::load_role(&slot.path, hz, &slot.data, instrument) {
+                        Ok(mut loaded) => {
+                            loaded.enabled = slot.enabled;
+                            loaded.wet = slot.wet;
+                            loaded.curves = std::mem::take(&mut slot.curves);
+                            *slot = loaded;
+                        }
+                        Err(_) => failed.push(slot.name.clone()),
+                    }
+                }
+                Ok((p, path, failed))
+            })();
+            let _ = send.send(result);
+        });
+    }
+    fn loading(&mut self, ctx: &egui::Context) -> bool {
+        let Some((rx, steps, msg)) = &mut self.opening else {
+            return false;
+        };
+        for m in steps.try_iter() {
+            *msg = m;
+        }
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Disconnected) => Err("Project loading interrupted".into()),
+            Err(_) => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    use egui::{vec2, Align2, Color32, FontId, Pos2, Rect};
+                    let center = ui.max_rect().center();
+                    let p = ui.painter();
+                    let ac = Color32::from_rgb(255, 161, 103);
+                    p.rect_filled(ui.max_rect(), 0, Color32::from_rgb(22, 25, 30));
+                    let tex = ctx
+                        .data_mut(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new("load-crab")))
+                        .unwrap_or_else(|| {
+                            let handle = ctx.load_texture(
+                                "crab-mark",
+                                egui::ColorImage::from_rgba_unmultiplied([64, 64], &splash::crab()),
+                                egui::TextureOptions::NEAREST,
+                            );
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("load-crab"), handle.clone())
+                            });
+                            handle
+                        });
+                    p.image(
+                        tex.id(),
+                        Rect::from_center_size(center - vec2(0., 77.), vec2(84., 84.)),
+                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    p.text(
+                        center - vec2(0., 10.),
+                        Align2::CENTER_CENTER,
+                        &self.opening_name,
+                        FontId::proportional(23.),
+                        Color32::WHITE,
+                    );
+                    let count = msg
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.split_once('/'))
+                        .and_then(|(a, b)| {
+                            Some((a.parse::<f32>().ok()? - 1.) / b.parse::<f32>().ok()?)
+                        });
+                    let time = ctx.input(|i| i.time) as f32;
+                    for k in 0..48 {
+                        let x = k as f32 / 48.;
+                        let hot = count
+                            .map_or_else(|| (x - time * 0.7).rem_euclid(1.) < 0.24, |t| x <= t);
+                        let height = if hot {
+                            5. + 10. * (time * 5. + k as f32 * 0.5).sin().abs()
+                        } else {
+                            5.
+                        };
+                        p.rect_filled(
+                            Rect::from_center_size(
+                                center + vec2(k as f32 * 6. - 141., 26.),
+                                vec2(3., height),
+                            ),
+                            1,
+                            if hot { ac } else { Color32::from_gray(68) },
+                        );
+                    }
+                    p.text(
+                        center + vec2(0., 58.),
+                        Align2::CENTER_CENTER,
+                        msg.as_str(),
+                        FontId::proportional(14.),
+                        Color32::from_gray(185),
+                    );
+                });
+                ctx.request_repaint_after(Duration::from_millis(32));
+                return true;
+            }
+        };
+        self.opening = None;
+        match result {
+            Ok((p, path, failed)) => {
+                let recovery = path == home().join("Autosave.rustle")
+                    || path.extension().is_some_and(|x| x == "bak");
+                self.replace(p, (!recovery).then_some(path));
+                if !failed.is_empty() {
+                    self.notice = Some(format!("Open these slots manually: {}", failed.join(", ")));
+                }
+            }
+            Err(e) => {
+                self.notice = Some(e);
+                if self.path.is_none() {
+                    self.landing = true;
+                }
+            }
+        }
+        false
+    }
+    fn tick(&mut self, ctx: &egui::Context) {
+        if self
+            .a
+            .as_ref()
+            .is_some_and(|a| a.state.faulted.load(Relaxed))
+        {
+            if self.recording() {
+                self.stop();
+            }
+            self.status = "Audio stopped. Reopen the device in Settings > Audio.".into();
+        }
+        if let Some(a) = &mut self.a {
+            a.drain();
+            if let Some((_, _, frames, _)) = &a.rec {
+                let start = self.record_peaks.len().saturating_sub(1);
+                self.record_peaks.truncate(start);
+                for chunk in frames[start * 64..].chunks(64) {
+                    self.record_peaks.push(chunk.iter().fold([0f32; 2], |q, f| {
+                        [q[0].min(f[0]).min(f[1]), q[1].max(f[0]).max(f[1])]
+                    }));
+                }
+            }
+            self.head = a.state.pos.load(Relaxed) as f32 * self.p.bpm / (15. * a.hz as f32);
+            self.meter = (self.meter * 0.9).max(f32::from_bits(a.state.peak.swap(0, Relaxed)));
+            self.peaks.resize(a.meters.len(), 0.);
+            for (v, m) in self.peaks.iter_mut().zip(&a.meters) {
+                *v = (*v * 0.89).max(f32::from_bits(m.swap(0, Relaxed)))
+            }
+            if a.rec.is_some() && !a.state.run.load(Relaxed) {
+                self.stop()
+            }
+        }
+        if let Some(r) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Disconnected) => Some(Err("Export interrupted".into())),
+            _ => None,
+        }) {
+            self.status = r.unwrap_or_else(|e| format!("Export failed · {e}"));
+            self.notice = Some(self.status.clone());
+            self.job = None
+        }
+        if let Some(r) = self.up.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.up = None;
+            match r {
+                Ok(None) => self.upmsg = "Up to date".into(),
+                Ok(Some(x)) => {
+                    self.upmsg = format!("v{} available", x.0);
+                    self.ready = Some(x);
+                    self.when = Instant::now()
+                }
+                Err(e) => self.upmsg = e,
+            }
+        }
+        if self.check.elapsed().as_secs() > 300 && self.ready.is_none() {
+            self.check_update()
+        }
+        if let Some(rx) = self.saving.take() {
+            match rx.try_recv() {
+                Ok(Ok(())) => {}
+                Err(TryRecvError::Empty) => self.saving = Some(rx),
+                other => {
+                    self.dirty = true;
+                    self.notice = Some(format!("Autosave failed · {other:?}"));
+                }
+            }
+        }
+        if !self.recording()
+            && self.saving.is_none()
+            && self.path.is_some()
+            && self.lastsave.elapsed().as_secs() >= 4
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            self.lastsave = Instant::now();
+            if !self.playing()
+                && self.fx.window.is_some()
+                && self.p.capture_changes().unwrap_or(true)
+            {
+                self.dirty = true;
+            }
+            if self.dirty {
+                let path = self.path.clone().unwrap();
+                let p = self.p.clone();
+                let (tx, rx) = channel();
+                self.saving = Some(rx);
+                self.dirty = false;
+                std::thread::spawn(move || {
+                    let _ = tx.send(p.archive(&path).and_then(|_| p.save(&path)));
+                });
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exit {
+            self.finish_write();
+            if self.recording() {
+                self.stop();
+                self.dirty = true
+            }
+            if self.fx.window.is_some() && self.p.capture_changes().unwrap_or(true) {
+                self.dirty = true;
+            }
+            if self.job.is_some()
+                || self.dirty
+                    && !self.save(false)
+                    && !confirm("Save failed. Close with only a recovery copy?")
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
+            } else if self.dirty {
+                self.backup()
+            }
+        }
+    }
+    fn persist(&self) {
+        let _ = fs::write(
+            home().join("prefs.json"),
+            serde_json::to_vec(&self.prefs).unwrap(),
+        );
+    }
+}
+fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            vst3_host::process_isolation::DEFAULT_SELF_HOSTED_HELPER_ARG,
+        ))
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+        }
+        unsafe {
+            SetProcessDpiAwarenessContext(-4);
+        }
+        vst3_host::process_isolation::run_helper_process();
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--check-fx") {
+        if let Some(path) = std::env::args_os().nth(2) {
+            let result = host::check(&PathBuf::from(path));
+            let _ = fs::write("diagnostic.txt", format!("{result:?}"));
+        }
+        return Ok(());
+    }
+    let _ = fs::create_dir_all(home());
+    let arg = std::env::args_os().nth(1);
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--classes")) {
+        if let Some(path) = std::env::args().nth(2) {
+            catalog::probe(path);
+        }
+        return Ok(());
+    }
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--scan")) {
+        catalog::scan();
+        return Ok(());
+    }
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--demo")) {
+        let _ = Project::arrangement().save(&std::path::PathBuf::from("Neon.rustle"));
+        return Ok(());
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    }
+    let app_id: Vec<u16> = "Rustle.Studio.Desktop".encode_utf16().chain([0]).collect();
+    unsafe {
+        SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+    }
+    let splash = splash::Splash::start();
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_min_inner_size([800., 540.])
+            .with_maximized(true)
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../rustle.ico")[62..16446]
+                    .chunks_exact(256)
+                    .rev()
+                    .flat_map(|r| r.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], c[3]]))
+                    .collect(),
+                width: 64,
+                height: 64,
+            }),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Rustle",
+        options,
+        Box::new(move |cc| {
+            let mut fonts = egui::FontDefinitions::default();
+            if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+                fonts
+                    .font_data
+                    .insert("Segoe".into(), egui::FontData::from_owned(bytes).into());
+                fonts
+                    .families
+                    .get_mut(&egui::FontFamily::Proportional)
+                    .unwrap()
+                    .insert(0, "Segoe".into());
+            }
+            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+            cc.egui_ctx.set_fonts(fonts);
+            let app = Studio::new(arg.map(PathBuf::from));
+            drop(splash);
+            if app.prefs.scale > 0. {
+                cc.egui_ctx
+                    .set_zoom_factor(app.prefs.scale.clamp(0.75, 1.5))
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

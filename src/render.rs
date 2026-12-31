@@ -1,0 +1,192 @@
+use crate::{engine::Engine, project::*};
+use std::path::Path;
+#[cfg(test)]
+pub fn export(
+    p: &Project,
+    path: &Path,
+    hz: u32,
+    bits: u16,
+    mono: bool,
+    normalize: bool,
+    tail: bool,
+) -> Result<String> {
+    section(p, path, hz, bits, mono, normalize, tail, None)
+}
+pub fn section(
+    p: &Project,
+    path: &Path,
+    hz: u32,
+    bits: u16,
+    mono: bool,
+    normalize: bool,
+    tail: bool,
+    zone: Option<(f32, f32)>,
+) -> Result<String> {
+    let tmp = path.with_extension(format!("{}.wav.part", std::process::id()));
+    let file = std::fs::File::create_new(&tmp)
+        .map_err(|e| format!("Cannot reserve {}: {e}", tmp.display()))?;
+    let result = write_mix(p, file, hz, bits, mono, normalize, tail, zone);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return result;
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let alt = path.with_extension(format!(
+            "mix-{}.wav",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        ));
+        std::fs::rename(&tmp, &alt)
+            .map_err(|other| format!("{e} / {other} · {}", tmp.display()))?;
+        return Ok(format!("Destination busy. Mix saved to {}", alt.display()));
+    }
+    Ok(format!("{}   {}", path.display(), result?))
+}
+fn write_mix(
+    p: &Project,
+    file: std::fs::File,
+    hz: u32,
+    bits: u16,
+    mono: bool,
+    normalize: bool,
+    tail: bool,
+    zone: Option<(f32, f32)>,
+) -> Result<String> {
+    if !matches!(bits, 16 | 24 | 32) || !(8000..=384000).contains(&hz) {
+        return Err("Unsupported WAV depth or sample rate".into());
+    }
+    let mut e = Engine::new(&p.offline(hz)?, hz);
+    let (begin, len) = bounds(e.len, hz, p.bpm, tail, zone)?;
+    validate_size(len, bits, mono)?;
+    let offset = e.latency as u64 + begin;
+    for i in 0..offset {
+        e.frame(i, false);
+    }
+
+    let mut gain = 1.;
+    if normalize {
+        let mut peak = 0f32;
+        for i in offset..len + offset {
+            let a = output_frame(e.frame(i, false), mono)?;
+            for x in a {
+                peak = peak.max(x.abs())
+            }
+        }
+        if peak > 0. {
+            gain = 0.99 / peak
+        }
+        e = Engine::new(&p.offline(hz)?, hz);
+        for i in 0..offset {
+            e.frame(i, false);
+        }
+    }
+    let mut w = hound::WavWriter::new(
+        std::io::BufWriter::new(file),
+        hound::WavSpec {
+            channels: if mono { 1 } else { 2 },
+            sample_rate: hz,
+            bits_per_sample: bits,
+            sample_format: if bits == 32 {
+                hound::SampleFormat::Float
+            } else {
+                hound::SampleFormat::Int
+            },
+        },
+    )
+    .map_err(err)?;
+    let mut peak = 0f32;
+    let mut rms = 0f64;
+    let mut clips = 0u64;
+    for i in offset..len + offset {
+        let a = output_frame(e.frame(i, false), mono)?;
+        for &s in &a[..if mono { 1 } else { 2 }] {
+            let x = s * gain;
+            if !x.is_finite() {
+                return Err("Invalid audio level after normalization".into());
+            }
+            if x.abs() >= 1. {
+                clips += 1
+            }
+            peak = peak.max(x.abs());
+            rms += x as f64 * x as f64;
+            match bits {
+                16 => w.write_sample((x * 32767.).round() as i16),
+                24 => w.write_sample((x.clamp(-1., 1.) * 8388607.).round() as i32),
+                _ => w.write_sample(x),
+            }
+            .map_err(err)?
+        }
+    }
+    w.finalize().map_err(err)?;
+    if !peak.is_finite() || peak == 0. {
+        return Err("Silent mix. Check clips, mute and solo.".into());
+    }
+    Ok(format!(
+        "Peak {:.1} dBFS   RMS {:.1} dBFS   Clipped samples {clips}",
+        20. * peak.log10(),
+        10. * (rms / len as f64 / if mono { 1. } else { 2. }).log10()
+    ))
+}
+
+fn bounds(
+    full: u64,
+    hz: u32,
+    bpm: f32,
+    tail: bool,
+    zone: Option<(f32, f32)>,
+) -> Result<(u64, u64)> {
+    let Some((l, r)) = zone else {
+        return Ok((0, full + if tail { 3 * hz as u64 } else { 0 }));
+    };
+    let frame = |x: f32| ((x as f64 * 15. * hz as f64 / bpm as f64).round() as u64).min(full);
+    let (a, b) = (frame(l), frame(r));
+    if b <= a {
+        return Err("Selection outside project".into());
+    }
+    Ok((a, b - a))
+}
+
+fn validate_size(len: u64, bits: u16, mono: bool) -> Result<()> {
+    // Keep room for the extended WAVE header within RIFF's 32-bit limit.
+    let stride = u64::from(bits / 8) * if mono { 1 } else { 2 };
+    if len > (u64::from(u32::MAX) - 68) / stride {
+        return Err("Mix exceeds the 4 GiB WAV limit. Export a shorter selection.".into());
+    }
+    Ok(())
+}
+
+fn output_frame(a: Frame, mono: bool) -> Result<Frame> {
+    if !a[0].is_finite() || !a[1].is_finite() {
+        return Err("Invalid audio sample. Check the mixer and effects.".into());
+    }
+    Ok(if mono { [a[0] * 0.5 + a[1] * 0.5, 0.] } else { a })
+}
+
+#[test]
+fn render_limits_and_mono_peak() {
+    assert!(validate_size(800_000_000, 24, false).is_err());
+    assert!(validate_size(800_000_000, 24, true).is_ok());
+    assert_eq!(output_frame([0.8, -0.4], true).unwrap(), [0.2, 0.]);
+    assert!(output_frame([f32::NAN, 0.], false).is_err());
+}
+
+#[test]
+fn preserve_existing_render_on_error() {
+    let dir = std::env::temp_dir().join(format!("rustle-reserve-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("fixture.wav");
+    let part = path.with_extension(format!("{}.wav.part", std::process::id()));
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::write(&part, b"busy").unwrap();
+    let p = Project::demo();
+    assert!(export(&p, &path, 48000, 24, false, false, false).is_err());
+    assert_eq!(std::fs::read(&part).unwrap(), b"busy");
+    std::fs::remove_file(&part).unwrap();
+    assert!(export(&p, &path, 48000, 12, false, false, false).is_err());
+    assert!(!part.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

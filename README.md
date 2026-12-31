@@ -1,20 +1,20 @@
-# Rustle 1.3.3
+# Rustle 1.4.0
 
 [Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
 
-**New in 1.3.3** · FabFilter spectrum displays and meters now follow playback while you edit. VST3 controls and audio use separate channels, and opening an editor temporarily enables finer Windows timer resolution. Existing projects keep their file format.
+**New in 1.4.0** · A new start screen that shows your song as a small Playlist, and a playhead that uncovers a project when it opens. Nine more effects: Flanger, Orbit (in the spirit of Flangus), Motion Filter, Tremolo & Pan, Frequency Shifter, Multiband, Overdrive, Transient Punch and Vocoder. Presets in every effect, with your own beside them, and 27 more sounds in Flux. The Inspector is a floating window: double-click an audio clip or a track. In the EQ, the wheel over a band changes its width. The Piano Roll has strum, arpeggio, chop, glue, humanize and flip, and shows the notes of other channels. Tap tempo, a CPU meter, and a much lighter audio engine. Projects that use the new effects need 1.4.0 or later to sound the same.
 
 ![Rustle Playlist and Mixer](Playlist.png)
 
 A Windows x64 digital audio workstation written in Rust. This is the stable release. Back up important sessions before opening them. Projects with VST3 instruments use RUSTLE06 and cannot be opened in 0.6.2.
 
 - Channel Rack: add a sampler or a synthesizer per channel, click steps, or drop samples on it.
-- Piano Roll with the full keyboard, a velocity lane, chords, quantize and legato.
+- Piano Roll with the full keyboard, a velocity lane, chords, quantize, legato, strum, arpeggio, chop and flip.
 - Automation clips live in the Playlist. Right-click any knob or fader and choose Create automation clip.
 - Shift + Up/Down moves the selected clips or notes to another track. Tracks left empty are removed.
 - Project notes with pages, headings, lists, to-dos and quotes, saved as a Markdown text file next to the project.
 - One window for updates, with the release notes. Nothing is installed until you click.
-- Twenty built-in effects, from a 16-band dynamic EQ to a De-esser, Voice Tune and Beat Warp. No plugins to install.
+- Twenty-nine built-in effects with presets, from a 16-band dynamic EQ to a Multiband, a Vocoder, Voice Tune and Beat Warp. No plugins to install.
 - Fifteen color themes, each with any main color you like.
 - Reverb with seven spaces, shimmer and freeze, and a delay with clean, tape, analog, lo-fi and reverse repeats.
 - Pitch editor for vocals with tuning, center, variation and transition.
@@ -66,7 +66,7 @@ cargo test --locked --release tests::realtime_insert_chain -- --ignored --nocapt
 
 The first test feeds a changing signal directly into the plugin for 14 seconds without sending it to the speakers. In Pro-Q, enable Pre or Post and leave bypass off. Watch the spectrum peak move and the output meters change with the editor both focused and unfocused. For an instrument, set `RUSTLE_TEST_FX` to its path and set `RUSTLE_TEST_INSTRUMENT=1` to send notes instead. The timing report counts blocks exceeding 5.33 ms at 48 kHz and 256 frames. Device dropouts depend on the driver and the rest of the session as well.
 
-For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=1.3.3 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
+For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=1.4.0 setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
 
 ## License
 Rustle is open source under the [MIT License](LICENSE). Anyone can use, change and share it, and contributions are welcome. Bundled third-party components keep their own licenses: see Licenses.txt and PortAudio-License.txt.

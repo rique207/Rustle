@@ -21,8 +21,11 @@ pub struct Navigation {
     pub note_copy: Vec<Note>,
     pub piano: bool,
     pub track_focus: bool,
-    pub pscroll: Vec2,
+    pub roll: crate::roll::Roll,
     pub guide: bool,
+    // Selected automation clip, and one the Playlist still has to scroll to.
+    pub auto: Option<crate::automation::Key>,
+    pub reveal: Option<crate::automation::Key>,
 }
 pub fn wheel(ui: &Ui) -> (Modifiers, f32) {
     ui.input(|s| {
@@ -219,6 +222,16 @@ impl Studio {
             return;
         }
 
+        let vertical = pressed(Key::ArrowUp) || pressed(Key::ArrowDown);
+        if m.shift && vertical && self.nav.piano && self.tab == 1 {
+            let count = self.p.tracks[self.sel].patterns[self.pat].len();
+            self.nav.note_ids.retain(|&j| j < count);
+            if self.nav.note_ids.is_empty() {
+                self.nav.note_ids.extend(self.note.filter(|&j| j < count));
+            }
+            self.shift_notes(pressed(Key::ArrowDown));
+            return;
+        }
         if self.nav.piano && self.tab == 1 {
             let t = &mut self.p.tracks[self.sel];
             let pat = &mut t.patterns[self.pat];
@@ -290,6 +303,16 @@ impl Studio {
                 self.changed |= !ids.is_empty();
             }
             return;
+        }
+        if m.shift && vertical {
+            self.shift_clips(pressed(Key::ArrowDown));
+            return;
+        }
+        if let Some(key) = self.nav.auto {
+            if pressed(Key::Delete) {
+                self.delete_automation(key);
+                return;
+            }
         }
         if copy || cut {
             let mut ids = self.nav.selected.clone();
@@ -520,6 +543,7 @@ impl Studio {
         if press {
             self.nav.piano = false;
             self.nav.track_focus = false;
+            self.nav.auto = None;
         }
         if local.y < 26. {
             if primary && local.x > left && !self.recording() {
@@ -723,20 +747,7 @@ impl Studio {
         }
         let create = to == self.p.tracks.len();
         if create {
-            let t = &self.p.tracks[home];
-            let mut lane = Track::new(
-                if t.sound == Sound::Sample {
-                    Sound::Keys
-                } else {
-                    t.sound
-                },
-                t.color,
-            );
-            lane.name = format!("Track {}", to + 1);
-            lane.level = 1.;
-            lane.clips.clear();
-            lane.patch = t.patch;
-            lane.size = t.size;
+            let lane = self.p.tracks[home].lane_like(to + 1);
             self.p.tracks.push(lane);
         }
         let k = if home == to {

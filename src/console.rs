@@ -13,7 +13,15 @@ fn arc(p: &Painter, center: Pos2, r: f32, start: f32, end: f32, c: Color32) {
         Stroke::new(2f32, c),
     ));
 }
-fn knob(ui: &Ui, center: Pos2, pan: &mut f32, c: Color32, id: Id, stereo: bool) -> bool {
+fn knob(
+    ui: &Ui,
+    center: Pos2,
+    pan: &mut f32,
+    c: Color32,
+    id: Id,
+    stereo: bool,
+    track: usize,
+) -> bool {
     let r = Rect::from_center_size(center, vec2(32., 30.));
     let resp = ui
         .interact(r, id, Sense::click_and_drag())
@@ -25,6 +33,11 @@ fn knob(ui: &Ui, center: Pos2, pan: &mut f32, c: Color32, id: Id, stereo: bool) 
     }
     if resp.double_clicked() {
         *pan = 0.
+    }
+    if stereo {
+        automation::ask(&resp, track, "Width", 0., 2., 1. - *pan);
+    } else {
+        automation::ask(&resp, track, "Pan", -1., 1., *pan);
     }
     let p = ui.painter();
     let a = -std::f32::consts::FRAC_PI_2;
@@ -61,7 +74,7 @@ fn knob(ui: &Ui, center: Pos2, pan: &mut f32, c: Color32, id: Id, stereo: bool) 
         (2., c),
     );
     resp.on_hover_text(format!(
-        "{}  {:+.0}%   ·   Drag or double-click",
+        "{}  {:+.0}%   ·   Right-click to automate",
         if stereo {
             "Stereo separation • Left widens, right sums to mono"
         } else {
@@ -71,7 +84,17 @@ fn knob(ui: &Ui, center: Pos2, pan: &mut f32, c: Color32, id: Id, stereo: bool) 
     ));
     old != *pan
 }
-fn fader(ui: &Ui, r: Rect, id: Id, v: &mut f32, max: f32, peak: f32, ac: Color32) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn fader(
+    ui: &Ui,
+    r: Rect,
+    id: Id,
+    v: &mut f32,
+    max: f32,
+    peak: f32,
+    ac: Color32,
+    track: usize,
+) -> bool {
     let old = *v;
     let p = ui.painter();
     let mid = r.center().x - 6.;
@@ -92,6 +115,7 @@ fn fader(ui: &Ui, r: Rect, id: Id, v: &mut f32, max: f32, peak: f32, ac: Color32
     if resp.double_clicked() {
         *v = 1.
     }
+    automation::ask(&resp, track, "Volume", 0., max, *v);
     let pos = top + h * (1. - (*v / max).sqrt());
     let track = Rect::from_min_max(pos2(mid - 2.5, top), pos2(mid + 2.5, top + h));
     p.rect_filled(track, 2, rgb(14, 17, 21));
@@ -134,7 +158,7 @@ fn fader(ui: &Ui, r: Rect, id: Id, v: &mut f32, max: f32, peak: f32, ac: Color32
             );
         }
     }
-    resp.on_hover_text("Volume  ·  Double-click for 0 dB");
+    resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
 }
 impl Studio {
@@ -147,7 +171,12 @@ impl Studio {
         let total = ui.available_width();
         let fxw = if total > 1140. { 273. } else { 244. };
         let busw = total - fxw - 12.;
-        let w = ((busw - 66.) / (self.p.tracks.len() + 1) as f32).clamp(68., 96.);
+        // Subtracks play through their main track, so only main tracks get a strip.
+        let mains: Vec<usize> = (0..self.p.tracks.len())
+            .filter(|&i| self.p.tracks[i].routing.parent.is_none())
+            .collect();
+        let shown = self.p.root(self.sel);
+        let w = ((busw - 66.) / (mains.len() + 1) as f32).clamp(68., 96.);
         let mut pick = None;
         let mut rename = false;
         let mut reorder = None;
@@ -160,13 +189,15 @@ impl Studio {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let (area, _) = ui.allocate_exact_size(
-                            vec2(w * (self.p.tracks.len() + 1) as f32, h),
+                            vec2(w * (mains.len() + 1) as f32, h),
                             Sense::hover(),
                         );
-                        for i in 0..=self.p.tracks.len() {
+                        // Strip 0 is the master. Any other `i` is a track index plus one.
+                        let strips = std::iter::once(0).chain(mains.iter().map(|i| i + 1));
+                        for (slot, i) in strips.enumerate() {
                             let id = ui.id().with(("strip", i));
                             let r = Rect::from_min_size(
-                                area.min + vec2(w * i as f32, 0.),
+                                area.min + vec2(w * slot as f32, 0.),
                                 vec2(w - 2., h - 23.),
                             );
                             if !ui.is_rect_visible(r) {
@@ -179,7 +210,7 @@ impl Studio {
                             let selected = if self.fx.master {
                                 master
                             } else {
-                                self.sel + 1 == i
+                                shown + 1 == i
                             };
                             let c = if master {
                                 ac
@@ -298,8 +329,8 @@ impl Studio {
                                 if track.bypass { muted } else { c },
                                 11.,
                             );
-                            if !self.fx.master && self.sel != dst {
-                                let source = &mut self.p.tracks[self.sel];
+                            if !self.fx.master && shown != dst {
+                                let source = &mut self.p.tracks[shown];
                                 let link = source.routing.parent.unwrap_or(usize::MAX) == dst
                                     || source.routing.sends.iter().any(|e| e.0 == dst);
                                 let rr = Rect::from_center_size(
@@ -369,7 +400,7 @@ impl Studio {
                                         }
                                     } else {
                                         for (kind, name) in [
-                                            (1, "Route only to this track / parent"),
+                                            (1, "Put inside as a subtrack"),
                                             (2, "Send a copy"),
                                             (3, "Sidechain • duck volume"),
                                             (0, "Disconnect"),
@@ -397,7 +428,7 @@ impl Studio {
                                 text(&p, br.center(), "+", ac, 15.);
                                 if ui
                                     .interact(br, id.with("child"), Sense::click())
-                                    .on_hover_text("Add child track")
+                                    .on_hover_text("Add subtrack")
                                     .clicked()
                                 {
                                     route = Some((dst, 4));
@@ -424,6 +455,7 @@ impl Studio {
                                     1.5,
                                     self.meter,
                                     ac,
+                                    usize::MAX,
                                 );
                                 text(&p, pos2(x, r.bottom() - 39.), "OUT  1/2", muted, 10.);
                                 self.p.master
@@ -437,6 +469,7 @@ impl Studio {
                                     c,
                                     id.with("pan"),
                                     false,
+                                    i - 1,
                                 );
                                 let mut stereo = 1. - t.width;
                                 if knob(
@@ -446,6 +479,7 @@ impl Studio {
                                     ac,
                                     id.with("width"),
                                     true,
+                                    i - 1,
                                 ) {
                                     t.width = 1. - stereo;
                                     self.changed = true;
@@ -453,7 +487,7 @@ impl Studio {
                                 text(&p, pos2(x - 16., y + 69.), "PAN", muted, 9.);
                                 text(&p, pos2(x + 16., y + 69.), "WIDTH", muted, 9.);
                                 self.changed |=
-                                    fader(ui, fr, id.with(1), &mut t.level, 2., peak, c);
+                                    fader(ui, fr, id.with(1), &mut t.level, 2., peak, c, i - 1);
                                 for (j, on) in [&mut t.mute, &mut t.solo].into_iter().enumerate() {
                                     let br = Rect::from_center_size(
                                         pos2(x + if j == 0 { -14. } else { 14. }, r.bottom() - 41.),
@@ -501,9 +535,13 @@ impl Studio {
                         }
                         if !self.fx.master && self.sel < self.p.tracks.len() {
                             let y = area.bottom() - 38.;
-                            let x = area.min.x + w * (self.sel as f32 + 1.5) + 18.;
+                            let place = |i: usize| {
+                                let i = self.p.root(i);
+                                mains.iter().position(|&k| k == i).unwrap_or(0) as f32
+                            };
+                            let x = area.min.x + w * (place(shown) + 1.5) + 18.;
                             let p = ui.painter_at(area);
-                            let src = &self.p.tracks[self.sel];
+                            let src = &self.p.tracks[shown];
                             for (j, _, key) in
                                 src.routing
                                     .edges()
@@ -514,7 +552,7 @@ impl Studio {
                                     )))
                             {
                                 let end = area.min.x
-                                    + w * (if j == usize::MAX { 0.5 } else { j as f32 + 1.5 })
+                                    + w * (if j == usize::MAX { 0.5 } else { place(j) + 1.5 })
                                     + 18.;
                                 let ink = if key { PAL[3] } else { ac };
                                 let sink = y + 23. + ((end - x).abs() / w).min(9.) * 1.35;
@@ -574,14 +612,12 @@ impl Studio {
         }
         if let Some((dst, kind)) = route {
             if kind == 4 {
-                let mut t = Track::new(Sound::Keys, self.p.tracks[dst].color);
-                t.clips.clear();
-                t.name = format!("Child {}", self.p.tracks.len() + 1);
-                t.level = 1.;
-                t.routing.parent = Some(dst);
-                self.push(t);
-            } else if self.p.route(self.sel, dst, kind) {
+                self.add_child(dst);
+            } else if self.p.route(shown, dst, kind) {
                 self.changed = true;
+            } else if kind == 1 {
+                self.notice =
+                    Some("Subtracks have one level. A track with subtracks stays on top.".into());
             } else {
                 self.notice = Some("Connection blocked to prevent feedback.".into());
             }

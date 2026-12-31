@@ -196,10 +196,44 @@ impl Insert {
             return;
         }
         let Some(live) = &self.live else { return };
-        let Ok(mut plug) = live.try_lock() else {
+        // The window reads a plugin for a moment at a time. Wait that out instead of
+        // dropping the block, but never long enough to miss the deadline.
+        let start = std::time::Instant::now();
+        let mut plug = loop {
+            match live.try_lock() {
+                Ok(plug) => break plug,
+                Err(_) if start.elapsed().as_micros() < 1500 => std::thread::yield_now(),
+                Err(_) => {
+                    self.errors.fetch_add(1, Relaxed);
+                    return;
+                }
+            }
+        };
+        self.automate(&mut plug, pos);
+        for k in 0..2 {
+            for i in 0..N {
+                buf.inputs[k][i] = frames[i][k];
+                buf.outputs[k][i] = 0.;
+            }
+        }
+        if plug.process_audio(buf).is_err() {
+            if plug.isolation_pid().is_none() {
+                self.offline.store(true, Relaxed);
+            }
             self.errors.fetch_add(1, Relaxed);
             return;
-        };
+        }
+        for i in 0..N {
+            for k in 0..2 {
+                let v = buf.outputs[k][i];
+                if v.is_finite() {
+                    frames[i][k] += (v - frames[i][k]) * self.wet
+                }
+            }
+        }
+    }
+    // Send the automation value at this position to the plugin.
+    pub fn automate(&self, plug: &mut Plugin, pos: f32) {
         for (id, _, points) in &self.curves {
             if points.is_empty() {
                 continue;
@@ -222,27 +256,6 @@ impl Insert {
                 .is_err()
             {
                 self.errors.fetch_add(1, Relaxed);
-            }
-        }
-        for k in 0..2 {
-            for i in 0..N {
-                buf.inputs[k][i] = frames[i][k];
-                buf.outputs[k][i] = 0.;
-            }
-        }
-        if plug.process_audio(buf).is_err() {
-            if plug.isolation_pid().is_none() {
-                self.offline.store(true, Relaxed);
-            }
-            self.errors.fetch_add(1, Relaxed);
-            return;
-        }
-        for i in 0..N {
-            for k in 0..2 {
-                let v = buf.outputs[k][i];
-                if v.is_finite() {
-                    frames[i][k] += (v - frames[i][k]) * self.wet
-                }
             }
         }
     }

@@ -168,21 +168,15 @@ impl Studio {
         let ac = self.accent();
         let mut open = self.export;
         let w = 520f32.min(ctx.screen_rect().width() - 60.);
-        Window::new("Export")
-            .id(Id::new("export"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
-            .show(ctx, |ui| {
-                ui.set_width(w);
+        crate::dialogs::Sheet::new("export", icon::EXPORT, "Export")
+            .width(w)
+            .show(ctx, ac, &mut open, |ui| {
                 if self.job.is_some() {
                     self.export_progress(ui, w, ac);
                 } else if self.outcome.is_some() {
                     self.export_done(ui, w, ac);
                 } else {
-                    let tall = (ctx.screen_rect().height() - 150.).max(260.);
+                    let tall = (ctx.screen_rect().height() - 170.).max(240.);
                     ScrollArea::vertical()
                         .max_height(tall)
                         .min_scrolled_height(tall)

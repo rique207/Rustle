@@ -1,0 +1,493 @@
+// Track rules: one level of subtracks, moving content between tracks, and automatic cleanup.
+use super::*;
+use std::collections::BTreeSet;
+
+impl Track {
+    // One recording or imported file that fills its own pattern, as opposed to a playable sampler.
+    pub fn is_audio(&self) -> bool {
+        self.sound == Sound::Sample
+            && self.instrument.is_none()
+            && self.patterns.first().is_some_and(|p| {
+                p.len() == 1 && p[0].at == 0. && (p[0].len - self.size).abs() < 0.001
+            })
+    }
+    // Tracks that make sound from notes. These are the rows of the Channel Rack.
+    pub fn is_channel(&self) -> bool {
+        self.instrument.is_some()
+            || !self.is_audio() && self.clips.iter().any(|c| c.source.is_none())
+    }
+    // A sampler plays the whole sample on every step.
+    pub fn sampler(mut sample: Self) -> Self {
+        sample.size = 16.;
+        sample.patterns = vec![vec![]];
+        sample.clips = vec![Clip::new(0., 16., 0)];
+        sample
+    }
+    // Length of a new note. Samples ring out, everything else lasts one step.
+    pub fn step_len(&self, bpm: f32) -> f32 {
+        if self.sound == Sound::Sample && self.instrument.is_none() && !self.audio.is_empty() {
+            let span = (self.end - self.start).max(0.);
+            (self.audio.len() as f32 * span / self.hz as f32 * bpm / 15.).max(0.25)
+        } else {
+            1.
+        }
+    }
+    // An empty track with the same voice, for content dragged below the last one.
+    pub fn lane_like(&self, number: usize) -> Self {
+        let mut lane = Track::new(
+            if self.sound == Sound::Sample {
+                Sound::Keys
+            } else {
+                self.sound
+            },
+            self.color,
+        );
+        lane.name = format!("Track {number}");
+        lane.level = 1.;
+        lane.clips.clear();
+        lane.patch = self.patch;
+        lane.size = self.size;
+        lane.instrument = self.instrument.as_ref().and_then(|slot| {
+            let mut slot = slot.clone();
+            slot.scope = slot.native()?.insert().scope;
+            slot.curves.clear();
+            Some(slot)
+        });
+        lane
+    }
+    fn bare(&self) -> bool {
+        self.clips.is_empty()
+            && self.instrument.is_none()
+            && self.auto.is_empty()
+            && self.native.lanes.iter().all(|l| l.3.is_empty())
+            && self.inserts.iter().all(|s| s.path.as_os_str().is_empty())
+    }
+}
+impl Project {
+    // The main track that owns this one.
+    pub fn root(&self, mut i: usize) -> usize {
+        while let Some(j) = self.tracks.get(i).and_then(|t| t.routing.parent) {
+            i = j;
+        }
+        i
+    }
+    pub fn has_children(&self, i: usize) -> bool {
+        self.tracks.iter().any(|t| t.routing.parent == Some(i))
+    }
+    // Tracks in display order with their depth. Children of folded tracks are left out.
+    pub fn rows(&self, folded: &BTreeSet<usize>) -> Vec<(usize, usize)> {
+        let n = self.tracks.len();
+        let mut children = vec![vec![]; n + 1];
+        for (i, t) in self.tracks.iter().enumerate() {
+            children[t.routing.parent.unwrap_or(n)].push(i);
+        }
+        let mut stack: Vec<_> = children[n].iter().rev().map(|&i| (i, 0)).collect();
+        let mut rows = Vec::with_capacity(n);
+        while let Some((i, depth)) = stack.pop() {
+            rows.push((i, depth));
+            if !folded.contains(&i) {
+                stack.extend(children[i].iter().rev().map(|&k| (k, depth + 1)));
+            }
+        }
+        rows
+    }
+    fn idle(&self, i: usize) -> bool {
+        self.tracks[i].bare()
+            && !self
+                .tracks
+                .iter()
+                .any(|t| t.routing.edges().any(|(j, _, _)| j == i))
+    }
+}
+impl Studio {
+    // Remove one track and keep every stored index pointing at the same thing.
+    pub fn drop_track(&mut self, gone: usize) {
+        if gone >= self.p.tracks.len() {
+            return;
+        }
+        let map = |i: usize| {
+            if i == usize::MAX {
+                Some(i)
+            } else if i == gone {
+                None
+            } else {
+                Some(i - usize::from(i > gone))
+            }
+        };
+        self.p.tracks.remove(gone);
+        for t in &mut self.p.tracks {
+            t.routing.remap(map);
+        }
+        let fx = &mut self.fx;
+        fx.panels.open = std::mem::take(&mut fx.panels.open)
+            .into_iter()
+            .filter_map(|(i, j)| Some((map(i)?, j)))
+            .collect();
+
+        fx.editing = fx.editing.and_then(|(i, j)| Some((map(i)?, j)));
+        fx.replace = fx.replace.and_then(|(i, j)| Some((map(i)?, j)));
+        fx.loading = fx
+            .loading
+            .take()
+            .and_then(|(i, name, j, rx)| Some((map(i)?, name, j, rx)));
+        let nav = &mut self.nav;
+        nav.folded = nav.folded.iter().filter_map(|&i| map(i)).collect();
+        nav.selected = nav
+            .selected
+            .iter()
+            .filter_map(|&(i, j)| Some((map(i)?, j)))
+            .collect();
+        self.fx.touched = None;
+        nav.auto = nav.auto.and_then(|(i, j, id)| Some((map(i)?, j, id)));
+        nav.reveal = None;
+        nav.gesture = None;
+        nav.drag_home = None;
+        nav.dest = None;
+        nav.moving = None;
+        self.pitch_editor = self.pitch_editor.take().and_then(|mut p| {
+            p.track = map(p.track)?;
+            Some(p)
+        });
+        self.recording_lane = map(self.recording_lane).unwrap_or(0);
+        match map(self.sel) {
+            Some(i) => self.sel = i,
+            None => {
+                let master = self.fx.master;
+                self.select(self.sel.min(self.p.tracks.len().saturating_sub(1)));
+                self.fx.master |= master;
+            }
+        }
+        if self.p.tracks.is_empty() {
+            self.select(0);
+        }
+    }
+    // Delete tracks that lost their last clip. A track that never had content stays, so
+    // "New track" is still useful, and so does one with a synth, effects or automation.
+    pub fn tidy_tracks(&mut self) -> bool {
+        if self.recording() {
+            return false;
+        }
+        let mut changed = false;
+        loop {
+            for i in 0..self.p.tracks.len() {
+                if !self.p.tracks[i].clips.is_empty() || self.p.has_children(i) {
+                    self.p.tracks[i].used = true;
+                }
+            }
+            let Some(i) =
+                (0..self.p.tracks.len()).rfind(|&i| self.p.tracks[i].used && self.p.idle(i))
+            else {
+                return changed;
+            };
+            self.drop_track(i);
+            changed = true;
+        }
+    }
+    // The menu command also removes tracks that were created and never used.
+    pub fn remove_empty_tracks(&mut self) {
+        for t in &mut self.p.tracks {
+            t.used = true;
+        }
+        let before = self.p.tracks.len();
+        if self.tidy_tracks() {
+            self.changed = true;
+        }
+        self.status = match before - self.p.tracks.len() {
+            0 => "No empty tracks".into(),
+            1 => "1 empty track removed".into(),
+            n => format!("{n} empty tracks removed"),
+        };
+    }
+    pub fn add_child(&mut self, i: usize) {
+        let parent = self.p.root(i);
+        let mut t = Track::new(Sound::Keys, self.p.tracks[parent].color);
+        t.clips.clear();
+        t.level = 1.;
+        let count = self
+            .p
+            .tracks
+            .iter()
+            .filter(|t| t.routing.parent == Some(parent))
+            .count();
+        t.name = format!("Subtrack {}", count + 1);
+        t.routing.parent = Some(parent);
+        self.nav.folded.remove(&parent);
+        self.push(t);
+    }
+    // Shift + Up or Down in the Playlist.
+    pub fn shift_clips(&mut self, down: bool) {
+        if self.recording() {
+            return;
+        }
+        let mut ids: Vec<(usize, usize)> = self.nav.selected.iter().copied().collect();
+        if ids.is_empty() {
+            ids.extend(self.clip.map(|j| (self.sel, j)));
+        }
+        ids.retain(|&(i, j)| self.p.tracks.get(i).is_some_and(|t| j < t.clips.len()));
+        if ids.is_empty() {
+            return;
+        }
+        let mut rows: Vec<usize> = self.p.rows(&self.nav.folded).iter().map(|r| r.0).collect();
+        let place = |rows: &[usize], i: usize| rows.iter().position(|&k| k == i);
+        if ids.iter().any(|&(i, _)| place(&rows, i).is_none()) {
+            return;
+        }
+        let edge = if down { rows.len() - 1 } else { 0 };
+        let last = rows[edge];
+        let blocked = ids.iter().filter(|x| x.0 == last).count();
+        if blocked > 0 {
+            if !down || blocked == self.p.tracks[last].clips.len() {
+                self.status = if down {
+                    "Already on the last track".into()
+                } else {
+                    "Already on the first track".into()
+                };
+                return;
+            }
+            let n = self.p.tracks.len();
+            let lane = self.p.tracks[last].lane_like(n + 1);
+            self.p.tracks.push(lane);
+            rows.push(n);
+        }
+        // Empty the destination side first: later moves then only append to it.
+        ids.sort_by_key(|&(i, j)| {
+            let r = place(&rows, i).unwrap();
+            (if down { rows.len() - r } else { r }, usize::MAX - j)
+        });
+        let mut moved = vec![];
+        for (i, j) in ids {
+            let r = place(&rows, i).unwrap();
+            let to = rows[if down { r + 1 } else { r - 1 }];
+            let pat = self.p.tracks[i].clips[j].pat;
+            if let Some(k) = self.p.move_clip(i, j, to) {
+                self.p.tracks[i].release_pattern(pat);
+                moved.push((to, k));
+            }
+        }
+        moved.sort();
+        let Some(&(to, k)) = moved.first() else {
+            return;
+        };
+        self.select(to);
+        if moved.len() == 1 {
+            self.clip = Some(k);
+            self.pat = self.p.tracks[to].clips[k].pat;
+        } else {
+            self.nav.selected = moved.into_iter().collect();
+        }
+        self.changed = true;
+    }
+    // Shift + Up or Down in the Piano Roll. Pitch and timing stay the same.
+    pub fn shift_notes(&mut self, down: bool) {
+        let src = self.sel;
+        let pat = self.pat;
+        let ids: Vec<usize> = self.nav.note_ids.iter().copied().collect();
+        if ids.is_empty() || self.recording() {
+            return;
+        }
+        let rows: Vec<usize> = self.p.rows(&self.nav.folded).iter().map(|r| r.0).collect();
+        let Some(r) = rows.iter().position(|&i| i == src) else {
+            return;
+        };
+        let fits = |i: &usize| {
+            let t = &self.p.tracks[*i];
+            t.sound != Sound::Sample || t.is_channel()
+        };
+        let target = if down {
+            rows[r + 1..].iter().copied().find(fits)
+        } else {
+            rows[..r].iter().rev().copied().find(fits)
+        };
+        let all = ids.len() == self.p.tracks[src].patterns[pat].len();
+        let dst = match target {
+            Some(i) => i,
+            None if down && !all => {
+                let n = self.p.tracks.len();
+                let mut lane = self.p.tracks[src].lane_like(n + 1);
+                lane.name = format!("{} {}", self.p.tracks[src].name, n + 1);
+                self.p.tracks.push(lane);
+                n
+            }
+            None => {
+                self.status = "No instrument track in that direction".into();
+                return;
+            }
+        };
+        let t = &mut self.p.tracks[src];
+        let mut notes: Vec<Note> = ids.iter().rev().map(|&j| t.patterns[pat].remove(j)).collect();
+        notes.reverse();
+        let size = t.size;
+        let mut places: Vec<Clip> = t
+            .clips
+            .iter()
+            .filter(|c| c.pat == pat && c.source.is_none())
+            .cloned()
+            .collect();
+        if all {
+            // Nothing is left to play, so the empty clips go too.
+            t.clips.retain(|c| c.pat != pat || c.source.is_some());
+        }
+        if places.is_empty() {
+            places.push(Clip::new(0., size, pat));
+        }
+        let d = &mut self.p.tracks[dst];
+        let same = |a: &Clip, b: &Clip| {
+            a.source.is_none()
+                && (a.at - b.at).abs() < 0.001
+                && (a.offset - b.offset).abs() < 0.001
+                && (a.len - b.len).abs() < 0.001
+        };
+        let found: Vec<Option<usize>> = places
+            .iter()
+            .map(|c| d.clips.iter().find(|x| same(x, c)).map(|x| x.pat))
+            .collect();
+        let shared = found[0].filter(|p| {
+            found.iter().all(|x| x == &Some(*p))
+                && d.clips.iter().filter(|c| c.pat == *p).count() == places.len()
+        });
+        let to = shared.unwrap_or_else(|| {
+            // Reuse the first pattern of a track that has never been written to.
+            let blank = d.clips.is_empty() && d.patterns.len() == 1 && d.patterns[0].is_empty();
+            if !blank {
+                d.patterns.push(vec![]);
+            }
+            let p = d.patterns.len() - 1;
+            for c in &places {
+                d.clips.push(Clip { pat: p, ..c.clone() });
+            }
+            p
+        });
+        d.size = d.size.max(size);
+        let first = d.patterns[to].len();
+        let count = notes.len();
+        d.patterns[to].extend(notes);
+        self.select(dst);
+        self.pat = to;
+        self.clip = self.p.tracks[dst].clips.iter().position(|c| c.pat == to);
+        self.nav.note_ids = (first..first + count).collect();
+        self.note = Some(first);
+        self.nav.piano = true;
+        self.changed = true;
+        self.status = format!("Notes moved to {}", self.p.tracks[dst].name);
+    }
+}
+impl Track {
+    // Moving a clip away takes its pattern along, unless another clip still plays it.
+    fn release_pattern(&mut self, pat: usize) {
+        if self.patterns.len() > 1
+            && pat + 1 == self.patterns.len()
+            && !self.clips.iter().any(|c| c.pat == pat)
+        {
+            self.patterns.pop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn studio(tracks: Vec<Track>) -> Studio {
+        let mut s = Studio::new(None);
+        s.a = None;
+        s.p.tracks = tracks;
+        s
+    }
+    fn voice(name: &str, key: u8) -> Track {
+        let mut t = Track::new(Sound::Keys, 0);
+        t.name = name.into();
+        t.patterns[0].push(Note::new(0., key));
+        t
+    }
+    #[test]
+    fn clips_move_between_tracks_and_back() {
+        let mut s = studio(vec![voice("A", 60), voice("B", 62)]);
+        s.p.tracks[0].clips.push(Clip::new(16., 16., 0));
+        s.nav.selected = [(0, 0), (1, 0)].into();
+        // The lower one would leave its track empty: nothing below it to use.
+        s.shift_clips(true);
+        assert_eq!(s.p.tracks.len(), 2);
+        s.p.tracks[1].clips.push(Clip::new(32., 16., 0));
+        s.nav.selected = [(0, 0), (1, 0)].into();
+        s.shift_clips(true);
+        assert_eq!(
+            s.p.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(),
+            [1, 2, 1]
+        );
+        let c = &s.p.tracks[2].clips[0];
+        assert_eq!(s.p.tracks[2].patterns[c.pat][0].key, 62);
+        assert_eq!(s.nav.selected.len(), 2);
+        s.shift_clips(false);
+        assert!(s.tidy_tracks());
+        assert_eq!(s.p.tracks.len(), 2);
+        let c = s.p.tracks[1].clips.last().unwrap();
+        assert_eq!(s.p.tracks[1].patterns[c.pat][0].key, 62);
+        assert_eq!(s.p.tracks[0].clips.len(), 2);
+        s.p.validate().unwrap();
+    }
+    #[test]
+    fn notes_keep_pitch_when_they_change_track() {
+        let mut s = studio(vec![voice("A", 60), voice("B", 72)]);
+        s.p.tracks[0].patterns[0].push(Note::new(4., 67));
+        s.tab = 1;
+        s.nav.piano = true;
+        s.nav.note_ids = [1].into();
+        s.shift_notes(true);
+        assert_eq!(s.sel, 1);
+        assert_eq!(s.p.tracks[0].patterns[0].len(), 1);
+        // Both clips cover the same bar, so the notes join it.
+        assert_eq!(s.p.tracks[1].clips.len(), 1);
+        let n = s.p.tracks[1].patterns[0][1];
+        assert_eq!((n.at, n.key), (4., 67));
+        s.shift_notes(false);
+        assert_eq!(s.sel, 0);
+        assert_eq!(s.p.tracks[0].patterns[0][1].key, 67);
+        assert_eq!(s.p.tracks[1].patterns[0].len(), 1);
+        s.p.validate().unwrap();
+    }
+    #[test]
+    fn only_tracks_that_lost_their_content_disappear() {
+        let mut s = studio(vec![voice("A", 60), voice("B", 60), voice("C", 60)]);
+        s.empty_track();
+        assert!(!s.tidy_tracks());
+        assert_eq!(s.p.tracks.len(), 4);
+        s.p.tracks[1].clips.clear();
+        s.p.tracks[2].routing.sends.push((0, 0.5, false));
+        s.sel = 2;
+        assert!(s.tidy_tracks());
+        assert_eq!(s.p.tracks.len(), 3);
+        assert_eq!(s.p.tracks[s.sel].name, "C");
+        // A send target keeps its track, and a synth keeps its settings.
+        s.p.tracks[0].clips.clear();
+        assert!(!s.tidy_tracks());
+        s.p.tracks[1].routing.sends.clear();
+        s.p.tracks[0].instrument = Some(crate::native::Kind::Flux.insert());
+        assert!(!s.tidy_tracks());
+        s.remove_empty_tracks();
+        assert_eq!(s.p.tracks.len(), 2);
+    }
+    #[test]
+    fn subtracks_have_one_level() {
+        let mut s = studio(vec![voice("A", 60), voice("B", 60), voice("C", 60)]);
+        s.add_child(0);
+        s.add_child(3);
+        assert_eq!(s.p.tracks[4].routing.parent, Some(0));
+        s.sel = 4;
+        s.new_take();
+        assert_eq!(s.p.tracks[5].routing.parent, Some(0));
+        assert!(!s.p.route(1, 3, 1), "a subtrack holds no subtrack");
+        assert!(!s.p.route(0, 1, 1), "a track with subtracks stays on top");
+        assert!(s.p.route(2, 1, 1));
+        assert_eq!(
+            s.p.rows(&[0].into()).iter().map(|r| r.0).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+    }
+    #[test]
+    fn sampler_steps_ring_out() {
+        let mut t = Track::sample("Hit".into(), vec![[0.5; 2]; 24000], 48000, 120., 0.);
+        assert!(t.is_audio() && !t.is_channel());
+        t = Track::sampler(t);
+        assert!(!t.is_audio() && t.is_channel());
+        assert_eq!(t.step_len(120.), 4.);
+    }
+}

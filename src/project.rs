@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Arc};
 pub type Result<T> = std::result::Result<T, String>;
 pub type Frame = [f32; 2];
+const SYNTH_LANE: &str = "\u{1}synth/";
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
 pub enum Sound {
     Kick,
@@ -97,6 +98,9 @@ pub struct Track {
     pub instrument: Option<crate::host::Insert>,
     #[serde(skip)]
     pub routing: Routing,
+    // Has held a clip in this session, so losing the last one may remove the track.
+    #[serde(skip)]
+    pub used: bool,
     pub name: String,
     pub sound: Sound,
     pub color: usize,
@@ -138,6 +142,7 @@ impl Track {
         Self {
             name: format!("{s:?}"),
             routing: Default::default(),
+            used: false,
             native: Default::default(),
             instrument: None,
             sound: s,
@@ -369,7 +374,16 @@ impl Project {
             .tracks
             .iter()
             .chain(std::iter::once(&self.bus))
-            .map(|t| &t.native)
+            .map(|t| {
+                // Synth automation rides along as named lanes. Older versions skip them.
+                let mut native = t.native.clone();
+                for (id, name, points) in t.instrument.iter().flat_map(|s| &s.curves) {
+                    native
+                        .lanes
+                        .push((format!("{SYNTH_LANE}{id}/{name}"), 0., 1., points.clone()));
+                }
+                native
+            })
             .collect::<Vec<_>>();
         bincode::serialize_into(&mut w, &meta).map_err(err)?;
         let curves = self
@@ -508,6 +522,21 @@ impl Project {
                     t.instrument = slot;
                 }
             }
+            for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
+                let lanes = std::mem::take(&mut t.native.lanes);
+                for lane in lanes {
+                    let Some(rest) = lane.0.strip_prefix(SYNTH_LANE) else {
+                        t.native.lanes.push(lane);
+                        continue;
+                    };
+                    if let (Some((id, name)), Some(slot)) = (rest.split_once('/'), &mut t.instrument)
+                    {
+                        if let Ok(id) = id.parse() {
+                            slot.curves.push((id, name.into(), lane.3));
+                        }
+                    }
+                }
+            }
             let mut iter = curves.into_iter();
             for slot in p
                 .tracks
@@ -526,7 +555,7 @@ impl Project {
         Ok(p)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if !(1..=4096).contains(&self.bars)
             || !(20.0..=400.0).contains(&self.bpm)
             || !self.master.is_finite()
@@ -820,10 +849,11 @@ impl Project {
         let size = track.size;
         p.bars = (size / 16.).ceil().max(1.) as usize;
         for (i, t) in p.tracks.iter_mut().enumerate() {
-            let j = if i == index { pat } else { 0 };
+            // Every channel plays its own version of the pattern, like the Channel Rack shows it.
+            let plays = i == index || t.is_channel() && pat < t.patterns.len();
             t.clips.clear();
-            if i == index || t.sound != Sound::Sample {
-                t.clips.push(Clip::new(0., t.size, j))
+            if plays {
+                t.clips.push(Clip::new(0., t.size, pat))
             }
             t.auto.clear();
         }
@@ -870,7 +900,11 @@ impl Project {
                 if !slot.loaded() {
                     return Err(format!("Missing instrument: {}", slot.name));
                 }
+                let curves = std::mem::take(&mut slot.curves);
+                let baseline = std::mem::take(&mut slot.baseline);
                 *slot = crate::host::Insert::load_role(&slot.path, hz, &slot.data, true)?;
+                slot.curves = curves;
+                slot.baseline.extend(baseline);
             }
             if t.bypass || t.mute {
                 continue;
@@ -883,11 +917,13 @@ impl Project {
                     // Built-in effects keep their settings and start clean in the new engine.
                     continue;
                 }
+                let baseline = slot.baseline.clone();
                 let curves = slot.curves.clone();
                 let wet = slot.wet;
                 *slot = crate::host::Insert::load(&slot.path, hz, &slot.data)?;
                 slot.wet = wet;
                 slot.curves = curves;
+                slot.baseline.extend(baseline);
             }
         }
         Ok(p)
@@ -1002,6 +1038,17 @@ impl Project {
         if src >= self.tracks.len() || src == dst {
             return false;
         }
+        // One level only: a subtrack never holds another subtrack.
+        if kind == 1
+            && dst != usize::MAX
+            && (self.has_children(src)
+                || self
+                    .tracks
+                    .get(dst)
+                    .is_none_or(|t| t.routing.parent.is_some()))
+        {
+            return false;
+        }
         let old = self.tracks[src].routing.clone();
         let r = &mut self.tracks[src].routing;
         r.sends.retain(|e| e.0 != dst);
@@ -1034,7 +1081,9 @@ impl Project {
             c.source = Some(t.sample_source(c.pat));
         }
         let notes = t.patterns[c.pat].clone();
+        t.used = true;
         let t = &mut self.tracks[dst];
+        t.used = true;
         c.pat = t.patterns.len();
         t.patterns.push(notes);
         t.clips.push(c);

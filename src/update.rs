@@ -48,12 +48,14 @@ pub fn verify(version: &str, data: &[u8], sig: &[u8]) -> Result<()> {
     key.verify_strict(&msg, &Signature::from_slice(sig).map_err(err)?)
         .map_err(|_| "Signature rejected".into())
 }
-pub fn check() -> Result<Option<(String, PathBuf)>> {
+// A verified installer: version, file and release notes.
+pub type Ready = (String, PathBuf, String);
+pub fn check() -> Result<Option<Ready>> {
     // Keep preview installations separate. Stable installers target the main profile.
     if VERSION.contains('-'){return Ok(None)}
     check_from(VERSION)
 }
-fn check_from(current: &str) -> Result<Option<(String, PathBuf)>> {
+fn check_from(current: &str) -> Result<Option<Ready>> {
     let json: serde_json::Value = serde_json::from_slice(&get(
         "https://api.github.com/repos/rique207/Rustle/releases/latest",
     )?)
@@ -74,7 +76,8 @@ fn check_from(current: &str) -> Result<Option<(String, PathBuf)>> {
     let path = home().join(format!("Setup-{version}.exe"));
     fs::write(&path, data).map_err(err)?;
     fs::write(path.with_extension("sig"), sig).map_err(err)?;
-    Ok(Some((version.into(), path)))
+    let notes = json["body"].as_str().unwrap_or_default().to_owned();
+    Ok(Some((version.into(), path, notes)))
 }
 pub fn install(v: &str, path: &PathBuf) -> Result<()> {
     verify(
@@ -98,7 +101,7 @@ fn reject() {
 #[test]
 #[ignore = "Requires a published GitHub release"]
 fn github_release() {
-    let (v, path) = check_from("0.0.0").unwrap().unwrap();
+    let (v, path, _) = check_from("0.0.0").unwrap().unwrap();
     assert_eq!(v, VERSION);
     let mut bytes = fs::read(&path).unwrap();
     let signature = fs::read(path.with_extension("sig")).unwrap();

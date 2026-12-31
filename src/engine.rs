@@ -44,6 +44,9 @@ pub struct Engine {
     sr: f64,
     step: f64,
     pub len: u64,
+    // Set while the master volume has an automation clip.
+    fader: bool,
+    gain: [f32; 2],
 }
 impl Engine {
     pub fn new(p: &Project, hz: u32) -> Self {
@@ -178,8 +181,18 @@ impl Engine {
                 }
             })
             .collect();
+        let mut master = p.bus.clone();
+        // Outside its automation clip the master returns to the fader.
+        master.level = p.master;
         Self {
-            bus: Fx::new(&p.bus, hz as f32, p.bpm),
+            fader: p
+                .bus
+                .native
+                .lanes
+                .iter()
+                .any(|l| l.0 == "Volume" && !l.3.is_empty()),
+            gain: [p.master; 2],
+            bus: Fx::new(&master, hz as f32, p.bpm),
             bus_units: units(&p.bus),
             latency: latency
                 + if p.bus.bypass {
@@ -346,6 +359,7 @@ impl Engine {
                                 inst.errors.fetch_add(1, Relaxed);
                             }
                         }
+                        inst.automate(&mut plug, (frame as f64 / self.step) as f32);
                         for ch in &mut self.buf.inputs {
                             ch.fill(0.)
                         }
@@ -459,6 +473,14 @@ impl Engine {
                 l.peak.fetch_max(peak.to_bits(), Relaxed);
             }
             let t = &mut self.p.bus;
+            if self.fader {
+                // The master fader glides across each block while its automation plays.
+                let mut at = |frame: u64| {
+                    self.bus.automate(t, (frame as f64 / self.step) as f32);
+                    t.level
+                };
+                self.gain = [at(frame), at(frame + N as u64)];
+            }
             self.bus.automate(t, (frame as f64 / self.step) as f32);
             for frame in &mut self.cache {
                 *frame = self.bus.apply(t, *frame)
@@ -486,7 +508,13 @@ impl Engine {
                 y[1] += tick
             }
         }
-        y.map(|v| (v * self.p.master).clamp(-1., 1.))
+        let gain = if self.fader {
+            let u = (frame - self.at) as f32 / N as f32;
+            self.gain[0] + (self.gain[1] - self.gain[0]) * u
+        } else {
+            self.p.master
+        };
+        y.map(|v| (v * gain).clamp(-1., 1.))
     }
 }
 #[derive(Default)]

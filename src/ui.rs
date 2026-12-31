@@ -270,7 +270,8 @@ impl Studio {
             if width>860.{ui.painter().text(pos2(mid,y),Align2::CENTER_CENTER,heading,FontId::proportional(15.),ui.visuals().text_color());}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
               ui.add_space(10.);
-              if ui.key_button(if self.ready.is_some(){"Update available"}else{"Updates"}).clicked(){self.settings=true;self.config_tab=2;if self.ready.is_none(){self.check_update()}}
+              let update=match &self.ready{Some((v,..))=>RichText::new(format!("{}  Update to {v}",icon::DOWNLOAD_SIMPLE)).color(ac).strong(),None=>RichText::new("Updates")};
+              if ui.key_button(update).clicked(){self.open_updates()}
               if ui.key_button(format!("{}  Notes",icon::NOTE_PENCIL)).clicked(){self.notepad=!self.notepad;}
               if ui.key_button(format!("{}  Plugins",icon::PLUG)).clicked(){self.plugins=true;}
             });
@@ -660,466 +661,12 @@ impl Studio {
             self.open_panel(i, crate::panels::SYNTH);
         }
     }
-
-    pub fn dialogs(&mut self, ctx: &Context) {
-        let mut open = self.settings;
-        Window::new("Settings")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
-            .show(ctx, |ui| {
-                let width=(ctx.screen_rect().width()-64.).clamp(500.,760.);
-                let height=(ctx.screen_rect().height()-110.).clamp(300.,530.);
-                ui.set_min_size(vec2(width,height));
-                ui.horizontal_top(|ui|{
-                    ui.vertical(|ui|{
-                        ui.set_width(138.);
-                        ui.add_space(8.);
-                        let ac=PAL[self.prefs.accent%8];
-                        use egui_phosphor::regular as icon;
-                        for (i,glyph,name) in [(0,icon::SPEAKER_HIGH,"Audio"),(3,icon::PIANO_KEYS,"MIDI"),(5,icon::FOLDER,"Files & plug-ins"),(1,icon::PALETTE,"Appearance"),(2,icon::ARROWS_CLOCKWISE,"Updates")]{
-                            let (r,b)=ui.allocate_exact_size(vec2(134.,34.),Sense::click());
-                            let t=ctx.animate_bool_with_time(b.id,self.config_tab==i,0.15);
-                            let hot=ctx.animate_bool_with_time(b.id.with(1),b.hovered(),0.12);
-                            let p=ui.painter();
-                            p.rect_filled(r,6,ac.gamma_multiply(0.18*t+0.07*hot));
-                            p.rect_filled(Rect::from_center_size(r.left_center()+vec2(2.,0.),vec2(3.,18.*t)),2,ac);
-                            let ink=ui.visuals().text_color();
-                            p.text(r.left_center()+vec2(21.,0.),Align2::CENTER_CENTER,glyph,FontId::proportional(16.),if t>0.5{ac}else{sub(ui)});
-                            p.text(r.left_center()+vec2(37.,0.),Align2::LEFT_CENTER,name,FontId::proportional(13.),ink);
-                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.config_tab=i}
-                        }
-                        ui.add_space(20.);
-                        ui.weak(format!("Rustle {}",update::VERSION));
-                    });
-                    ui.separator();
-                    ui.vertical(|ui|{
-                        ui.set_width(width-175.);
-                        ScrollArea::vertical().id_salt(("settings",self.config_tab)).max_height(height).show(ui,|ui|{
-                        ui.add_space(10.);
-                        ui.spacing_mut().item_spacing.y=9.;
-                        if matches!(self.config_tab,4|5){
-                            ui.heading("Files & plug-ins");
-                            ui.label("Effects and VST3 plug-ins");
-                            if ui.key_button("Browse and scan plug-ins").clicked(){self.plugins=true;}
-                            ui.separator();
-                            ui.label("Sample folder");
-                            ui.label(self.prefs.folder.display().to_string());
-                            if ui.key_button("Choose folder").clicked(){
-                                if let Some(dir)=FileDialog::new().pick_folder(){self.prefs.folder=dir;self.refresh();}
-                            }
-                            ui.separator();
-                            ui.label("Converter for MP3 and video (FFmpeg)");
-                            if self.prefs.ffmpeg.is_file(){ui.label(self.prefs.ffmpeg.display().to_string());}
-                            else if video::backend().is_file(){ui.label("Managed FFmpeg installed");}
-                            else{ui.weak("Downloaded and verified on first use.");}
-                            ui.horizontal(|ui|{
-                                if ui.key_button("Select FFmpeg").clicked(){
-                                    if let Some(file)=FileDialog::new().add_filter("FFmpeg",&["exe"]).pick_file(){self.prefs.ffmpeg=file;}
-                                }
-                                if ui.key_button("Use managed version").clicked(){self.prefs.ffmpeg=PathBuf::new();}
-                            });
-                            return;
-                        }
-
-                if self.config_tab == 3 {
-                    ui.heading("MIDI inputs");
-                    ui.label("Connected keyboards and controllers");
-                    for name in &self.midi.names {
-                        ui.label(name);
-                    }
-                    if self.midi.names.is_empty() {
-                        ui.weak("No MIDI devices available.");
-                    }
-                    ui.checkbox(&mut self.midi.record, "Record notes during playback");
-                    return;
-                }
-                if self.config_tab == 0 {
-                    ui.heading("Audio interface");
-                    ui.horizontal(|ui|{
-                        let prev=self.audio_draft.0;
-                        ComboBox::from_id_salt("driver")
-                            .width(220.)
-                            .selected_text(driver::NAMES[prev])
-                            .show_ui(ui,|ui|{
-                                for (i,name) in driver::NAMES.iter().enumerate(){
-                                    ui.choice(&mut self.audio_draft.0,i,*name);
-                                }
-                            });
-                        if ui.key_button("Refresh devices").clicked() || prev!=self.audio_draft.0 {
-                            let backend=self.audio_draft.0;
-                            if prev!=backend{self.audio_draft=(backend,String::new(),String::new(),0)}
-                            self.inputs=driver::devices(backend,true).unwrap_or_default();
-                            self.outputs=driver::devices(backend,false).unwrap_or_else(|e|{self.status=e;vec![]});
-                            if backend!=4 && self.outputs.is_empty(){self.status="No compatible outputs. Check your driver and PortAudio installation.".into()}
-                            else{self.status="Select your devices, then apply.".into()}
-                        }
-                    });
-                    if let Some(a)=&self.a{
-                        ui.colored_label(self.accent(),format!("{}   ·   {}   ·   {} Hz",driver::NAMES[self.prefs.driver],a.name,a.hz));
-                        let frames=a.state.block_frames.load(Relaxed);
-                        if frames>0{
-                            let ms=frames as f32*1000./a.hz as f32;
-                            ui.weak(format!("{frames} frames   /   {ms:.2} ms per block   /   {:.2} ms render",a.state.render_us.load(Relaxed) as f32/1000.))
-                                .on_hover_text("Processing time for the last block. Hardware and round-trip latency are not included.");
-                            let late=a.state.overruns.load(Relaxed);let xruns=a.state.xruns.load(Relaxed);
-                            if late>0||xruns>0{ui.colored_label(Color32::from_rgb(235,165,86),format!("{late} late blocks   ·   {xruns} stream dropouts. Try a larger buffer."));}
-                        }
-                    }
-                    if self.audio_draft.0==4 {
-                        ui.weak("Silent transport. No hardware input or output.");
-                    }else{
-                        if self.audio_draft.0==1{ui.weak("Requires optional ASIO-enabled PortAudio. Use one device for both directions.");}
-                        if self.audio_draft.0==0{ui.weak("Choose a playback device as input to record system audio. Keep monitoring off.");}
-                        for (label,v,list,empty) in [
-                            ("Output",&mut self.audio_draft.1,&self.outputs,"Default"),
-                            ("Input",&mut self.audio_draft.2,&self.inputs,if self.audio_draft.0==0{"Default"}else{"Off"}),
-                        ]{
-                            ComboBox::from_label(label).width(340.)
-                                .selected_text(if v.is_empty(){empty}else{v.as_str()})
-                                .show_ui(ui,|ui|{
-                                    ui.choice(v,String::new(),empty);
-                                    for d in list{ui.choice(v,d.clone(),d);}
-                                });
-                        }
-                    }
-                    ComboBox::from_label("Requested buffer")
-                        .selected_text(if self.audio_draft.3 == 0 {
-                            "Automatic".into()
-                        } else {
-                            format!("{}", self.audio_draft.3)
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in [0, 32, 64, 128, 256, 512, 1024, 2048] {
-                                ui.choice(
-                                    &mut self.audio_draft.3,
-                                    n,
-                                    if n == 0 {
-                                        "Automatic".into()
-                                    } else {
-                                        format!("{n}")
-                                    },
-                                );
-                            }
-                        });
-                    ui.add_space(8.);
-                    ui.label(RichText::new("Recording").size(15.).strong());
-                    ui.checkbox(&mut self.prefs.stereo, "Record stereo");
-                    if ui
-                        .checkbox(
-                            &mut self.prefs.monitor,
-                            "Monitor while recording · Use headphones",
-                        )
-                        .changed()
-                    {
-                        if let Some(a) = &self.a {
-                            a.state.monitor.store(self.prefs.monitor, Relaxed)
-                        }
-                    }
-                    ui.checkbox(
-                        &mut self.prefs.wet,
-                        "Monitor through selected track effects",
-                    );
-                    ui.checkbox(&mut self.prefs.print, "Print track effects while recording");
-                    ui.add(
-                        Slider::new(&mut self.prefs.compensation, 0.0..=250.)
-                            .suffix(" ms")
-                            .text("Advance recording"),
-                    )
-                    .on_hover_text("Raise this if recordings land late");
-                    if ui
-                        .enabled_button(!self.recording(), Button::new("Apply audio settings"))
-                        .clicked()
-                    {
-                        let (driver,out,input,buf)=self.audio_draft.clone();
-
-                        let exclusive=self.prefs.driver==1;
-                        if exclusive{self.a=None;}
-                        match Audio::configured(&self.p,driver,&out,&input,buf){
-                            Ok(a)=>{
-                                a.state.monitor.store(self.prefs.monitor,Relaxed);
-                                a.state.seek.store((self.head*15.*a.hz as f32/self.p.bpm) as u64+1,Relaxed);
-                                self.a=Some(a);
-                                self.prefs.driver=driver;
-                                self.prefs.output=out;self.prefs.input=input;self.prefs.buf=buf;
-                                self.status="Audio settings applied".into();
-                                self.persist();
-                            }
-                            Err(e)=>{
-                                self.status=e;
-                                if exclusive{
-                                    self.a=Audio::configured(&self.p,self.prefs.driver,&self.prefs.output,&self.prefs.input,self.prefs.buf).ok();
-                                }
-                            }
-                        }
-                    }
-                    ui.label(&self.status);
-                    ui.separator();
-                } else if self.config_tab == 1 {
-                    ui.heading("Appearance");
-                    ui.add_space(4.);
-                    ui.horizontal(|ui| {
-                        for (i, (name, back, dark)) in [
-                            ("Graphite", rgb(40, 45, 52), rgb(24, 27, 32)),
-                            ("Charcoal", rgb(23, 23, 23), rgb(10, 10, 10)),
-                            ("Plum", rgb(39, 31, 45), rgb(22, 16, 30)),
-                            ("Light", rgb(240, 241, 243), rgb(214, 217, 223)),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let on = if i == 3 {
-                                self.prefs.light
-                            } else {
-                                !self.prefs.light && self.prefs.theme == i
-                            };
-                            let (r, b) = ui.allocate_exact_size(vec2(124., 96.), Sense::click());
-                            let t = ctx.animate_bool_with_time(b.id, on, 0.16);
-                            let ac = PAL[self.prefs.accent % 8];
-                            let p = ui.painter();
-                            let s = Rect::from_min_size(r.min, vec2(124., 72.));
-                            p.rect_filled(s, 8, back);
-                            p.rect_filled(
-                                Rect::from_min_max(s.min + vec2(30., 14.), s.max - vec2(8., 8.)),
-                                4,
-                                dark,
-                            );
-                            for (k, w) in [48., 66., 34.].into_iter().enumerate() {
-                                p.rect_filled(
-                                    Rect::from_min_size(
-                                        s.min + vec2(36. + k as f32 * 5., 21. + k as f32 * 13.),
-                                        vec2(w, 9.),
-                                    ),
-                                    2,
-                                    if k == 0 { ac } else { PAL[k * 3 + 1] },
-                                );
-                            }
-                            p.rect_stroke(
-                                s,
-                                8,
-                                (
-                                    1. + t,
-                                    ac.gamma_multiply(if b.hovered() { 0.5_f32.max(t) } else { t }),
-                                ),
-                                StrokeKind::Outside,
-                            );
-                            p.text(
-                                r.center_bottom(),
-                                Align2::CENTER_BOTTOM,
-                                name,
-                                FontId::proportional(13.),
-                                ui.visuals().text_color(),
-                            );
-                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                self.prefs.light = i == 3;
-                                self.prefs.theme = i
-                            }
-                        }
-                    });
-                    ui.add_space(8.);
-                    ui.label("Accent color");
-                    ui.horizontal(|ui| {
-                        for (i, c) in PAL.iter().enumerate() {
-                            let (r, b) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
-                            let on = self.prefs.accent % 8 == i;
-                            let t = ctx.animate_bool_with_time(b.id, on || b.hovered(), 0.14);
-                            ui.painter().circle_filled(r.center(), 9.5 + 1.5 * t, *c);
-                            if on {
-                                ui.painter()
-                                    .circle_stroke(r.center(), 11. + 3. * t, (1.8, *c));
-                            }
-                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                self.prefs.accent = i
-                            }
-                        }
-                    });
-                    ui.add_space(8.);
-                    let mut zoom = ctx.zoom_factor() / 0.9;
-                    if ui
-                        .add(
-                            Slider::new(&mut zoom, 0.84..=1.66)
-                                .fixed_decimals(2)
-                                .text("Interface size"),
-                        )
-                        .changed()
-                    {
-                        self.prefs.scale = zoom * 0.9;
-                        ctx.set_zoom_factor(self.prefs.scale)
-                    }
-                    ui.separator();
-                } else {
-                    ui.heading("Updates");
-                    ui.weak(format!("Installed  /  Rustle {}", update::VERSION));
-                    ui.label(&self.upmsg);
-                    ui.checkbox(&mut self.prefs.manual, "Ask before installing updates");
-                    if ui.button("Check for updates").clicked() { self.check_update(); }
-                    ui.hyperlink_to("Read release notes", "https://github.com/rique207/Rustle/releases");
-                }
-                        });
-                    });
-                });
-            });
-        if !open && self.settings {
-            self.persist()
-        }
-        self.settings = open;
-        self.fx_dialogs(ctx);
-        Window::new("Keyboard shortcuts")
-            .open(&mut self.nav.guide)
-            .resizable(false)
-            .collapsible(false)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
-            .show(ctx, |ui| {
-                ui.set_max_width(700.);
-                let half = [
-                    [
-                        (
-                            "Playback",
-                            &[
-                                ("Space", "Play or stop"),
-                                ("Ctrl R", "Record"),
-                                ("Ctrl L", "Pattern or song"),
-                            ][..],
-                        ),
-                        (
-                            "Windows",
-                            &[
-                                ("F5", "Playlist only"),
-                                ("F6", "Channel Rack"),
-                                ("F7", "Piano Roll"),
-                                ("F8", "Add effect"),
-                                ("F9", "Mixer"),
-                                ("Ctrl E", "Export"),
-                            ],
-                        ),
-                        (
-                            "Tools",
-                            &[
-                                ("P  B", "Draw, paint"),
-                                ("C  D", "Slice, delete"),
-                                ("E  S", "Select, slip"),
-                                ("T  Z  Y", "Mute, zoom, play"),
-                            ],
-                        ),
-                    ],
-                    [
-                        (
-                            "Moving around",
-                            &[
-                                ("Ctrl + wheel", "Zoom"),
-                                ("Shift + wheel", "Scroll sideways, reorder tracks"),
-                                ("Middle drag", "Move the view"),
-                                ("Right drag", "Mark a range to loop or export"),
-                                ("Right-click ruler", "Clear the range"),
-                            ],
-                        ),
-                        (
-                            "Clips",
-                            &[
-                                ("Ctrl + drag", "Select several"),
-                                ("Ctrl B", "Duplicate"),
-                                ("Insert", "Split at cursor"),
-                                ("Alt + drag", "Move freely"),
-                                ("Top corners", "Fade in and out"),
-                                ("Bottom handle", "Clip volume"),
-                            ],
-                        ),
-                        (
-                            "Tracks",
-                            &[
-                                ("F2", "Name and color"),
-                                ("Alt + arrows", "Reorder"),
-                                ("Del", "Remove selected track"),
-                                ("Mixer arrow", "Send, right-click for more"),
-                            ],
-                        ),
-                    ],
-                ];
-                let tall = (ctx.screen_rect().height() - 130.).max(260.);
-                ScrollArea::vertical()
-                    .max_height(tall)
-                    .min_scrolled_height(tall)
-                    .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        for side in half {
-                            ui.vertical(|ui| {
-                                ui.set_width(335.);
-                                for (title, rows) in side {
-                                    ui.add_space(8.);
-                                    ui.label(RichText::new(title).size(15.).strong());
-                                    for (key, text) in rows {
-                                        ui.horizontal(|ui| {
-                                            let (r, _) = ui
-                                                .allocate_exact_size(vec2(122., 23.), Sense::hover());
-                                            ui.painter().rect_filled(
-                                                r,
-                                                5,
-                                                ui.visuals().extreme_bg_color,
-                                            );
-                                            ui.painter().text(
-                                                r.center(),
-                                                Align2::CENTER_CENTER,
-                                                *key,
-                                                FontId::proportional(12.),
-                                                ui.visuals().text_color(),
-                                            );
-                                            ui.label(*text);
-                                        });
-                                    }
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(8.);
-                });
-            });
-
-        self.export_window(ctx);
-        if let Some((v, x)) = self.ready.clone() {
-            let safe = self.saving.is_none()
-                && !self.dirty
-                && !self.playing()
-                && !self.recording()
-                && self.job.is_none()
-                && !self.changed;
-            if !safe {
-                self.when = Instant::now()
-            }
-            let left = 30u64.saturating_sub(self.when.elapsed().as_secs());
-            Window::new(format!("Rustle {v} available")).show(ctx, |ui| {
-                if !safe {
-                    ui.label("Save and stop playback to update.");
-                } else if !self.prefs.manual {
-                    ui.label(format!("Restarting automatically in {left} s"));
-                }
-                if ui.enabled_button(safe, Button::new("Update now")).clicked()
-                    || safe && !self.prefs.manual && left == 0
-                {
-                    self.persist();
-                    match update::install(&v, &x) {
-                        Ok(()) => {
-                            self.exit = true;
-                            ctx.send_viewport_cmd(ViewportCommand::Close)
-                        }
-                        Err(e) => {
-                            self.status = e;
-                            self.ready = None;
-                        }
-                    }
-                }
-                if ui.key_button("Later").clicked() {
-                    self.ready = None;
-                    self.check = Instant::now()
-                }
-            });
-        }
-    }
 }
 impl eframe::App for Studio {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if self.notes.changed.is_some() {
+            self.write_notes();
+        }
         self.persist()
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -1144,10 +691,9 @@ impl eframe::App for Studio {
                 Err(TryRecvError::Empty) => {
                     self.preparing = Some((file, rx));
                     ctx.request_repaint_after(Duration::from_millis(100));
-                    Window::new("Preparing video")
-                        .collapsible(false)
-                        .resizable(false)
-                        .show(ctx, |ui| {
+                    let ac = self.accent();
+                    crate::dialogs::Sheet::new("video-setup", icon::FILM_STRIP, "Preparing video")
+                        .show(ctx, ac, &mut true, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spinner();
                                 ui.label("Setting up the video decoder…");
@@ -1162,40 +708,7 @@ impl eframe::App for Studio {
                 self.video = None;
             }
         }
-        if self.notepad && !self.landing {
-            ctx.show_viewport_immediate(
-                ViewportId::from_hash_of("notes"),
-                ViewportBuilder::default()
-                    .with_title("Rustle   /   Notes")
-                    .with_always_on_top()
-                    .with_inner_size([340., 260.]),
-                |ctx, _| {
-                    CentralPanel::default().show(ctx, |ui| {
-                        ui.colored_label(self.accent(), "SESSION NOTES");
-                        if ui
-                            .add_sized(
-                                ui.available_size(),
-                                TextEdit::multiline(&mut self.notes)
-                                    .hint_text("Write a cue or mix note…"),
-                            )
-                            .changed()
-                        {
-                            if let Some(path) = &self.path {
-                                if let Err(e) =
-                                    fs::write(path.with_extension("rustle.notes.txt"), &self.notes)
-                                {
-                                    self.notice = Some(e.to_string())
-                                }
-                            }
-                        }
-                    });
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        self.notepad = false
-                    }
-                },
-            );
-        }
-
+        self.notes_window(ctx);
         self.midi_tick();
         #[cfg(feature = "png")]
         {
@@ -1203,6 +716,11 @@ impl eframe::App for Studio {
             let compare = std::env::var_os("RUSTLE_COMPARE_WAVE").is_some();
             if compare {
                 ctx.request_repaint();
+            }
+            if i == 11 && std::env::var_os("RUSTLE_TOUR").is_some() {
+                // Silent output, so that taking pictures makes no sound.
+                self.audio_draft.0 = 4;
+                self.apply_audio();
             }
             if i == 12 {
                 let mut demo = Project::arrangement();
@@ -1425,26 +943,7 @@ impl eframe::App for Studio {
                 });
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if let Some(message) = self.notice.clone() {
-            Window::new("Rustle Studio")
-                .id(Id::new("notice"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0., 0.])
-                .show(ctx, |ui| {
-                    ui.set_max_width(420.);
-                    ui.add_space(8.);
-                    ui.label(RichText::new(message).size(14.));
-                    ui.add_space(12.);
-                    ui.vertical_centered(|ui| {
-                        if crate::export::wide(ui, "OK".into(), 130., self.accent()).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Enter))
-                        {
-                            self.notice = None;
-                        }
-                    });
-                });
-        }
+        self.notice_window(ctx);
         let f = self.prefs.floating;
         let w = ctx.available_rect().width();
         {
@@ -1622,38 +1121,8 @@ impl eframe::App for Studio {
             }
         }
 
-        if let Some((name, min, max, u)) =
-            ctx.data_mut(|d| d.remove_temp::<(String, f32, f32, f32)>(Id::new("rustle-automation")))
-        {
-            let i = if self.fx.master && self.fx.native {
-                usize::MAX
-            } else {
-                self.sel
-            };
-            let duration = self.p.bars as f32 * 16.;
-            if let Some(t) = self.p.channel_mut(i) {
-                let id = t
-                    .native
-                    .lanes
-                    .iter()
-                    .position(|a| a.0 == name)
-                    .unwrap_or_else(|| {
-                        let (l, r) = self.zone.unwrap_or((
-                            0.,
-                            t.clips.iter().map(|c| c.at + c.len).fold(16., f32::max),
-                        ));
-                        t.native.lanes.push((name, min, max, vec![[l, u], [r, u]]));
-                        t.native.lanes.len() - 1
-                    });
-                if t.native.lanes[id].3.is_empty() {
-                    let (l, r) = self.zone.unwrap_or((0., duration));
-                    t.native.lanes[id].3 = vec![[l, u], [r, u]];
-                }
-                self.fx.target = Some((i, usize::MAX, id as u32));
-                self.fx.native = false;
-                self.changed = true;
-            }
-        }
+        self.automation_requests(ctx);
+        self.watch_editor(ctx);
 
         if self.changed {
             if !self.history {
@@ -1669,6 +1138,7 @@ impl eframe::App for Studio {
             self.changed = false
         }
         if !ctx.input(|i| i.pointer.any_down()) && self.history {
+            self.sync |= self.tidy_tracks();
             self.prev = self.p.clone();
             self.history = false
         }
@@ -1717,17 +1187,7 @@ pub fn dial(
     if r.double_clicked() {
         *v = default;
     }
-    r.context_menu(|ui| {
-        if ui.key_button("Create automation clip").clicked() {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    Id::new("rustle-automation"),
-                    (title.to_owned(), min, max, (*v - min) / (max - min)),
-                )
-            });
-            ui.close_menu();
-        }
-    });
+    crate::automation::ask(&r, crate::automation::SHOWN, title, min, max, *v);
     let p = ui.painter();
     let center = rect.center() - vec2(0., 2.);
     let angle = 2.32 + 4.78 * (*v - min) / (max - min);

@@ -8,10 +8,12 @@ pub struct Rack {
     pub panels: crate::panels::Panels,
     params: Vec<(u32, String, f64)>,
     params_for: Option<(usize, usize, usize)>,
+    pub touched: Option<crate::automation::Touched>,
+    pub watched: Option<Instant>,
     pub master: bool,
     pub band: usize,
     pub replace: Option<(usize, usize)>,
-    pub target: Option<(usize, usize, u32)>,
+
     pub original: bool,
     pub filter: String,
     pub native: bool,
@@ -31,7 +33,7 @@ pub struct Rack {
     pub refreshed: Option<Instant>,
 }
 fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
-    let (r, b) = ui.allocate_exact_size(vec2(w, 58.), Sense::click());
+    let (r, b) = ui.allocate_exact_size(vec2(w, 68.), Sense::click());
     let hot = ui
         .ctx()
         .animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
@@ -78,8 +80,16 @@ impl Studio {
         if self.recording() {
             return;
         }
-        let j = i.saturating_add_signed(d).min(self.p.tracks.len() - 1);
-        if j != i {
+        // Trade places with the next track on the same level, not with a hidden subtrack.
+        let Some(t) = self.p.tracks.get(i) else { return };
+        let level = t.routing.parent;
+        let same = |k: &usize| self.p.tracks[*k].routing.parent == level;
+        let j = if d < 0 {
+            (0..i).rev().find(same)
+        } else {
+            (i + 1..self.p.tracks.len()).find(same)
+        };
+        if let Some(j) = j {
             self.pitch_editor = None;
             self.nav.folded.clear();
             self.fx.panels.open.clear();
@@ -404,11 +414,9 @@ impl Studio {
         if self.fx.native {
             let mut open = true;
             let title = ["Equalizer", "Voice", "Dynamics", "Space", "Stereo"][self.fx.selected_fx];
-            Window::new(format!("Rustle   /   {}     ·     {}", title, t.name))
-                .id(Id::new("native-rack"))
-                .open(&mut open)
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
+            crate::dialogs::Sheet::new("native-rack", egui_phosphor::regular::SLIDERS, title)
+                .note(&t.name)
+                .show(ui.ctx(), PAL[t.color], &mut open, |ui| {
                     ui.set_min_width(370.);
                     ui.horizontal(|ui| {
                         for (k, n) in ["EQ", "Voice", "Dynamics", "Space", "Stereo"]
@@ -571,19 +579,16 @@ impl Studio {
                 dest.push(fx);
             }
             self.fx.editing = None;
-            self.fx.target = None;
             self.changed = true;
             return;
         }
         if let Some(j) = remove {
             t.inserts[j] = Insert::default();
-            self.fx.target = None;
             self.fx.editing = None;
             self.fx.window = None;
             self.changed = true
         }
         if let Some((j, d)) = move_slot {
-            self.fx.target = None;
             let k = j.saturating_add_signed(d);
             if k == t.inserts.len() {
                 t.inserts.push(Insert::default());
@@ -617,11 +622,15 @@ impl Studio {
         if open {
             let t = &mut self.p.tracks[self.sel];
             let mut done = false;
-            Window::new("Track name and color")
-                .open(&mut open)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    let r = ui.text_edit_singleline(&mut t.name);
+            let c = PAL[t.color];
+            crate::dialogs::Sheet::new("track-name", egui_phosphor::regular::TEXT_T, "Track name and color")
+                .width(290.)
+                .show(ctx, c, &mut open, |ui| {
+                    let r = ui.add(
+                        TextEdit::singleline(&mut t.name)
+                            .margin(vec2(9., 7.))
+                            .desired_width(290.),
+                    );
                     if self.fx.focus {
                         r.request_focus();
                         self.fx.focus = false
@@ -629,7 +638,14 @@ impl Studio {
                     self.changed |= r.changed();
                     ui.horizontal(|ui| {
                         for (i, c) in PAL.iter().enumerate() {
-                            if ui.add(Button::new("   ").fill(*c)).clicked() {
+                            let (r, b) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
+                            let on = t.color == i;
+                            ui.painter()
+                                .circle_filled(r.center(), if on { 11. } else { 9. }, *c);
+                            if on {
+                                ui.painter().circle_stroke(r.center(), 14., (1.8, *c));
+                            }
+                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 t.color = i;
                                 self.changed = true
                             }
@@ -655,25 +671,23 @@ impl Studio {
                 self.fx.refreshed = Some(Instant::now())
             }
             let mut choice = None;
-            Window::new(format!(
-                "Insert effect   /   {}",
-                if self.fx.master {
-                    "Master"
-                } else {
-                    self.p.tracks[self.sel].name.as_str()
-                }
-            ))
-            .id(Id::new("picker"))
-            .open(&mut open)
-            .default_width(560.)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
-            .show(ctx, |ui| {
+            let ac = self.accent();
+            let owner = if self.fx.master {
+                "Master".to_owned()
+            } else {
+                self.p.tracks[self.sel].name.clone()
+            };
+            let tall = (ctx.screen_rect().height() - 220.).clamp(200., 420.);
+            crate::dialogs::Sheet::new("picker", egui_phosphor::regular::PLUG, "Add effect")
+                .note(format!("to {owner}"))
+                .width(560.)
+                .show(ctx, ac, &mut open, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut self.fx.filter)
                             .hint_text("Search effects or vendors")
-                            .desired_width(225.),
+                            .margin(vec2(9., 5.))
+                            .desired_width(280.),
                     );
                     if ui.key_button("Open VST3…").clicked() {
                         choice = FileDialog::new().add_filter("VST3", &["vst3"]).pick_file()
@@ -698,9 +712,12 @@ impl Studio {
                 if self.fx.loading.is_some() {
                     ui.spinner();
                 }
-                ui.label(&self.status);
+                if self.status != "Ready" {
+                    ui.weak(&self.status);
+                }
                 ScrollArea::vertical()
-                    .max_height(380.)
+                    .max_height(tall)
+                    .auto_shrink([false, true])
                     .id_salt("catalog")
                     .show(ui, |ui| {
                         let filter = self.fx.filter.to_lowercase();
@@ -804,8 +821,7 @@ impl Studio {
             }
         }
         if let Some((i, j)) = self.fx.editing {
-            let bounds = self.zone.unwrap_or((0., self.p.bars as f32 * 16.));
-            let Some(slot) = self.p.channel_mut(i).and_then(|t| t.inserts.get_mut(j)) else {
+            let Some(slot) = self.p.channel_mut(i).and_then(|t| t.slot_mut(j)) else {
                 self.fx.editing = None;
                 return;
             };
@@ -822,10 +838,10 @@ impl Studio {
             let mut open = true;
             let mut editor = std::mem::take(&mut self.fx.original);
             let mut automate = None;
-            Window::new(format!("{}   /   {}", slot.vendor, slot.name))
-                .open(&mut open)
-                .default_width(420.)
-                .show(ctx, |ui| {
+            crate::dialogs::Sheet::new("parameters", egui_phosphor::regular::SLIDERS_HORIZONTAL, &slot.name)
+                .note(format!("{}  ·  Right-click a control to automate it", slot.vendor))
+                .width(460.)
+                .show(ctx, PAL[0], &mut open, |ui| {
                     ui.horizontal(|ui| {
                         if ui.key_button("Plugin editor").clicked() {
                             editor = true
@@ -859,9 +875,8 @@ impl Studio {
                             ui.push_id(*id, |ui| {
                                 let response = ui.add(Slider::new(v, 0.0..=1.).text(name.as_str()));
                                 response.context_menu(|ui| {
-                                    if ui.key_button("Create automation clip").clicked() {
+                                    if crate::automation::entry(ui) {
                                         automate = Some((*id, name.clone(), *v as f32));
-                                        ui.close_menu();
                                     }
                                 });
                                 if response.changed() {
@@ -880,17 +895,7 @@ impl Studio {
                     });
                 });
             if let Some((id, name, v)) = automate {
-                if !slot.curves.iter().any(|a| a.0 == id && !a.2.is_empty()) {
-                    slot.baseline.insert(id, v);
-                    slot.curves.retain(|a| a.0 != id);
-                    slot.curves
-                        .push((id, name, vec![[bounds.0, v], [bounds.1, v]]));
-                    self.changed = true;
-                }
-                if i != usize::MAX {
-                    self.select(i);
-                }
-                self.fx.target = Some((i, j, id));
+                self.automate_param(i, j, id, &name, v);
                 self.fx.editing = None;
             }
             if editor {
@@ -900,11 +905,19 @@ impl Studio {
                     return;
                 }
                 self.fx.window = None;
-                let path = self.p.channel(i).unwrap().inserts[j].path.clone();
-                let disconnected = self.p.channel(i).unwrap().inserts[j].disconnected();
-                if disconnected {
+                let Some(slot) = self.p.channel_mut(i).and_then(|t| t.slot_mut(j)) else {
                     self.fx.editing = None;
-                    self.load_for(i, path, Some(j));
+                    return;
+                };
+                if slot.disconnected() {
+                    let path = slot.path.clone();
+                    self.fx.editing = None;
+                    if j == crate::panels::SYNTH {
+                        self.notice =
+                            Some("This instrument stopped. Load it again to continue.".into());
+                    } else {
+                        self.load_for(i, path, Some(j));
+                    }
                     return;
                 }
                 match host::Editor::open(live.clone()) {

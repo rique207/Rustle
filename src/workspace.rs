@@ -85,21 +85,10 @@ impl Studio {
         if self.recording() || self.p.tracks.is_empty() {
             return;
         }
-        self.pitch_editor = None;
-        self.fx = Default::default();
-        self.nav = Default::default();
-        self.ndrag = None;
-        self.p.tracks.remove(self.sel);
-        for t in &mut self.p.tracks {
-            t.routing.remap(|i| {
-                if i == self.sel {
-                    None
-                } else {
-                    Some(i - usize::from(i > self.sel))
-                }
-            });
-        }
-        self.select(self.sel.saturating_sub(1));
+        self.fx.window = None;
+
+        self.nav.auto = None;
+        self.drop_track(self.sel);
         self.changed = true;
         self.status = "Track and clips deleted  ·  Ctrl Z to undo".into()
     }

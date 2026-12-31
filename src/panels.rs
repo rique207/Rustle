@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 // Slot index used for a track's instrument.
-pub const SYNTH: usize = usize::MAX;
+pub use crate::automation::SYNTH;
 #[derive(Default)]
 pub struct Panels {
     pub open: Vec<(usize, usize)>,
@@ -139,9 +139,8 @@ fn knob(ui: &mut Ui, spec: &Param, title: &str, v: &mut f32, c: Color32, size: f
         act = Act::Changed;
     }
     r.context_menu(|ui| {
-        if ui.key_button("Create automation clip").clicked() {
+        if crate::automation::entry(ui) {
             act = Act::Automate(0);
-            ui.close_menu();
         }
         if ui.key_button("Reset").clicked() {
             *v = spec.default;
@@ -1011,7 +1010,7 @@ impl Studio {
     }
     pub fn native_panels(&mut self, ctx: &Context) {
         let hz = self.a.as_ref().map_or(48000, |a| a.hz) as f32;
-        let bounds = self.zone.unwrap_or((0., self.p.bars as f32 * 16.));
+
         let bpm = self.p.bpm;
         let mut closed = vec![];
         let mut automate = None;
@@ -1019,12 +1018,7 @@ impl Studio {
             let (i, j) = at;
             let owner = self.p.channel_mut(i).and_then(|t| {
                 let name = t.name.clone();
-                let slot = if j == SYNTH {
-                    t.instrument.as_mut()
-                } else {
-                    t.inserts.get_mut(j)
-                };
-                slot.map(|s| (name, s))
+                t.slot_mut(j).map(|s| (name, s))
             });
             let Some((name, slot, kind)) = owner.and_then(|(n, s)| s.native().map(|k| (n, s, k)))
             else {
@@ -1048,14 +1042,10 @@ impl Studio {
             let mut toggled = false;
             let mut played = vec![];
             let panels = &mut self.fx.panels;
-            Window::new(
-                RichText::new(format!("{}  {}", icon_of(kind), kind.info().1)).size(15.),
-            )
-            .id(Id::new(("native", i, j)))
-            .open(&mut open)
-            .resizable(false)
-            .default_pos(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
-            .show(ctx, |ui| {
+            crate::dialogs::Sheet::new(("native", i, j), icon_of(kind), kind.info().1)
+                .note(&name)
+                .at(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
+                .show(ctx, tint(kind), &mut open, |ui| {
                 ui.horizontal(|ui| {
                     if j != SYNTH {
                         let (r, b) = ui.allocate_exact_size(vec2(34., 20.), Sense::click());
@@ -1073,7 +1063,6 @@ impl Studio {
                             toggled = true;
                         }
                     }
-                    ui.label(&name);
                     ui.weak(kind.info().2);
                 });
                 ui.add_space(4.);
@@ -1088,13 +1077,11 @@ impl Studio {
                     slot.data = native::encode(&values);
                     self.changed = true;
                 }
-                Act::Automate(p) if j != SYNTH => {
+                Act::Automate(p) => {
                     let spec = &kind.params()[p];
                     automate = Some((at, p as u32, spec.name, spec.normal(values[p])));
                 }
-                Act::Automate(_) => {
-                    self.status = "Synth controls cannot be automated yet".into();
-                }
+
                 Act::None => {}
             }
             self.changed |= toggled;
@@ -1120,17 +1107,7 @@ impl Studio {
             }
         }
         if let Some(((i, j), id, name, v)) = automate {
-            let slot = &mut self.p.channel_mut(i).unwrap().inserts[j];
-            if !slot.curves.iter().any(|c| c.0 == id && !c.2.is_empty()) {
-                slot.curves.retain(|c| c.0 != id);
-                slot.curves
-                    .push((id, name.into(), vec![[bounds.0, v], [bounds.1, v]]));
-                self.changed = true;
-            }
-            if i != usize::MAX {
-                self.select(i);
-            }
-            self.fx.target = Some((i, j, id));
+            self.automate_param(i, j, id, name, v);
         }
     }
 }
@@ -1139,6 +1116,13 @@ impl Studio {
 impl Studio {
     // Walks through every window for screenshots. Scene n is captured as view{n * 40 + 71}.
     pub fn tour(&mut self, ctx: &Context, pass: usize) {
+        if (1160..1200).contains(&pass) {
+            let ac = self.accent();
+            Window::new("notes-view")
+                .title_bar(false)
+                .fixed_size([780., 560.])
+                .show(ctx, |ui| self.notes.show(ui, ac, "0:42"));
+        }
         if pass < 40 || pass % 40 != 0 && pass % 40 != 30 {
             return;
         }
@@ -1147,8 +1131,18 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             return;
         }
+        if n == 0 {
+            self.prefs.light = false;
+            if let Some(dir) = std::env::var_os("RUSTLE_TOUR_FOLDER").map(PathBuf::from) {
+                self.prefs.roots = vec![dir.clone(), dir.join("Loops")];
+                self.import(dir.join("Drums"), 0.);
+            }
+        }
         self.fx.panels.open.clear();
         self.settings = false;
+        self.updates = false;
+        self.ready = None;
+        self.notice = None;
         self.export = false;
         self.plugins = false;
         self.nav.guide = false;
@@ -1172,8 +1166,14 @@ impl Studio {
             self.changed = true;
             self.open_panel(7, SYNTH);
         } else if n < 16 {
-            self.settings = true;
+            self.settings = n < 15;
             self.config_tab = n - 10;
+            self.updates = n == 15;
+            self.ready = Some((
+                "9.9.9".into(),
+                Default::default(),
+                "## New\n- One thing that is **new**\n- Another thing with a line that is long enough to wrap\n## Fixed\n- A bug".into(),
+            ));
         } else {
             match n {
                 16 => self.export = true,
@@ -1190,10 +1190,27 @@ impl Studio {
                     self.inspect = false;
                     self.tab = 0
                 }
-                23 => self.tab = 3,
+                23 => {
+                    self.tab = 0;
+                    self.automate_control(0, "Volume", 0., 2., 0.4);
+                }
                 24 => {
                     self.tab = 1;
                     self.zoom = 6.
+                }
+                25 => self.notice = Some("The video has no audio track.".into()),
+                26 => self.sel = 0,
+                27 => {
+                    self.library = true;
+                    self.fx.rename = true
+                }
+                28 => {
+                    self.fx.rename = false;
+                    self.notes = crate::notes::Book::parse("<!-- page: Song plan -->\n## Structure\nIntro stays quiet, the *drop* comes at bar 17.\n- Pads only\n  - no drums yet\n- Add the clap\n1. Verse\n2. Chorus\n### Finish\n- [x] Mix balance\n- [ ] Check on headphones\n> Less is more\n---\nSend to Ana\n<!-- page: Lyrics -->\nla la\n");
+                }
+                29 => {
+
+                    self.prefs.light = true;
                 }
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }

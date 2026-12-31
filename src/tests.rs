@@ -294,16 +294,22 @@ fn edit() {
     };
     frame(&mut s, vec![]);
     let count = s.p.tracks[0].patterns[0].len();
-    click(&mut s, 260., 68.);
+    // The first free step of the first channel, right of its controls.
+    let free = (0..16)
+        .find(|&k| s.p.tracks[0].patterns[0].iter().all(|n| n.at as usize != k))
+        .unwrap();
+    let w = ((1024. - 16. - 14. - crate::rack::SIDE) / 16.).clamp(20., 74.);
+    click(&mut s, 8. + crate::rack::SIDE + (free as f32 + 0.5) * w, 68.);
     assert_eq!(s.p.tracks[0].patterns[0].len(), count + 1);
     s.tab = 1;
     frame(&mut s, vec![]);
-    click(&mut s, 320., 130.);
+    let (grid, dx) = s.nav.roll.grid.unwrap();
+    click(&mut s, grid.left() + dx * 1.5, grid.top() + 5.);
     assert_eq!(s.p.tracks[0].patterns[0].len(), count + 2);
-    s.tab = 3;
+    s.tab = 0;
+    s.automate_control(0, "Pan", -1., 1., 0.5);
     frame(&mut s, vec![]);
-    click(&mut s, 400., 210.);
-    assert_eq!(s.p.tracks[0].auto.len(), 1);
+    assert_eq!(s.nav.auto, Some((0, crate::automation::LANE, 0)));
 }
 #[test]
 fn navigation() {
@@ -500,7 +506,9 @@ fn folders_and_routing() {
     let baseline = Engine::new(&p, 48000).frame(100, false)[0];
     assert!(baseline > 0.);
     assert!(p.route(0, 1, 1));
-    assert!(p.route(1, 2, 1));
+    // New projects stop at one level, but older files with deeper folders still play.
+    assert!(!p.route(1, 2, 1));
+    p.tracks[1].routing.parent = Some(2);
     assert!(!p.route(2, 0, 1));
     p.tracks[1].level = 0.5;
     assert!((Engine::new(&p, 48000).frame(100, false)[0] - baseline * 0.5).abs() < 0.00001);

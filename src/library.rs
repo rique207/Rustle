@@ -97,6 +97,8 @@ pub struct Browser {
     retry: bool,
     request: Option<Receiver<Result<Reply>>>,
     message: String,
+    // File type filter: all, audio, MIDI or projects.
+    show: usize,
 }
 #[derive(Clone, serde::Deserialize)]
 struct Item {
@@ -187,7 +189,7 @@ impl Browser {
 }
 fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Response {
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(40.), 34.),
+        vec2(ui.available_width().max(40.), 28.),
         Sense::click_and_drag(),
     );
     if ui.is_rect_visible(r) {
@@ -203,10 +205,11 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
                 ui.visuals().extreme_bg_color
             },
         );
-        let icon = if path.is_dir() {
-            egui_phosphor::regular::FOLDER
-        } else {
-            egui_phosphor::regular::WAVEFORM
+        let icon = match kind(path) {
+            1 => egui_phosphor::regular::WAVEFORM,
+            2 => egui_phosphor::regular::MUSIC_NOTES,
+            3 => egui_phosphor::regular::FILE_AUDIO,
+            _ => egui_phosphor::regular::FOLDER,
         };
         p.text(
             r.left_center() + vec2(9., 0.),
@@ -223,7 +226,7 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
             ui.visuals().text_color(),
         );
     }
-    if path.is_file() {
+    if kind(path) != 0 {
         res.dnd_set_drag_payload(path.to_owned());
         if res.dragged() {
             if let Some(pos) = ui.input(|s| s.pointer.interact_pos()) {
@@ -271,15 +274,6 @@ impl Studio {
                         self.query.clear();
                     }
                     self.browser.online = key == 1;
-                }
-            }
-            if !self.browser.online && ui.key_button("+").on_hover_text("Pin folder").clicked() {
-                if let Some(p) = FileDialog::new().pick_folder() {
-                    if !self.prefs.roots.contains(&p) {
-                        self.prefs.roots.push(p.clone());
-                    }
-                    self.import(p, 0.);
-                    self.persist();
                 }
             }
         });
@@ -361,15 +355,7 @@ impl Studio {
                     .on_hover_text("Choose your local Splice or Pixabay folder")
                     .clicked()
                 {
-                    if let Some(dir) = FileDialog::new().pick_folder() {
-                        if !self.prefs.roots.contains(&dir) {
-                            self.prefs.roots.push(dir.clone());
-                        }
-                        self.browser.online = false;
-                        self.query.clear();
-                        self.import(dir, 0.);
-                        self.persist();
-                    }
+                    self.add_folder();
                 }
             });
 
@@ -423,39 +409,98 @@ impl Studio {
             });
             return;
         }
-        ui.separator();
+        self.folders(ui, ac);
+    }
+    fn add_folder(&mut self) {
+        if let Some(dir) = FileDialog::new().pick_folder() {
+            if !self.prefs.roots.contains(&dir) {
+                self.prefs.roots.push(dir.clone());
+            }
+            self.browser.online = false;
+            self.query.clear();
+            self.import(dir, 0.);
+            self.persist();
+        }
+    }
+    fn folders(&mut self, ui: &mut Ui, ac: Color32) {
+        use egui_phosphor::regular as icon;
         let mut open = None;
         let mut remove = None;
-        if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
-            if ui.key_button("Project samples").clicked() {
-                open = Some(dir.join("Samples"));
-            }
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            ui::txt(ui, "PLACES");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(icon::PLUS)
+                    .on_hover_text("Add a sample folder")
+                    .clicked()
+                {
+                    self.add_folder();
+                }
+            });
+        });
+        // The deepest pinned folder that holds the current one is the active place.
+        let folder = self.prefs.folder.clone();
+        let project = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("Samples"))
+            .filter(|p| p.is_dir());
+        let mut places: Vec<(Option<usize>, PathBuf, String)> = project
+            .iter()
+            .map(|p| (None, p.clone(), "Project samples".into()))
+            .collect();
+        for (j, p) in self.prefs.roots.iter().enumerate() {
+            let name = p.file_name().unwrap_or(p.as_os_str());
+            places.push((Some(j), p.clone(), name.to_string_lossy().into()));
         }
+        let active = places
+            .iter()
+            .filter(|p| !folder.as_os_str().is_empty() && folder.starts_with(&p.1))
+            .max_by_key(|p| p.1.components().count())
+            .map(|p| p.1.clone());
         ScrollArea::vertical()
             .id_salt("roots")
-            .max_height(122.)
+            .max_height(134.)
             .show(ui, |ui| {
-                for (j, p) in self.prefs.roots.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_sized(
-                                [ui.available_width() - 32., 24.],
-                                Button::new(p.file_name().unwrap_or_default().to_string_lossy())
-                                    .truncate(),
-                            )
-                            .on_hover_text(p.display().to_string())
-                            .clicked()
-                        {
-                            open = Some(p.clone());
+                ui.spacing_mut().item_spacing.y = 2.;
+                for (j, path, name) in &places {
+                    let on = active.as_ref() == Some(path);
+                    let (r, b) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                    let p = ui.painter_at(r);
+                    if on || b.hovered() {
+                        p.rect_filled(r, 4, ac.gamma_multiply(if on { 0.18 } else { 0.07 }));
+                    }
+                    p.text(
+                        r.left_center() + vec2(8., 0.),
+                        Align2::LEFT_CENTER,
+                        if j.is_none() { icon::FOLDER_STAR } else { icon::FOLDER },
+                        FontId::proportional(16.),
+                        ac,
+                    );
+                    p.text(
+                        r.left_center() + vec2(31., 0.),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(13.),
+                        ui.visuals().text_color(),
+                    );
+                    if b.clicked() {
+                        open = Some(path.clone());
+                    }
+                    b.context_menu(|ui| {
+                        if ui.key_button("Show in Explorer").clicked() {
+                            reveal(path);
+                            ui.close_menu();
                         }
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Unpin without deleting files")
-                            .clicked()
-                        {
-                            remove = Some(j);
+                        if j.is_some() && ui.key_button("Remove from Places").clicked() {
+                            remove = *j;
+                            ui.close_menu();
                         }
                     });
+                    b.on_hover_text(path.display().to_string());
                 }
             });
         if let Some(j) = remove {
@@ -466,78 +511,127 @@ impl Studio {
             }
             self.persist();
         }
+        if places.is_empty() && folder.as_os_str().is_empty() {
+            ui.add_space(12.);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(icon::FOLDER_PLUS).size(28.).color(ac));
+                ui.label("Your samples, one click away");
+                ui.add_space(4.);
+                if ui.key_button("Add sample folder").clicked() {
+                    self.add_folder();
+                }
+                if ui.key_button("Import one file…").clicked() {
+                    self.browse();
+                }
+            });
+            return;
+        }
+        ui.separator();
+
+        if !folder.as_os_str().is_empty() {
+            // Path from the active place down to here. Every part is a link.
+            let base = active.clone().unwrap_or_else(|| folder.clone());
+            let mut trail = vec![base.clone()];
+            if let Ok(rest) = folder.strip_prefix(&base) {
+                for part in rest.components() {
+                    trail.push(trail.last().unwrap().join(part));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                if ui
+                    .small_button(icon::ARROW_UP)
+                    .on_hover_text("Up one folder")
+                    .clicked()
+                {
+                    open = folder.parent().map(Path::to_owned);
+                }
+                if ui
+                    .small_button(icon::ARROW_CLOCKWISE)
+                    .on_hover_text("Refresh")
+                    .clicked()
+                {
+                    self.refresh();
+                }
+                // Keep the end of a deep path visible.
+                let skip = trail.len().saturating_sub(2);
+                if skip > 0 {
+                    ui.weak("…");
+                }
+                for (k, path) in trail.iter().enumerate().skip(skip) {
+                    if k > skip {
+                        ui.weak(icon::CARET_RIGHT);
+                    }
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    let text = RichText::new(name.to_string_lossy()).size(13.);
+                    let last = k + 1 == trail.len();
+                    let link = ui
+                        .add(
+                            Label::new(if last { text.strong() } else { text })
+                                .truncate()
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(path.display().to_string());
+                    if !last && link.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        open = Some(path.clone());
+                    }
+                }
+            });
+        }
         if let Some(x) = open {
             self.import(x, 0.);
             self.query.clear();
             self.persist();
         }
-        if !self.prefs.folder.as_os_str().is_empty() {
-            ui.horizontal(|ui| {
-                if ui.small_button("↑").clicked() {
-                    if let Some(p) = self.prefs.folder.parent() {
-                        self.import(p.to_owned(), 0.);
-                    }
-                }
-                if ui.key_button("Import…").clicked() {
-                    self.browse();
-                }
-                if ui.small_button("↻").clicked() {
-                    self.refresh();
-                }
-            });
-            ui.add(Label::new(self.prefs.folder.display().to_string()).truncate());
-        }
-        if self.files.is_empty() {
-            ui.add_space(12.);
-            let w = ui.available_width();
-            if ui
-                .add_sized([w, 33.], Button::new("+   Add sample folder"))
-                .clicked()
-            {
-                if let Some(dir) = FileDialog::new().pick_folder() {
-                    if !self.prefs.roots.contains(&dir) {
-                        self.prefs.roots.push(dir.clone());
-                    }
-                    self.import(dir, 0.);
-                    self.persist();
-                }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            for (k, name) in ["All", "Audio", "MIDI", "Projects"].iter().enumerate() {
+                ui.choice(&mut self.browser.show, k, *name);
             }
-            if ui
-                .add_sized([w, 30.], Button::new("Import audio…").frame(false))
-                .clicked()
-            {
-                self.browse();
-            }
-        }
-        let mut action = None;
+        });
         let filter = self.query.to_lowercase();
-        let found = if filter.is_empty() {
-            None
-        } else {
-            Some(
-                self.files
-                    .iter()
-                    .filter(|x| {
-                        x.file_name()
+        let show = self.browser.show;
+        let found: Vec<usize> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| {
+                (show == 0 || kind(x) == 0 || kind(x) == show)
+                    && (filter.is_empty()
+                        || x.file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                             .to_lowercase()
-                            .contains(&filter)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let count = found.as_ref().map_or(self.files.len(), Vec::len);
-        ScrollArea::vertical()
-            .id_salt("local")
-            .show_rows(ui, 34., count, |ui, range| {
+                            .contains(&filter))
+            })
+            .map(|(j, _)| j)
+            .collect();
+        if found.is_empty() {
+            ui.add_space(10.);
+            ui.vertical_centered(|ui| {
+                ui.weak(if filter.is_empty() {
+                    "Nothing to show in this folder"
+                } else {
+                    "No match in this folder"
+                })
+            });
+        }
+        let mut action = None;
+        let mut sampler = None;
+        ScrollArea::vertical().id_salt("local").show_rows(
+            ui,
+            30.,
+            found.len(),
+            |ui, range| {
                 for j in range {
-                    let x = if let Some(paths) = &found {
-                        paths[j]
+                    let x = &self.files[found[j]];
+                    let n = if kind(x) == 0 {
+                        x.file_name()
                     } else {
-                        &self.files[j]
-                    };
-                    let n = x.file_name().unwrap_or_default().to_string_lossy();
+                        x.file_stem()
+                    }
+                    .unwrap_or_default()
+                    .to_string_lossy();
                     let r = ui
                         .push_id(j, |ui| {
                             row(ui, x, &n, self.browser.selected.as_ref() == Some(x), ac)
@@ -546,27 +640,65 @@ impl Studio {
                     if r.clicked() || r.double_clicked() {
                         action = Some((x.clone(), r.double_clicked()));
                     }
+                    r.context_menu(|ui| {
+                        if kind(x) == 1 && ui.key_button("Add to Channel Rack").clicked() {
+                            sampler = Some(x.clone());
+                            ui.close_menu();
+                        }
+                        if matches!(kind(x), 1 | 2)
+                            && ui.key_button("Add to Playlist at the playhead").clicked()
+                        {
+                            action = Some((x.clone(), true));
+                            ui.close_menu();
+                        }
+                        if ui.key_button("Show in Explorer").clicked() {
+                            reveal(x);
+                            ui.close_menu();
+                        }
+                    });
                 }
-            });
+            },
+        );
+        if let Some(path) = sampler {
+            self.expanded = false;
+            self.add_sampler(&path);
+        }
         if let Some((x, double)) = action {
             self.browser.selected = Some(x.clone());
-            if !double
-                && x.extension().is_some_and(|s| {
-                    matches!(
-                        s.to_string_lossy().to_lowercase().as_str(),
-                        "wav" | "mp3" | "flac" | "ogg"
-                    )
-                })
-            {
+            if !double && kind(&x) == 1 {
                 match decode(&x, self.p.bpm, 0.) {
                     Ok(t) => self.audition(t),
                     Err(e) => self.notice = Some(e),
                 }
-            } else {
+            } else if double || kind(&x) == 0 {
                 self.import(x, self.head)
             }
         }
     }
+}
+// Folder, audio, MIDI or project. The numbers match the filter buttons.
+fn kind(path: &Path) -> usize {
+    match path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+        .as_str()
+    {
+        "wav" | "mp3" | "flac" | "ogg" => 1,
+        "mid" | "midi" => 2,
+        "rustle" | "flp" => 3,
+        _ => 0,
+    }
+}
+fn reveal(path: &Path) {
+    let mut c = std::process::Command::new("explorer.exe");
+    if path.is_dir() {
+        c.arg(path);
+    } else {
+        c.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    let _ = c.spawn();
 }
 
 #[test]

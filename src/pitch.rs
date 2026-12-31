@@ -194,7 +194,7 @@ impl Pitch {
                 k.div_euclid(12) - 1
             )
         };
-        Window::new("Pitch editor").id(Id::new("vocal-tuning")).open(&mut open).default_size([840.,425.]).min_width(580.).show(ctx,|ui|{
+        crate::dialogs::Sheet::new("vocal-tuning",egui_phosphor::regular::MICROPHONE_STAGE,"Pitch editor").width(840f32.min(ctx.screen_rect().width()-60.)).show(ctx,ui::PAL[0],&mut open,|ui|{
  let accent=ui::PAL[0];let ink=ui.visuals().text_color();
  ui.horizontal(|ui|{
  if ui.enabled_button(!busy,Button::new(RichText::new(if active{"■  Stop"}else{"▶  Solo clip"}).strong().color(Color32::BLACK)).fill(accent).min_size(vec2(96.,29.))).on_hover_text("Space • Play just this clip").clicked(){toggle=true;}

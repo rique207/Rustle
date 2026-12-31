@@ -1,6 +1,11 @@
 #![windows_subsystem = "windows"]
+mod arrange;
+mod rack;
+mod roll;
+mod automation;
 mod catalog;
 mod console;
+mod dialogs;
 mod driver;
 mod dsp;
 mod editors;
@@ -13,6 +18,7 @@ mod legacy;
 mod library;
 mod midi;
 mod native;
+mod notes;
 mod export;
 mod panels;
 mod navigation;
@@ -67,7 +73,7 @@ struct Studio {
     video: Option<video::Screen>,
     preparing: Option<(PathBuf, Receiver<project::Result<PathBuf>>)>,
     demo: bool,
-    notes: String,
+    notes: notes::Book,
     notepad: bool,
     last_sync: Instant,
     opening: Option<(
@@ -137,15 +143,16 @@ struct Studio {
     peaks: Vec<f32>,
     lastsave: Instant,
     check: Instant,
-    up: Option<Receiver<Result<Option<(String, PathBuf)>>>>,
-    ready: Option<(String, PathBuf)>,
-    when: Instant,
+    up: Option<Receiver<Result<Option<update::Ready>>>>,
+    ready: Option<update::Ready>,
     upmsg: String,
+    uperr: Option<String>,
+    updates: bool,
     job: Option<Receiver<Result<String>>>,
     exit: bool,
     nav: navigation::Navigation,
     fx: inserts::Rack,
-    ndrag: Option<(usize, f32, f32, u8, bool)>,
+
 }
 fn open_dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle and FL Studio projects", &["rustle", "flp"])
@@ -200,7 +207,7 @@ impl Studio {
             video: None,
             preparing: None,
             demo: false,
-            notes: String::new(),
+            notes: Default::default(),
             notepad: false,
             last_sync: Instant::now(),
             opening: None,
@@ -272,13 +279,14 @@ impl Studio {
             check: Instant::now(),
             up: None,
             ready: None,
-            when: Instant::now(),
             upmsg: String::new(),
+            uperr: None,
+            updates: false,
             job: None,
             exit: false,
             nav: Default::default(),
             fx: Default::default(),
-            ndrag: None,
+
         };
         if let Some(x) = initial {
             s.open_async(x);
@@ -294,6 +302,10 @@ impl Studio {
         s
     }
     fn check_update(&mut self) {
+        if self.up.is_some() {
+            return;
+        }
+        self.uperr = None;
         if update::VERSION.contains('-') {
             self.upmsg = "Preview builds are installed manually.".into();
             self.check = Instant::now();
@@ -325,7 +337,8 @@ impl Studio {
                     )
             })
             .collect();
-        self.files.sort_by_cached_key(|p| (!p.is_dir(), p.clone()))
+        self.files
+            .sort_by_cached_key(|p| (!p.is_dir(), p.to_string_lossy().to_lowercase()))
     }
     fn select(&mut self, i: usize) {
         self.nav.track_focus = false;
@@ -334,7 +347,7 @@ impl Studio {
         self.nav.note_box = None;
         self.nav.moving = None;
         self.nav.marquee = None;
-        self.fx.target = None;
+
         self.fx.master = false;
         if self.pattern_mode {
             self.sync = true;
@@ -447,6 +460,8 @@ impl Studio {
             a.drain();
             if let Some((st, mut rx, mut v, at)) = a.rec.take() {
                 drop(st);
+                // Even an empty take is a change: its unused track is cleaned up.
+                self.changed = true;
                 while let Ok(f) = rx.pop() {
                     v.push(f)
                 }
@@ -537,9 +552,11 @@ impl Studio {
         }
     }
     fn new_take(&mut self) {
-        let parent = self.sel;
+        // Recording on a subtrack adds a take next to it, never inside it.
+        let parent = self.p.root(self.sel);
         let color = self.p.tracks[parent].color;
         let mut lane = Track::new(Sound::Keys, color);
+        lane.used = true;
         lane.routing.parent = Some(parent);
         let mut number = 1;
         loop {
@@ -604,6 +621,7 @@ impl Studio {
             {
                 Ok(_) => {
                     self.path = Some(x);
+                    self.write_notes();
                     self.remember();
                     self.status = "Project saved".into();
                     self.dirty = false;
@@ -621,6 +639,9 @@ impl Studio {
         self.finish_write();
         if (self.dirty || self.changed || self.fx.window.is_some()) && !self.save(false) {
             return;
+        }
+        if self.notes.changed.is_some() {
+            self.write_notes();
         }
         self.stop();
         self.pattern_mode = false;
@@ -641,6 +662,7 @@ impl Studio {
             .path
             .as_ref()
             .and_then(|x| fs::read_to_string(x.with_extension("rustle.notes.txt")).ok())
+            .map(|x| notes::Book::parse(&x))
             .unwrap_or_default();
         if let Some(stem) = self
             .path
@@ -652,7 +674,7 @@ impl Studio {
         }
 
         self.remember();
-        self.ndrag = None;
+
         if let Some(a) = &self.a {
             if let Ok(mut preview) = a.audition.lock() {
                 *preview = None;
@@ -755,6 +777,11 @@ impl Studio {
         };
         if let Some(p) = src.pop() {
             dst.push(std::mem::replace(&mut self.p, p));
+            self.pitch_editor = None;
+            self.fx.editing = None;
+            self.nav.auto = None;
+            self.history = false;
+            self.changed = false;
             self.select(self.sel.min(self.p.tracks.len().saturating_sub(1)));
             self.prev = self.p.clone();
             self.dirty = true;
@@ -1136,13 +1163,13 @@ impl Studio {
         if let Some(r) = self.up.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.up = None;
             match r {
-                Ok(None) => self.upmsg = "Up to date".into(),
+                Ok(None) => self.upmsg = "You have the latest version.".into(),
                 Ok(Some(x)) => {
-                    self.upmsg = format!("v{} available", x.0);
                     self.ready = Some(x);
-                    self.when = Instant::now()
+                    // Offer it once. After that the button at the top keeps it available.
+                    self.updates |= !self.playing() && !self.recording();
                 }
-                Err(e) => self.upmsg = e,
+                Err(e) => self.uperr = Some(e),
             }
         }
         if self.check.elapsed().as_secs() > 300 && self.ready.is_none() {

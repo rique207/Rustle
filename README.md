@@ -1,4 +1,4 @@
-# Rustle · 0.6.1
+# Rustle · 0.6.2
 
 A Windows x64 digital audio workstation written in Rust. This is a development release. Back up important sessions before opening them. Rustle reads earlier projects and automatically saves in the new RUSTLE05 format.
 
@@ -39,6 +39,15 @@ Use the upper clip handles for fades, the middle fade points for shared curvatur
 Click a source channel name. Click the arrow under a destination to toggle a send. Right-click it for exclusive parent routing, a parallel send, sidechain ducking or disconnection. Sidechain drives an internal gain detector. Third-party auxiliary inputs are unsupported. The + under the selected track creates a child. FX toggles effects. Routing loops are rejected. Complex parallel paths may require manual timing adjustments.
 
 Click an empty slot or press F8 to find native Rustle processors or installed stereo VST3 effects. The native processors have a fixed order. Only load plugins from trusted sources. When opening a trusted session, Rustle automatically loads scanned effects from the standard Program Files VST3 directory. Click dimmed slots to reactivate other effects manually. Right-click a slot to move, replace or remove it. Select Parameters and automation and right-click a parameter slider to create an automation curve. Automation uses linear interpolation at block boundaries.
+
+## New in 0.6.2
+
+- Drag clips between tracks and preview a new lane before dropping.
+- Record separate takes on child tracks. Mute earlier takes to hear just the newest one.
+- Edit automation points directly in the playlist and drag the clip header to move them.
+- Slimmer mixer strips, continuous meters, curved sends and simplified waveforms.
+
+[Release notes and signed updater files](https://github.com/rique207/Rustle/releases/tag/v0.6.2)
 
 ## New in 0.6.1
 

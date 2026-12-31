@@ -1,4 +1,4 @@
-# Rustle 1.0.0
+# Rustle 1.0.1
 
 [Windows x64 installer](https://github.com/rique207/Rustle/releases/latest/download/Rustle-Setup-x64.exe) · [Releases](https://github.com/rique207/Rustle/releases)
 

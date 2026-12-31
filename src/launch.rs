@@ -214,7 +214,7 @@ impl Studio {
                         .data_mut(|d| d.get_temp::<TextureHandle>(Id::new("crab")))
                         .unwrap_or_else(|| {
                             let image =
-                                ColorImage::from_rgba_unmultiplied([64, 64], &splash::crab());
+                                ColorImage::from_rgba_unmultiplied([splash::MARK; 2], &splash::crab());
                             let tex = ctx.load_texture("Crab", image, TextureOptions::LINEAR);
                             ctx.data_mut(|d| d.insert_temp(Id::new("crab"), tex.clone()));
                             tex

@@ -5,7 +5,6 @@ fn main() {
     for n in [40u32, 64, 128, 2097153, 0, 16384, 0, 0, 0, 0] {
         ico.extend(n.to_le_bytes())
     }
-    let mut sprite=vec![0u8;64*64*4];
     for y in (0..64i32).rev() {
         for x in 0..64i32 {
             let mut c = if ((x - 32).abs() - 18).max(0).pow(2) + ((y - 32).abs() - 18).max(0).pow(2)
@@ -39,16 +38,9 @@ fn main() {
             if (u - 8).pow(2) + (y - 26).pow(2) < 8 || (u < 5 && y == 38 - u / 3) {
                 c = ink;
             }
-            let at=((y*64+x)*4) as usize;
-            sprite[at..at+4].copy_from_slice(&[c[2],c[1],c[0],c[3]]);
             ico.extend(if c[3]==0{base}else{c})
         }
     }
-    let output=std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("crab.png");
-    let mut png=png::Encoder::new(std::fs::File::create(output).unwrap(),64,64);
-    png.set_color(png::ColorType::Rgba);
-    png.set_depth(png::BitDepth::Eight);
-    png.write_header().unwrap().write_image_data(&sprite).unwrap();
     ico.extend([0; 512]);
     std::fs::write("rustle.ico", ico).unwrap();
     winres::WindowsResource::new()

@@ -1125,8 +1125,8 @@ impl Studio {
                         .unwrap_or_else(|| {
                             let handle = ctx.load_texture(
                                 "crab-mark",
-                                egui::ColorImage::from_rgba_unmultiplied([64, 64], &splash::crab()),
-                                egui::TextureOptions::NEAREST,
+                                egui::ColorImage::from_rgba_unmultiplied([splash::MARK; 2], &splash::crab()),
+                                egui::TextureOptions::LINEAR,
                             );
                             ctx.data_mut(|d| {
                                 d.insert_temp(egui::Id::new("load-crab"), handle.clone())
@@ -1384,7 +1384,6 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_min_inner_size([800., 540.])
-            .with_maximized(true)
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../rustle.ico")[62..16446]
                     .chunks_exact(256)
@@ -1414,6 +1413,7 @@ fn main() -> eframe::Result<()> {
             egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
             cc.egui_ctx.set_fonts(fonts);
             let app = Studio::new(arg.map(PathBuf::from));
+            splash::maximize();
             drop(splash);
             if app.prefs.scale > 0. {
                 cc.egui_ctx

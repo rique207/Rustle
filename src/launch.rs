@@ -1,7 +1,9 @@
-// The screen that opens first: commands on the left, the projects as a table.
+// The screen that opens first: the chosen song as a small Playlist, with all projects below it.
+// The same picture grows into the screen that is shown while a project opens.
 use super::*;
 use crate::ui::{rgb, sub};
 use egui::*;
+use egui_phosphor::regular as icon;
 
 // What the table shows of a project, noted when it is saved or opened.
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
@@ -31,7 +33,7 @@ impl Face {
                 .tracks
                 .iter()
                 .filter(|t| !t.clips.is_empty())
-                .take(9)
+                .take(12)
                 .map(|t| {
                     let clips = t.clips.iter().take(48);
                     (t.color, clips.map(|c| [c.at / end, c.len / end]).collect())
@@ -49,7 +51,8 @@ impl Face {
 pub struct Desk {
     sort: usize,
     flip: bool,
-    pictures: bool,
+    // Rows instead of pictures.
+    table: bool,
 }
 const MODIFIED: usize = 0;
 const NAME: usize = 1;
@@ -77,6 +80,12 @@ struct State {
     pick: Option<PathBuf>,
     // The keyboard moved the selection, so it has to be scrolled into view.
     follow: bool,
+    // What the large picture shows and when it changed to that.
+    seen: Option<PathBuf>,
+    since: f64,
+    // When this screen appeared, and the last time it was drawn.
+    born: f64,
+    last: f64,
 }
 
 // Year, month, day, hour and minute on the clock of this computer.
@@ -205,7 +214,8 @@ fn mark(ui: &Ui, r: Rect, on: bool, hot: bool, ac: Color32) {
         ui.painter().rect_filled(r, 8, tint(ui, if on { 0.13 } else { 0.06 }));
     }
     if on {
-        ui.painter().rect_filled(r.with_max_x(r.left() + 3.).shrink2(vec2(0., 8.)), 2, ac);
+        let bar = Rect::from_center_size(r.left_center() + vec2(5., 0.), vec2(3., r.height() - 14.));
+        ui.painter().rect_filled(bar, 2, ac);
     }
 }
 fn rule(ui: &Ui, r: Rect) {
@@ -265,42 +275,235 @@ fn menu(r: &Response, e: &Entry, todo: &mut Option<Do>) {
         }
     });
 }
-// Shown while a project is read and its plug-ins start.
-pub fn waiting(ctx: &Context, name: &str, step: &str, ac: Color32) {
-    let back = egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color);
-    CentralPanel::default().frame(back).show(ctx, |ui| {
-        let r = Rect::from_center_size(ui.max_rect().center(), vec2(300., 92.));
-        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-        let p = ui.painter();
-        let logo = Rect::from_min_size(r.min - vec2(0., 4.), vec2(56., 56.));
-        p.image(crab(ctx, 56.).id(), logo, whole, Color32::WHITE);
-        // "2/5   ·   Name" is the second of five plug-ins.
-        let part = step.split_once('·').and_then(|(n, name)| {
-            let (a, b) = n.trim().split_once('/')?;
-            Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?, name.trim()))
-        });
-        let text = match part {
-            Some((a, b, plugin)) => format!("{plugin} ({a} of {b})"),
-            None => step.into(),
-        };
-        let row = |y: f32| Rect::from_min_size(r.min + vec2(68., y), vec2(232., 20.));
-        line(p, row(6.), name, word(15.), ui.visuals().text_color());
-        line(p, row(27.), &text, word(12.), sub(ui));
-        let rail = Rect::from_min_size(r.min + vec2(0., 66.), vec2(300., 2.));
-        p.rect_filled(rail, 0, tint(ui, 0.14));
-        let (from, to) = match part {
-            Some((a, b, _)) => (0., (a - 0.5) / b),
-            None => {
-                let t = (ui.input(|i| i.time) as f32 * 0.8).fract() * 1.3 - 0.3;
-                (t.max(0.), (t + 0.3).min(1.))
-            }
-        };
-        let x = |t: f32| rail.left() + rail.width() * t;
-        p.rect_filled(rail.with_min_x(x(from)).with_max_x(x(to)), 0, ac);
+fn ease(u: f32) -> f32 {
+    1. - (1. - u.clamp(0., 1.)).powi(3)
+}
+fn mix(a: Rect, b: Rect, u: f32) -> Rect {
+    Rect::from_min_max(a.min.lerp(b.min, u), a.max.lerp(b.max, u))
+}
+struct Look {
+    back: Color32,
+    panel: Color32,
+    ink: Color32,
+    accent: Color32,
+}
+impl Look {
+    fn new(v: &Visuals, accent: Color32) -> Self {
+        Self { back: v.extreme_bg_color, panel: v.panel_fill, ink: v.text_color(), accent }
+    }
+}
+// A song drawn like the Playlist does it. Clips light up as the playhead passes them.
+// `grown` draws the grid in at the start.
+fn song(p: &Painter, r: Rect, face: Option<&Face>, l: &Look, head: f32, grown: f32, round: u8) {
+    const RULER: f32 = 22.;
+    let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
+    p.rect_filled(r, round, l.back);
+    let top = CornerRadius { nw: round, ne: round, sw: 0, se: 0 };
+    p.rect_filled(r.with_max_y(r.top() + RULER), top, l.panel.lerp_to_gamma(l.back, 0.35));
+    let bars = face.map_or(32, |f| f.bars).max(4) as f32;
+    let mut step = 1.;
+    while r.width() / bars * step < 54. {
+        step *= 2.;
+    }
+    let faint = |k: f32| l.ink.gamma_multiply(k * grown);
+    for k in 0..=(bars / step) as usize {
+        let bar = k as f32 * step;
+        let x = r.left() + bar / bars * r.width();
+        let tall = r.top() + (r.height()) * ease(grown * 1.6 - k as f32 * step / bars * 0.6);
+        p.vline(x, r.top()..=tall, (1., faint(0.09)));
+        p.text(
+            pos2(x + 6., r.top() + RULER / 2.),
+            Align2::LEFT_CENTER,
+            format!("{}", bar + 1.),
+            word(10.5),
+            faint(0.55),
+        );
+        let half = x + r.width() * step / bars / 2.;
+        p.vline(half, r.top() + RULER..=tall.max(r.top() + RULER), (1., faint(0.035)));
+    }
+    let rows = face.map_or(0, |f| f.rows.len());
+    let body = r.height() - RULER;
+    let h = if rows == 0 { 44. } else { (body / rows as f32).clamp(20., 58.) };
+    for i in 1..=(body / h) as usize {
+        let y = r.top() + RULER + i as f32 * h;
+        p.hline(r.left()..=r.left() + r.width() * ease(grown * 1.5 - i as f32 * 0.04), y, (1., faint(0.055)));
+    }
+    let play = r.left() + head * r.width();
+    let title = (h * 0.24).clamp(4., 13.);
+    for (i, (color, clips)) in face.iter().flat_map(|f| &f.rows).enumerate() {
+        let c = crate::backdrop::hue(color % 8);
+        for [at, len] in clips {
+            let x = r.left() + at * r.width();
+            let clip = Rect::from_min_size(
+                pos2(x + 1., r.top() + RULER + i as f32 * h + 2.),
+                vec2((len * r.width() - 2.).max(2.), h - 4.),
+            );
+            // It takes a moment from grey to full color.
+            let lit = ((play - x) / (r.width() * 0.05)).clamp(0., 1.);
+            let shade = c.lerp_to_gamma(l.back, 0.72 * (1. - lit));
+            let tone = 4.min((clip.width() / 3.) as u8);
+            p.rect_filled(clip, tone, shade.gamma_multiply(0.24));
+            let bar = clip.with_max_y(clip.top() + title);
+            p.rect_filled(bar, CornerRadius { nw: tone, ne: tone, sw: 0, se: 0 }, shade.gamma_multiply(0.92));
+            p.rect_stroke(clip, tone, (1., shade.gamma_multiply(0.55)), StrokeKind::Inside);
+        }
+    }
+    if head > 0. && head < 1. {
+        beam(p, play, r, l.accent, 1.);
+    }
+}
+// The playhead with a trail of light behind it.
+fn beam(p: &Painter, x: f32, r: Rect, c: Color32, k: f32) {
+    let mut m = Mesh::default();
+    for (at, a) in [(x - 90., 0.), (x, 0.22 * k)] {
+        m.colored_vertex(pos2(at, r.top()), c.gamma_multiply(a));
+        m.colored_vertex(pos2(at, r.bottom()), c.gamma_multiply(a));
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 2, 3);
+    p.add(m);
+    p.vline(x, r.y_range(), (2., c.gamma_multiply(k)));
+    let tip = vec![pos2(x - 6., r.top()), pos2(x + 6., r.top()), pos2(x, r.top() + 8.)];
+    p.add(Shape::convex_polygon(tip, c.gamma_multiply(k), Stroke::NONE));
+}
+// Darkens the lower part of a picture so that words can be read on it.
+fn shadow(p: &Painter, r: Rect, c: Color32, round: u8) {
+    let edge = r.bottom() - round as f32;
+    let mut m = Mesh::default();
+    for (y, a) in [(r.top(), 0.), (r.top() + r.height() * 0.6, 0.86), (edge, 0.97)] {
+        m.colored_vertex(pos2(r.left(), y), c.gamma_multiply(a));
+        m.colored_vertex(pos2(r.right(), y), c.gamma_multiply(a));
+    }
+    for k in [0, 2] {
+        m.add_triangle(k, k + 1, k + 2);
+        m.add_triangle(k + 1, k + 2, k + 3);
+    }
+    p.add(m);
+    let foot = CornerRadius { nw: 0, ne: 0, sw: round, se: round };
+    p.rect_filled(r.with_min_y(edge), foot, c.gamma_multiply(0.97));
+}
+// The large words at the bottom of the opening screen.
+fn caption(ctx: &Context, p: &Painter, r: Rect, name: &str, text: &str, l: &Look, k: f32) {
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    shadow(p, r.with_min_y(r.bottom() - (r.height() * 0.5).min(260.)), l.back, 0);
+    let o = pos2(r.left() + 40., r.bottom() - 104.);
+    p.image(crab(ctx, 64.).id(), Rect::from_min_size(o, vec2(64., 64.)), whole, Color32::WHITE.gamma_multiply(k));
+    let row = |y: f32, h: f32| Rect::from_min_size(o + vec2(82., y), vec2((r.width() - 170.).max(40.), h));
+    line(p, row(4., 34.), name, word(27.), l.ink.gamma_multiply(k));
+    line(p, row(38., 20.), text, word(13.), l.ink.gamma_multiply(0.62 * k));
+}
+#[derive(Clone, Copy)]
+struct Wait {
+    last: f64,
+    age: f32,
+    head: f32,
+}
+fn hero_id() -> Id {
+    Id::new("launch-hero")
+}
+// Shown while a project is read and its plug-ins start. The playhead is the progress.
+fn waiting(ctx: &Context, face: Option<&Face>, from: Option<Rect>, name: &str, step: &str, ac: Color32) {
+    // "2/5   ·   Name" is the second of five plug-ins.
+    let part = step.split_once('·').and_then(|(n, name)| {
+        let (a, b) = n.trim().split_once('/')?;
+        Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?, name.trim()))
     });
+    let text = match part {
+        Some((a, b, plugin)) => format!("{plugin}  ({a} of {b})"),
+        None => step.into(),
+    };
+    let now = ctx.input(|i| i.time);
+    let id = Id::new("launch-waiting");
+    let old = ctx.data(|d| d.get_temp::<Wait>(id)).filter(|w| now - w.last < 0.7);
+    let mut w = old.unwrap_or(Wait { last: now, age: 0., head: 0. });
+    let dt = ((now - w.last) as f32).min(0.05);
+    w.last = now;
+    w.age += dt;
+    let goal = match part {
+        Some((a, b, _)) => 0.3 + 0.66 * (a - 0.5) / b,
+        // Nobody knows how long reading takes: quick at first, then ever slower.
+        None => 0.3 * (1. - (-w.age / 0.9).exp()),
+    };
+    w.head += (goal - w.head).max(0.) * (1. - (-dt * 7.).exp());
+    ctx.data_mut(|d| d.insert_temp(id, w));
+    let speed = crate::panels::motion(ctx);
+    let u = if speed > 0. { ease(w.age / (0.4 * speed)) } else { 1. };
+    let l = Look::new(&ctx.style().visuals, ac);
+    let back = egui::Frame::NONE.fill(l.panel.lerp_to_gamma(l.back, u));
+    CentralPanel::default().frame(back).show(ctx, |ui| {
+        let full = ui.max_rect();
+        let r = from.map_or(full, |f| mix(f, full, u));
+        let round = (10. * (1. - u)) as u8;
+        song(ui.painter(), r, face, &l, w.head.max(0.004), 1., round);
+        caption(ctx, ui.painter(), r, name, &text, &l, u);
+    });
+}
+// What is drawn over the workspace while it appears: the playhead runs across the window
+// and uncovers it.
+pub struct Arrive {
+    face: Option<Face>,
+    name: String,
+    text: String,
+    // A new song first draws its empty grid.
+    fresh: bool,
+    age: f32,
+}
+impl Arrive {
+    pub fn new(p: &Project, name: String, text: &str, fresh: bool) -> Self {
+        let face = Face::new(PathBuf::new(), p);
+        Self {
+            face: (!face.rows.is_empty() && !fresh).then_some(face),
+            name,
+            text: text.into(),
+            fresh,
+            age: 0.,
+        }
+    }
+    // For pictures: as it is this long before or after its start.
+    #[cfg(feature = "png")]
+    pub fn at(mut self, age: f32) -> Self {
+        self.age = age;
+        self
+    }
 }
 
 impl Studio {
+    pub fn wait_screen(&self, ctx: &Context, step: &str) {
+        let face = self.prefs.faces.iter().find(|f| title(&f.path) == self.opening_name);
+        let from = ctx.data(|d| d.get_temp::<Rect>(hero_id())).filter(|_| self.landing);
+        waiting(ctx, face, from, &self.opening_name, step, self.prefs.color());
+    }
+    pub fn arriving(&mut self, ctx: &Context) {
+        let ac = self.accent();
+        let speed = crate::panels::motion(ctx);
+        let Some(a) = self.arrive.as_mut().filter(|_| speed > 0.) else {
+            self.arrive = None;
+            return;
+        };
+        // Reading a large song may hold up a frame, which must not swallow the movement.
+        a.age += ctx.input(|i| i.stable_dt).min(0.034) / speed;
+        let hold = if a.fresh { 0.5 } else { 0.06 };
+        let u = (a.age - hold) / 0.62;
+        if u >= 1. {
+            self.arrive = None;
+            return;
+        }
+        ctx.request_repaint();
+        let u = u.max(0.);
+        // Slow at both ends.
+        let run = u * u * (3. - 2. * u);
+        let r = ctx.screen_rect();
+        let l = Look::new(&ctx.style().visuals, ac);
+        let layer = LayerId::new(Order::Tooltip, Id::new("arriving"));
+        let x = r.left() + run * r.width();
+        let p = ctx.layer_painter(layer).with_clip_rect(r.with_min_x(x));
+        let grown = if a.fresh { ease(a.age / 0.45) } else { 1. };
+        song(&p, r, a.face.as_ref(), &l, 1., grown, 0);
+        caption(ctx, &p, r, &a.name, &a.text, &l, grown);
+        if u > 0. {
+            beam(&ctx.layer_painter(layer), x, r, ac, 1. - (u - 0.8).max(0.) * 5.);
+        }
+    }
     pub fn note_face(&mut self) {
         let Some(path) = self.path.clone() else { return };
         let recent = &self.prefs.recent;
@@ -342,49 +545,28 @@ impl Studio {
         }
         let chosen = at(&state);
         let any = !self.prefs.recent.is_empty();
-        let room = ctx.available_rect().width();
-        if any && room > 940. {
-            SidePanel::right("launch-facts")
-                .exact_width((room * 0.29).clamp(280., 380.))
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(16))
-                .show(ctx, |ui| {
-                    if let Some(e) = chosen.map(|i| &list[i]) {
-                        facts(ui, e, ac, &mut todo);
-                    }
-                });
-        } else if any {
-            TopBottomPanel::bottom("launch-foot")
-                .exact_height(44.)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(Margin::symmetric(16, 8)))
-                .show(ctx, |ui| {
-                    if let Some(e) = chosen.map(|i| &list[i]) {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let on = e.time.is_some();
-                            if main_button(ui, "Open", 84., on, ac).clicked() && on {
-                                todo = Some(Do::Open(e.path.clone()));
-                            }
-                            ui.add_space(10.);
-                            let r = ui.available_rect_before_wrap();
-                            line(ui.painter(), r, &e.path.display().to_string(), word(12.), sub(ui));
-                        });
-                    }
-                });
+        let time = ctx.input(|i| i.time);
+        if time - state.last > 1.5 {
+            (state.born, state.since) = (time, time);
+        }
+        state.last = time;
+        if state.seen != state.pick {
+            state.seen = state.pick.clone();
+            state.since = time;
         }
         CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color))
+            .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                self.launch_recover(ui, any);
+                self.launch_recover(ui);
                 if !any {
                     self.launch_first(ui, ac);
                     return;
                 }
+                hero(ui, chosen.map(|i| &list[i]), &state, ac, &mut todo);
                 self.launch_head(ui, &mut state, list.len(), ac);
-                let columns = if self.prefs.desk.pictures {
-                    (((ui.available_width() - 24.) / 196.).floor() as usize).max(1)
+                let columns = if !self.prefs.desk.table {
+                    (((ui.available_width() - 24.) / 212.).floor() as usize).max(1)
                 } else {
                     1
                 };
@@ -432,7 +614,7 @@ impl Studio {
                         let text = format!("No project matches \"{}\".", state.find.trim());
                         ui.label(RichText::new(text).color(sub(ui)));
                     });
-                } else if self.prefs.desk.pictures {
+                } else if !self.prefs.desk.table {
                     tiles(ui, &list, &mut state, columns, ac, &mut todo);
                 } else {
                     self.launch_table(ui, &list, &mut state, ac, &mut todo);
@@ -517,51 +699,65 @@ impl Studio {
     }
     fn launch_rail(&mut self, ctx: &Context, ac: Color32) {
         SidePanel::left("launch")
-            .exact_width(196.)
+            .exact_width(RAIL)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let (r, _) = ui.allocate_exact_size(vec2(196., 74.), Sense::hover());
-                let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-                let logo = Rect::from_center_size(pos2(r.left() + 36., r.top() + 35.), vec2(44., 44.));
-                ui.painter().image(crab(ctx, 44.).id(), logo, whole, Color32::WHITE);
                 let ink = ui.visuals().text_color();
-                let at = |y: f32| Rect::from_min_size(r.min + vec2(66., y), vec2(120., 20.));
-                line(ui.painter(), at(18.), "Rustle", word(16.), ink);
-                line(ui.painter(), at(36.), update::VERSION, figure(11.), sub(ui));
+                let (r, _) = ui.allocate_exact_size(vec2(RAIL, 84.), Sense::hover());
+                let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+                let logo = Rect::from_center_size(pos2(r.left() + 40., r.top() + 42.), vec2(48., 48.));
+                ui.painter().image(crab(ctx, 48.).id(), logo, whole, Color32::WHITE);
+                let at = |y: f32| Rect::from_min_size(r.min + vec2(74., y), vec2(120., 22.));
+                line(ui.painter(), at(21.), "Rustle", word(19.), ink);
+                line(ui.painter(), at(42.), update::VERSION, figure(11.), sub(ui));
                 let keys = |id: &str| {
                     let c = binds::find(id).map(|c| binds::keys(&self.prefs.keys, c));
                     c.unwrap_or_default()
                 };
                 let ready = self.ready.as_ref().map(|r| r.0.clone());
                 let rows = [
-                    ("New project", keys("new")),
-                    ("Open", keys("open")),
-                    ("Demo song", String::new()),
-                    ("Settings", keys("settings")),
-                    ("Updates", ready.clone().unwrap_or_default()),
+                    (icon::PLUS, "New project", keys("new")),
+                    (icon::FOLDER_OPEN, "Open", keys("open")),
+                    (icon::MUSIC_NOTES, "Demo song", String::new()),
+                    (icon::GEAR_SIX, "Settings", keys("settings")),
+                    (icon::DOWNLOAD_SIMPLE, "Updates", ready.clone().unwrap_or_default()),
                 ];
-                for (i, (name, side)) in rows.into_iter().enumerate() {
+                for (i, (glyph, name, side)) in rows.into_iter().enumerate() {
                     if i == 3 {
                         ui.add_space(8.);
-                        let (r, _) = ui.allocate_exact_size(vec2(196., 1.), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(RAIL, 1.), Sense::hover());
                         rule(ui, r.shrink2(vec2(16., 0.)));
                         ui.add_space(8.);
                     }
-                    let (r, b) = ui.allocate_exact_size(vec2(196., 28.), Sense::click());
-                    mark(ui, r, false, b.hovered() || b.has_focus(), ac);
-                    let fresh = i == 4 && ready.is_some();
+                    let first = i == 0;
+                    let (r, b) =
+                        ui.allocate_exact_size(vec2(RAIL, if first { 46. } else { 36. }), Sense::click());
+                    let r = r.shrink2(vec2(12., if first { 3. } else { 1. }));
+                    let hot = ui.ctx().animate_bool_with_time(b.id, b.hovered() || b.has_focus(), 0.12);
                     let p = ui.painter();
-                    line(p, r.shrink2(vec2(16., 0.)), name, word(13.), ink);
+                    // The first one is what most people come for.
+                    let (fill, tone, quiet) = if first {
+                        let dark = rgb(26, 23, 22);
+                        (ac.lerp_to_gamma(Color32::WHITE, 0.14 * hot), dark, dark.gamma_multiply(0.65))
+                    } else {
+                        (tint(ui, 0.08 * hot), ink, sub(ui))
+                    };
+                    p.rect_filled(r, 8, fill);
+                    let mark = if first { tone } else { sub(ui).lerp_to_gamma(ac, hot) };
+                    p.text(r.left_center() + vec2(20., 0.), Align2::CENTER_CENTER, glyph, word(17.), mark);
+                    line(p, r.with_min_x(r.left() + 40.), name, word(13.5), tone);
+                    let fresh = i == 4 && ready.is_some();
                     p.text(
-                        r.right_center() - vec2(16., 0.),
+                        r.right_center() - vec2(12., 0.),
                         Align2::RIGHT_CENTER,
                         side,
                         figure(11.),
-                        if fresh { ac } else { sub(ui) },
+                        if fresh { ac } else { quiet },
                     );
+                    let b = b.on_hover_cursor(CursorIcon::PointingHand);
                     if b.clicked() {
                         match i {
                             0 => self.create_project(false),
@@ -583,40 +779,47 @@ impl Studio {
                 });
             });
     }
-    // The first time there is nothing to list.
+    // The first time there is nothing to list: an empty Playlist waits for a song.
     fn launch_first(&mut self, ui: &mut Ui, ac: Color32) {
-        ui.add_space(26.);
+        let time = ui.input(|i| i.time);
+        let born = ui.ctx().data(|d| d.get_temp::<State>(Id::new("launch"))).map_or(time, |s| s.born);
+        let age = age(ui.ctx(), time - born, 1.4);
+        let l = Look::new(ui.visuals(), ac);
+        let r = ui.available_rect_before_wrap().shrink(16.).with_min_x(ui.max_rect().left() + 4.);
+        ui.data_mut(|d| d.insert_temp(hero_id(), r));
+        song(ui.painter(), r, None, &l, age, ease(age * 1.6), 10);
+        let block = Rect::from_center_size(r.center(), vec2(r.width().min(560.), 190.));
+        ui.painter().rect_filled(block.expand2(vec2(10., 14.)), 12, l.back.gamma_multiply(0.94));
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(block).layout(Layout::top_down(Align::Center)));
+        let ui = &mut ui;
+        ui.spacing_mut().item_spacing = vec2(8., 8.);
+        ui.add_space(8.);
+        ui.label(RichText::new("Your first song starts here").size(25.));
+        ui.label(
+            RichText::new("A new project asks for a folder. The song, its recordings and its exports are kept there.")
+                .color(sub(ui)),
+        );
+        ui.add_space(12.);
         ui.horizontal(|ui| {
-            ui.add_space(28.);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                ui.label(RichText::new("No projects yet").size(16.));
-                ui.label(
-                    RichText::new("A new project asks for a folder. The song, its recordings and its exports are kept there.")
-                        .color(sub(ui)),
-                );
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    if main_button(ui, "New project", 116., true, ac).clicked() {
-                        self.create_project(false);
-                    }
-                    if plain_button(ui, "Open", 84.).clicked() {
-                        self.launch_open();
-                    }
-                    if plain_button(ui, "Demo song", 104.).clicked() {
-                        self.create_project(true);
-                    }
-                });
-                ui.add_space(14.);
-                ui.label(
-                    RichText::new("You can also drop files on this window: Rustle and FL Studio projects, audio, MIDI.")
-                        .color(sub(ui)),
-                );
-            });
+            ui.add_space((block.width() - 336.).max(0.) / 2.);
+            if main_button(ui, "New project", 120., true, ac).clicked() {
+                self.create_project(false);
+            }
+            if plain_button(ui, "Open", 90.).clicked() {
+                self.launch_open();
+            }
+            if plain_button(ui, "Demo song", 110.).clicked() {
+                self.create_project(true);
+            }
         });
+        ui.add_space(12.);
+        ui.label(
+            RichText::new("Or drop files here: Rustle and FL Studio projects, audio, MIDI.").color(sub(ui)),
+        );
     }
     // Copies that Rustle keeps by itself, when they are newer than every saved project.
-    fn launch_recover(&mut self, ui: &mut Ui, any: bool) {
+    fn launch_recover(&mut self, ui: &mut Ui) {
+        let ac = self.accent();
         let ctx = ui.ctx().clone();
         let last = self.prefs.recent.iter().filter_map(|p| saved(&ctx, p)).max();
         for (label, name) in [
@@ -628,15 +831,15 @@ impl Studio {
                 continue;
             };
             let (r, b) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-            ui.painter().rect_filled(r, 0, tint(ui, if b.hovered() { 0.13 } else { 0.07 }));
-            rule(ui, r.with_min_y(r.bottom() - 1.));
-            let left = r.left() + if any { 16. } else { 28. };
+                ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+            let r = r.with_min_y(r.top() + 8.).with_max_x(r.right() - 16.).with_min_x(r.left() + 4.);
+            ui.painter().rect_filled(r, 8, ac.gamma_multiply(if b.hovered() { 0.26 } else { 0.15 }));
+            let left = r.left() + 14.;
             let p = ui.painter();
             let w = line(p, r.with_min_x(left), label, word(13.), ui.visuals().text_color());
             line(p, r.with_min_x(left + w + 14.), &modified(time), figure(12.), sub(ui));
             p.text(
-                r.right_center() - vec2(16., 0.),
+                r.right_center() - vec2(14., 0.),
                 Align2::RIGHT_CENTER,
                 "Recover",
                 word(13.),
@@ -648,16 +851,16 @@ impl Studio {
         }
     }
     fn launch_head(&mut self, ui: &mut Ui, state: &mut State, shown: usize, ac: Color32) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
         let ink = ui.visuals().text_color();
         let all = self.prefs.recent.len();
-        let w = line(ui.painter(), r.with_min_x(r.left() + 16.), "Projects", word(15.), ink);
+        let w = line(ui.painter(), r.with_min_x(r.left() + 8.), "Projects", word(15.), ink);
         let count = if shown == all { all.to_string() } else { format!("{shown} of {all}") };
-        let at = r.left() + 16. + w + 10.;
+        let at = r.left() + 8. + w + 10.;
         line(ui.painter(), r.with_min_x(at), &count, figure(12.), sub(ui));
         let mut right = ui.new_child(
             UiBuilder::new()
-                .max_rect(r.shrink2(vec2(16., 9.)))
+                .max_rect(r.shrink2(vec2(16., 10.)))
                 .layout(Layout::right_to_left(Align::Center)),
         );
         let ui = &mut right;
@@ -695,19 +898,12 @@ impl Studio {
             state.find.clear();
         }
         ui.add_space(12.);
-        for (name, pictures) in [("Pictures", true), ("List", false)] {
-            let (r, b) = ui.allocate_exact_size(vec2(if pictures { 68. } else { 44. }, 26.), Sense::click());
-            let on = self.prefs.desk.pictures == pictures;
-            if on || b.hovered() {
-                ui.painter().rect_filled(r, 8, tint(ui, if on { 0.13 } else { 0.06 }));
-            }
-            if on {
-                ui.painter().rect_filled(r.with_min_y(r.bottom() - 2.), 0, ac);
-            }
-            let c = if on { ui.visuals().text_color() } else { sub(ui) };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, name, word(12.5), c);
-            if b.clicked() && !on {
-                self.prefs.desk.pictures = pictures;
+        ui.spacing_mut().item_spacing.x = 3.;
+        for (glyph, hint, table) in [(icon::LIST, "List", true), (icon::SQUARES_FOUR, "Pictures", false)] {
+            let on = self.prefs.desk.table == table;
+            if crate::ui::button(ui, glyph, on, ac).on_hover_text(hint).clicked() && !on {
+                self.prefs.desk.table = table;
+                state.born = ui.input(|i| i.time);
                 self.launch_keep();
             }
         }
@@ -725,7 +921,7 @@ impl Studio {
         ac: Color32,
         todo: &mut Option<Do>,
     ) {
-        let wide = ui.available_width();
+        let wide = ui.available_width() - 16.;
         // What is less important leaves first when the window gets narrow.
         let folder = wide > 780.;
         let strip = if wide > 640. { 132. } else { 96. };
@@ -775,7 +971,8 @@ impl Studio {
                 self.launch_keep();
             }
         }
-        rule(ui, head.with_min_y(head.bottom() - 1.));
+        let well = ui.available_rect_before_wrap().with_max_x(ui.max_rect().right() - 16.).with_min_x(ui.max_rect().left() + 4.);
+        ui.painter().rect_filled(well.with_max_y(well.bottom() + 12.), 10, ui.visuals().extreme_bg_color);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let (ink, soft) = (ui.visuals().text_color(), sub(ui));
             for e in list {
@@ -789,7 +986,7 @@ impl Studio {
                 if !ui.is_rect_visible(r) {
                     continue;
                 }
-                mark(ui, r, on, b.hovered(), ac);
+                mark(ui, r.with_min_x(r.left() + 7.).with_max_x(r.right() - 3.).shrink2(vec2(0., 1.)), on, b.hovered(), ac);
                 let here = e.time.is_some();
                 let fade = if here { 1. } else { 0.35 };
                 let p = ui.painter();
@@ -824,7 +1021,7 @@ impl Studio {
     // Example projects for the pictures of this screen.
     #[cfg(feature = "png")]
     pub fn show_launch(&mut self, count: usize, pictures: bool) {
-        self.prefs.desk = Desk { pictures, ..Default::default() };
+        self.prefs.desk = Desk { table: !pictures, ..Default::default() };
         let dir = std::env::temp_dir().join("RustlePictures").join("projects");
         self.prefs.recent.clear();
         self.prefs.faces.clear();
@@ -877,15 +1074,13 @@ fn tiles(
     todo: &mut Option<Do>,
 ) {
     let wide = ui.available_width();
-    rule(ui, Rect::from_min_size(ui.cursor().min, vec2(wide, 1.)));
+    let now = ui.input(|i| i.time) - state.born;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.add_space(12.);
-        let w = ((wide - 24.) / columns as f32).floor();
-        for row in list.chunks(columns) {
+        let w = ((wide - 12.) / columns as f32).floor();
+        for (n, row) in list.chunks(columns).enumerate() {
             ui.horizontal(|ui| {
-                ui.add_space(12.);
-                for e in row {
-                    let (r, b) = ui.allocate_exact_size(vec2(w, 142.), Sense::click());
+                for (k, e) in row.iter().enumerate() {
+                    let (r, b) = ui.allocate_exact_size(vec2(w, 154.), Sense::click());
                     let on = state.pick.as_ref() == Some(&e.path);
                     if on && state.follow {
                         ui.scroll_to_rect(r, None);
@@ -895,76 +1090,119 @@ fn tiles(
                     if !ui.is_rect_visible(r) {
                         continue;
                     }
-                    mark(ui, r, on, b.hovered(), ac);
+                    // Cards come up one after the other when the screen appears.
+                    let come = age(ui.ctx(), now - 0.03 * (n * columns + k).min(16) as f64, 0.3);
+                    let hot = ui.ctx().animate_bool_with_time(b.id.with("hot"), b.hovered(), 0.12);
+                    let sel = ui.ctx().animate_bool_with_time(b.id.with("on"), on, 0.14);
+                    let r = r.shrink2(vec2(4., 4.)).translate(vec2(0., 16. * (1. - ease(come)) - 2. * hot));
+                    let mut p = ui.painter().clone();
+                    p.multiply_opacity(ease(come));
                     let here = e.time.is_some();
-                    let shot = Rect::from_min_size(r.min + vec2(8., 8.), vec2(w - 16., 88.));
-                    let p = ui.painter();
-                    p.rect_filled(shot, 0, ui.visuals().panel_fill);
-                    art(p, shot.shrink2(vec2(7., 8.)), e.face.as_ref(), 11., 1., if here { 1. } else { 0.35 });
-                    let at = |y: f32| Rect::from_min_size(pos2(shot.left(), r.top() + y), vec2(shot.width(), 18.));
+                    let v = ui.visuals();
+                    p.rect_filled(r, 10, v.extreme_bg_color.lerp_to_gamma(v.text_color(), 0.05 * hot + 0.03 * sel));
+                    let shot = Rect::from_min_max(r.min + vec2(10., 10.), pos2(r.right() - 10., r.bottom() - 48.));
+                    art(&p, shot, e.face.as_ref(), 13., 1.5, if here { 1. } else { 0.35 });
+                    if e.face.as_ref().is_none_or(|f| f.rows.is_empty()) {
+                        p.text(shot.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTES, word(26.), tint(ui, 0.16));
+                    }
+                    if sel > 0. {
+                        p.rect_stroke(r, 10, (1.6, ac.gamma_multiply(sel)), StrokeKind::Inside);
+                    }
+                    let at = |y: f32| {
+                        Rect::from_min_size(pos2(r.left() + 12., r.bottom() - y), vec2(r.width() - 24., 18.))
+                    };
                     let (ink, soft) = (ui.visuals().text_color(), sub(ui));
-                    line(p, at(99.), &e.name, word(13.), if here { ink } else { soft });
-                    let tempo = e.face.as_ref().map_or(String::new(), |f| format!("{:.0}", f.bpm));
-                    p.text(at(117.).right_center(), Align2::RIGHT_CENTER, &tempo, figure(11.5), soft);
+                    line(&p, at(42.), &e.name, word(13.5), if here { ink } else { soft });
+                    let tempo = e.face.as_ref().map_or(String::new(), |f| format!("{:.0} bpm", f.bpm));
+                    p.text(at(23.).right_center(), Align2::RIGHT_CENTER, &tempo, word(11.5), soft);
                     let when = e.time.map_or("File not found".into(), modified);
-                    line(p, at(117.), &when, figure(11.5), soft);
+                    line(&p, at(23.).with_max_x(r.right() - 70.), &when, word(11.5), soft);
                 }
             });
         }
         ui.add_space(12.);
     });
 }
-// The selected project beside the list.
-fn facts(ui: &mut Ui, e: &Entry, ac: Color32, todo: &mut Option<Do>) {
-    ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let wide = ui.available_width();
+const RAIL: f32 = 212.;
+// How far a movement of some length has come. Asks for the next frame until it is over.
+fn age(ctx: &Context, since: f64, length: f32) -> f32 {
+    let speed = crate::panels::motion(ctx);
+    if speed <= 0. {
+        return 1.;
+    }
+    let u = since as f32 / (length * speed);
+    if u < 1. {
+        ctx.request_repaint();
+    }
+    u.clamp(0., 1.)
+}
+// The chosen song in large. The playhead runs through it once and gives it its colors.
+fn hero(ui: &mut Ui, e: Option<&Entry>, state: &State, ac: Color32, todo: &mut Option<Do>) {
+    let tall = (ui.ctx().screen_rect().height() * 0.4).clamp(190., 400.);
+    let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::click());
+    let r = Rect::from_min_max(r.min + vec2(4., 16.), r.max - vec2(16., 0.));
+    ui.data_mut(|d| d.insert_temp(hero_id(), r));
+    let l = Look::new(ui.visuals(), ac);
+    let since = ui.input(|i| i.time) - state.since;
+    let u = age(ui.ctx(), since, 1.1);
+    let run = u * u * (3. - 2. * u);
+    let grown = ease(age(ui.ctx(), ui.input(|i| i.time) - state.born, 0.6));
+    let face = e.and_then(|e| e.face.as_ref());
+    song(ui.painter(), r, face, &l, if face.is_some() { run } else { 1. }, grown, 10);
+    let Some(e) = e else { return };
     let here = e.time.is_some();
-    let (r, _) = ui.allocate_exact_size(vec2(wide, (wide * 0.56).round()), Sense::hover());
-    ui.painter().rect_filled(r, 0, ui.visuals().extreme_bg_color);
-    match &e.face {
-        Some(f) if !f.rows.is_empty() => {
-            art(ui.painter(), r.shrink(10.), Some(f), 20., 1.5, if here { 1. } else { 0.35 })
-        }
-        _ => {
-            let text = if e.face.is_some() { "Empty arrangement" } else { "No preview until it is opened" };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, text, word(12.), sub(ui));
-        }
+    if b.double_clicked() && here {
+        *todo = Some(Do::Open(e.path.clone()));
     }
-    ui.add_space(14.);
-    ui.add(Label::new(RichText::new(&e.name).size(15.)).wrap());
-    ui.add_space(10.);
-    let mut fact = |name: &str, value: String, numbers: bool| {
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui(vec2(74., 21.), |ui| {
-                ui.set_width(74.);
-                ui.label(RichText::new(name).size(12.5).color(sub(ui)));
-            });
-            let text = RichText::new(value).size(if numbers { 12. } else { 12.5 });
-            ui.add(Label::new(if numbers { text.monospace() } else { text }).wrap());
-        });
-        ui.add_space(5.);
+    menu(&b, e, todo);
+    shadow(ui.painter(), r.with_min_y(r.bottom() - (r.height() * 0.62).min(170.)), l.back, 10);
+    let come = ease(age(ui.ctx(), since, 0.35));
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(come);
+    let buttons = if here { 230. } else { 190. };
+    let left = r.left() + 22. - 14. * (1. - come);
+    let row = |y: f32, h: f32| {
+        Rect::from_min_max(pos2(left, r.bottom() - y), pos2(r.right() - buttons - 26., r.bottom() - y + h))
     };
-    fact("Modified", e.time.map_or("File not found".into(), modified), here);
-    if let Some(f) = &e.face {
-        fact("Tempo", format!("{} BPM", (f.bpm * 100.).round() / 100.), true);
-        fact("Length", format!("{}, {} bars", length(f.seconds()), f.bars), true);
-        fact("Tracks", f.tracks.to_string(), true);
-    }
-    fact("Folder", e.folder.clone(), false);
-    ui.add_space(11.);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.;
-        if here {
-            if main_button(ui, "Open", 96., true, ac).clicked() {
-                *todo = Some(Do::Open(e.path.clone()));
-            }
-            if plain_button(ui, "Show in folder", 118.).clicked() {
-                *todo = Some(Do::Show(e.path.clone()));
-            }
-        } else if plain_button(ui, "Remove from this list", 158.).clicked() {
-            *todo = Some(Do::Forget(e.path.clone()));
+    line(&p, row(76., 34.), &e.name, word(27.), l.ink);
+    let mut parts = vec![e.time.map_or("File not found".into(), modified)];
+    match &e.face {
+        Some(f) => {
+            parts.push(format!("{} BPM", (f.bpm * 100.).round() / 100.));
+            parts.push(length(f.seconds()));
+            parts.push(format!("{} bars", f.bars));
+            parts.push(format!("{} track{}", f.tracks, if f.tracks == 1 { "" } else { "s" }));
         }
-    });
+        None => parts.push("No preview until it is opened".into()),
+    }
+    line(&p, row(38., 20.), &parts.join("   ·   "), word(12.5), sub(ui));
+    let place = Rect::from_min_max(
+        pos2(r.right() - 20. - buttons, r.bottom() - 58.),
+        pos2(r.right() - 20., r.bottom() - 18.),
+    );
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)));
+    let ui = &mut ui;
+    ui.spacing_mut().item_spacing.x = 8.;
+    if here {
+        if big_button(ui, icon::PLAY, "Open", ac).clicked() {
+            *todo = Some(Do::Open(e.path.clone()));
+        }
+        if plain_button(ui, "Show in folder", 116.).on_hover_text(&e.folder).clicked() {
+            *todo = Some(Do::Show(e.path.clone()));
+        }
+    } else if plain_button(ui, "Remove from this list", 160.).clicked() {
+        *todo = Some(Do::Forget(e.path.clone()));
+    }
+}
+fn big_button(ui: &mut Ui, glyph: &str, text: &str, ac: Color32) -> Response {
+    let (r, b) = ui.allocate_exact_size(vec2(104., 38.), Sense::click());
+    let hot = ui.ctx().animate_bool_with_time(b.id, b.hovered(), 0.12);
+    let p = ui.painter();
+    p.rect_filled(r.expand(1.5 * hot), 9, ac.lerp_to_gamma(Color32::WHITE, 0.14 * hot));
+    let ink = rgb(26, 23, 22);
+    p.text(r.left_center() + vec2(28., 0.), Align2::CENTER_CENTER, glyph, word(16.), ink);
+    p.text(r.left_center() + vec2(43., 0.), Align2::LEFT_CENTER, text, word(15.), ink);
+    b.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 #[test]
@@ -999,7 +1237,7 @@ fn project_list() {
     for (sort, flip, want) in
         [(MODIFIED, false, "cbA"), (NAME, false, "Abc"), (NAME, true, "cbA"), (TEMPO, false, "cbA")]
     {
-        arrange(&mut list, &Desk { sort, flip, pictures: false });
+        arrange(&mut list, &Desk { sort, flip, table: false });
         assert_eq!(list.iter().map(|e| e.name.as_str()).collect::<String>(), want);
     }
 }
@@ -1033,11 +1271,11 @@ fn the_first_screen_works_with_the_keyboard() {
     s.prefs.recent = ["one", "two", "three"].map(|n| format!("{n}.rustle").into()).to_vec();
     for size in [small, vec2(800., 540.), vec2(2100., 1100.)] {
         for pictures in [false, true] {
-            s.prefs.desk.pictures = pictures;
+            s.prefs.desk.table = !pictures;
             show(&mut s, size, vec![]);
         }
     }
-    s.prefs.desk = Desk { sort: NAME, ..Default::default() };
+    s.prefs.desk = Desk { sort: NAME, table: true, ..Default::default() };
     let name = |s: &State| title(s.pick.as_ref().unwrap());
     show(&mut s, small, vec![press(Key::Home)]);
     assert_eq!(name(&show(&mut s, small, vec![])), "one");

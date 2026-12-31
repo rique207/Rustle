@@ -106,10 +106,10 @@ pub fn level_color(peak: f32) -> Color32 {
 pub fn meter(ui: &mut Ui, x: f32, w: f32, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 6.), Sense::hover());
     ui.painter()
-        .rect_filled(r, 8, ui.visuals().extreme_bg_color);
+        .rect_filled(r, 3, ui.visuals().extreme_bg_color);
     ui.painter().rect_filled(
         Rect::from_min_size(r.min, vec2(w * x.clamp(0., 1.).sqrt(), 6.)),
-        2,
+        3,
         if x >= 1. { PAL[7] } else { c },
     );
 }
@@ -708,6 +708,11 @@ impl eframe::App for Studio {
         });
         self.dress(ctx);
         if self.landing {
+            #[cfg(feature = "png")]
+            if self.status.starts_with("3/5") {
+                self.wait_screen(ctx, &self.status);
+                return;
+            }
             self.welcome(ctx);
             crate::panels::pop(ctx);
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -978,6 +983,7 @@ impl eframe::App for Studio {
             },
         ));
         crate::panels::pop(ctx);
+        self.arriving(ctx);
     }
 }
 

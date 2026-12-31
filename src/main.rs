@@ -185,6 +185,7 @@ struct Studio {
 
     recording_lane: usize,
     opening_name: String,
+    arrive: Option<launch::Arrive>,
     record_peaks: Vec<[f32; 2]>,
     zone: Option<(f32, f32)>,
     saving: Option<Receiver<Result<()>>>,
@@ -319,6 +320,7 @@ impl Studio {
             opening: None,
             recording_lane: 0,
             opening_name: String::new(),
+            arrive: None,
             record_peaks: vec![],
             zone: None,
             landing: path.is_none() && !cfg!(any(test, feature = "png")),
@@ -1131,7 +1133,8 @@ impl Studio {
             Ok(r) => r,
             Err(TryRecvError::Disconnected) => Err("Project loading interrupted".into()),
             Err(_) => {
-                launch::waiting(ctx, &self.opening_name, msg, self.prefs.color());
+                let msg = msg.clone();
+                self.wait_screen(ctx, &msg);
                 ctx.request_repaint_after(Duration::from_millis(32));
                 return true;
             }
@@ -1142,6 +1145,8 @@ impl Studio {
                 let recovery = path == home().join("Autosave.rustle")
                     || path.extension().is_some_and(|x| x == "bak");
                 self.replace(p, (!recovery).then_some(path));
+                let name = self.opening_name.clone();
+                self.arrive = Some(launch::Arrive::new(&self.p, name, "Ready", false));
                 if !failed.is_empty() {
                     self.notice = Some(format!("These could not be opened: {}", failed.join(", ")));
                 }

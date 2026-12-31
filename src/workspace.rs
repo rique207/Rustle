@@ -174,6 +174,8 @@ impl Studio {
             self.replace(crate::demo::song(), None);
             self.demo = true;
             self.dirty = false;
+            let name = self.p.title.clone();
+            self.arrive = Some(launch::Arrive::new(&self.p, name, "Demo song", false));
             return;
         }
 
@@ -211,6 +213,8 @@ impl Studio {
             match p.archive(&path).and_then(|_| p.save(&path)) {
                 Ok(()) => {
                     self.replace(p, Some(path));
+                    let name = self.p.title.clone();
+                    self.arrive = Some(launch::Arrive::new(&self.p, name, "New project", true));
                     self.prefs.folder = dir.join("Samples");
                     self.refresh();
                 }

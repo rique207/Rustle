@@ -2704,6 +2704,18 @@ impl Studio {
                     self.clip = Some(0);
                     self.inspect_track(self.sel);
                 }
+                133 | 134 => {
+                    self.inspect = false;
+                    let (text, new) = if n == 133 { ("Ready", false) } else { ("New project", true) };
+                    let come = crate::launch::Arrive::new(&self.p, "Paper Lanterns".into(), text, new);
+                    self.arrive = Some(come.at(if new { -0.4 } else { -0.62 }));
+                }
+                135 => {
+                    self.show_launch(16, false);
+                    self.opening_name = "Paper Lanterns".into();
+                    self.status = "3/5   ·   FabFilter Pro-Q 3".into();
+                }
+                136 => self.status = "Ready".into(),
                 110 => {
                     self.landing = false;
                     self.open_ideas();

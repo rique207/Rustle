@@ -283,6 +283,10 @@ impl Studio {
             if let Some(at) = at {
                 if let Some((id, name, value)) = changes.edit {
                     self.co.knob = Some(std::time::Instant::now());
+                    let live = self.p.channel(at.0).and_then(|t| if at.1 == SYNTH { t.instrument.as_ref() } else { t.inserts.get(at.1) }).and_then(|s| s.live.clone());
+                    if let Some(l) = live.filter(|l| !self.co.turned.iter().any(|x| std::sync::Arc::ptr_eq(x, l))) {
+                        self.co.turned.push(l);
+                    }
                     self.fx.touched = Some(Touched { at, id, name, value });
                 }
                 if let Some(latency) = changes.latency {

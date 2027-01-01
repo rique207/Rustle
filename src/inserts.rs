@@ -27,6 +27,8 @@ pub struct Rack {
     )>,
     pub editing: Option<(usize, usize)>,
     pub window: Option<host::Editor>,
+    // Plug-ins whose window was open since their settings were last read.
+    pub opened: Vec<std::sync::Arc<host::Live>>,
     pub rename: bool,
     pub focus: bool,
     pub catalog: Vec<PathBuf>,
@@ -1175,6 +1177,7 @@ impl Studio {
                     Ok(w) => {
                         self.fx.editing = None;
                         self.fx.window = Some(w);
+                        self.fx.opened.push(live.clone());
                         self.dirty = true
                     }
                     Err(_) if live.control.lock().map_or(true, |p| p.isolation_pid().is_none()) => {

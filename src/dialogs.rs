@@ -874,6 +874,7 @@ impl Studio {
             self.auto_size = Default::default();
         }
         let size = self.auto_size.of(driver, buf);
+        let before = self.prefs.output.clone();
         match Audio::configured(&self.p, driver, &out, &input, size) {
             Ok(a) => {
                 a.state.monitor.store(self.prefs.monitor, Relaxed);
@@ -891,8 +892,12 @@ impl Studio {
                 self.sync = true;
                 self.prefs.driver = driver;
                 self.prefs.output = out;
+                let other = (&self.prefs.input, &before) != (&input, &self.prefs.output);
                 self.prefs.input = input;
                 self.prefs.buf = buf;
+                if other {
+                    self.recall_delay();
+                }
                 if !cfg!(test) {
                     self.persist();
                 }
@@ -937,10 +942,20 @@ impl Studio {
             field(ui, "Shift recordings earlier", "Raise it if takes land late", |ui| {
                 ui.add(
                     DragValue::new(&mut self.prefs.compensation)
-                        .range(0.0..=250.)
+                        .range(0.0..=700.)
                         .suffix(" ms"),
                 );
             });
+            field(ui, "Measure the delay", "Hold the headphones against the microphone. You hear six clicks", |ui| {
+                let busy = self.measures_delay();
+                if ui.add_enabled(!busy && !self.recording(), Button::new(if busy { "Listening…" } else { "Measure" })).clicked() {
+                    self.delay_said.clear();
+                    self.measure_delay();
+                }
+            });
+            if !self.delay_said.is_empty() {
+                ui.label(&self.delay_said);
+            }
         });
         group(ui, "HEAR YOURSELF", |ui| {
             if toggle(
@@ -1491,7 +1506,7 @@ pub struct AutoSize {
     heard: u32,
 }
 impl AutoSize {
-    fn of(&self, driver: usize, buf: u32) -> u32 {
+    pub fn of(&self, driver: usize, buf: u32) -> u32 {
         if buf > 0 { buf } else { driver::sizes(driver)[self.step] }
     }
     // Whether the sound dropped out again and again. One gap, as when a plug-in loads, does

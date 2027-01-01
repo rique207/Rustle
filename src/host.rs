@@ -9,7 +9,8 @@ mod editor_timer;
 pub use editor_timer::run_helper;
 mod isolated;
 pub use isolated::Control;
-use isolated::{Live, Processor};
+pub use isolated::Live;
+use isolated::Processor;
 pub const N: usize = 256;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Insert {

@@ -55,9 +55,19 @@ impl Turns {
 }
 
 pub struct Control {
-    process: PluginHostProcess,
+    process: std::mem::ManuallyDrop<PluginHostProcess>,
     turns: Arc<Turns>,
     pub info: PluginInfo,
+}
+
+// Closing a plug-in waits for its process, for up to two seconds. Nobody has to watch that:
+// when a friend turned a knob, the window stood still for as long.
+impl Drop for Control {
+    fn drop(&mut self) {
+        // Taken out once, and never used again.
+        let process = unsafe { std::mem::ManuallyDrop::take(&mut self.process) };
+        let _ = std::thread::Builder::new().name("rustle-plugin-end".into()).spawn(move || drop(process));
+    }
 }
 
 impl Live {
@@ -119,7 +129,7 @@ impl Live {
         };
         let endpoint = attach(&mut process)?;
         let turns = Arc::new(Turns { asked: AtomicU32::new(0), heard: AtomicU32::new(0), start: Instant::now(), last: AtomicU32::new(0) });
-        let control = Arc::new(Mutex::new(Control { process, turns: turns.clone(), info }));
+        let control = Arc::new(Mutex::new(Control { process: std::mem::ManuallyDrop::new(process), turns: turns.clone(), info }));
         let offline = Arc::new(AtomicBool::new(false));
         let audio = Processor {
             transport: match endpoint {

@@ -19,6 +19,7 @@ mod looks;
 mod catalog;
 mod console;
 mod crab;
+mod delay;
 mod demo;
 mod dialogs;
 mod driver;
@@ -77,6 +78,8 @@ use update::home;
 struct Prefs {
     ffmpeg: PathBuf,
     compensation: f32,
+    // What was measured, for each pair of output and microphone.
+    delays: Vec<(String, f32)>,
     light: bool,
     theme: usize,
     scale: f32,
@@ -225,6 +228,8 @@ struct Studio {
     audio_error: Option<String>,
     auto_size: dialogs::AutoSize,
     pulse: dialogs::Pulse,
+    delay: Option<delay::Test>,
+    delay_said: String,
     notice: Option<String>,
     question: Option<question::Question>,
     outcome: Option<Result<String>>,
@@ -366,6 +371,8 @@ impl Studio {
             audio_error: None,
             auto_size: Default::default(),
             pulse: Default::default(),
+            delay: None,
+            delay_said: String::new(),
             audio_draft: (
                 prefs.driver,
                 prefs.output.clone(),
@@ -700,6 +707,9 @@ impl Studio {
         }
         if self.recording() {
             self.stop();
+            return;
+        }
+        if self.measures_delay() {
             return;
         }
         if self.a.is_none() {
@@ -1250,6 +1260,7 @@ impl Studio {
             self.status = "Audio stopped. Reopen the device in Settings > Audio.".into();
         }
         self.revive_audio(Instant::now());
+        self.tend_delay(ctx);
         if let Some(a) = &mut self.a {
             a.drain();
             if let Some((_, _, frames, _)) = &a.rec {
@@ -1322,9 +1333,13 @@ impl Studio {
             self.lastsave = Instant::now();
             if !self.playing()
                 && self.fx.window.is_some()
-                && self.p.capture_changes().unwrap_or(true)
             {
-                self.dirty = true;
+                let mut opened = std::mem::take(&mut self.fx.opened);
+                self.dirty |= self.p.capture_some(&opened).unwrap_or(true);
+                // The one that is open may still be changed.
+                opened.retain(|l| self.fx.window.as_ref().is_some_and(|w| std::sync::Arc::ptr_eq(l, &w.0)));
+                opened.truncate(1);
+                self.fx.opened = opened;
             }
             if self.dirty {
                 let path = self.path.clone().unwrap();

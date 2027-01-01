@@ -139,7 +139,9 @@ pub struct Desk {
     pub open: bool,
     pub typed: String,
     // The settings of the last change of a plug-in window are still to be read.
+    // When a knob of a plug-in was last turned, and of which ones.
     pub knob: Option<Instant>,
+    pub turned: Vec<Arc<crate::host::Live>>,
     // The song was changed here.
     pub due: bool,
     // Another song was opened.
@@ -385,7 +387,8 @@ impl Studio {
         }
         if self.co.knob.is_some_and(|t| t.elapsed().as_millis() > 1200) {
             self.co.knob = None;
-            if self.co.live && self.p.capture_changes().unwrap_or(false) {
+            let turned = std::mem::take(&mut self.co.turned);
+            if self.co.live && self.p.capture_some(&turned).unwrap_or(false) {
                 self.changed = true;
             }
         }

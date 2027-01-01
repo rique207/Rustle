@@ -1077,6 +1077,19 @@ impl Project {
 }
 
 impl Project {
+    // Only these plug-ins. Each one is asked in its own process, which takes its time.
+    pub fn capture_some(&mut self, these: &[Arc<crate::host::Live>]) -> Result<bool> {
+        let mut changed = false;
+        let all = self.tracks.iter_mut().chain([&mut self.bus]);
+        for slot in all.flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts)) {
+            if slot.live.as_ref().is_some_and(|l| these.iter().any(|x| Arc::ptr_eq(x, l))) {
+                let old = slot.data.clone();
+                slot.capture()?;
+                changed |= old != slot.data;
+            }
+        }
+        Ok(changed)
+    }
     pub fn capture_changes(&mut self) -> Result<bool> {
         let mut changed = false;
         for slot in self

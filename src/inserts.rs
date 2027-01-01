@@ -1268,6 +1268,38 @@ fn one_plugin_that_fails_does_not_keep_the_others_asleep() {
     [&a, &b].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }
 
+// RUSTLE_TEST_PLUGINS are plug-ins, divided by |. They stay open for RUSTLE_TEST_WAIT seconds.
+#[test]
+#[ignore = "VST3 local"]
+fn a_deleted_plugin_ends_and_undo_knows_its_settings() {
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    let paths = std::env::var("RUSTLE_TEST_PLUGINS").unwrap();
+    s.p.tracks[0].inserts = paths.split('|').map(|p| Insert::load(std::path::Path::new(p), 48000, &[]).unwrap()).collect();
+    if let Ok(n) = std::env::var("RUSTLE_TEST_WAIT") {
+        println!("open");
+        std::thread::sleep(std::time::Duration::from_secs(n.parse().unwrap()));
+    }
+    let live = s.p.tracks[0].inserts[0].live.clone().unwrap();
+    let id = live.control.lock().unwrap().get_parameters().unwrap().iter().find(|p| !p.is_read_only && p.step_count == 0).unwrap().id;
+    live.control.lock().unwrap().set_parameter(id, 0.31).unwrap();
+    let end = std::sync::Arc::downgrade(&live);
+    drop(live);
+    s.undo.push(s.p.clone());
+    s.p.tracks[0].inserts.remove(0);
+    s.prev = s.p.clone();
+    for k in 0..3 {
+        assert_eq!(end.upgrade().is_some(), k < 2, "step {k}");
+        s.undo.push(s.p.clone());
+        s.rest_old();
+    }
+    let kept = s.undo[0].tracks[0].inserts[0].clone();
+    assert!(!kept.loaded() && s.undo[0].tracks[0].inserts[1].loaded());
+    let again = Insert::load(&kept.path, 48000, &kept.data).unwrap();
+    let all = again.live.as_ref().unwrap().control.lock().unwrap().get_parameters().unwrap();
+    assert!((all.iter().find(|p| p.id == id).unwrap().value - 0.31).abs() < 0.002);
+}
 #[test]
 #[ignore = "VST3 local"]
 fn a_copied_plugin_starts_by_itself() {

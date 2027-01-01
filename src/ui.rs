@@ -1140,6 +1140,7 @@ impl eframe::App for Studio {
                     self.undo.remove(0);
                 }
                 self.redo.clear();
+                self.rest_old();
                 self.history = true
             }
             (self.dirty, self.unkept) = (!self.demo, true);

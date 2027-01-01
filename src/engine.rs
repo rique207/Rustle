@@ -765,6 +765,10 @@ pub struct State {
     pub render_us: AtomicU32,
     pub overruns: AtomicU32,
     pub xruns: AtomicU32,
+    // When the first sample of a take went into the microphone, and when the song left the
+    // buffer, in microseconds of 'clock'. Zero is not known yet.
+    pub mic_at: AtomicU64,
+    pub song_at: AtomicU64,
     pub faulted: AtomicBool,
     pub monitor: AtomicBool,
     pub input: AtomicU32,
@@ -818,6 +822,18 @@ impl State {
     }
 }
 
+const UNKNOWN: u64 = u64::MAX;
+fn clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // Far from zero, so that something can lie before the start.
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 60_000_000
+}
+// Milliseconds of a take that came in before its song began. Below zero the song was first.
+pub fn ahead(mic: u64, song: u64) -> Option<f32> {
+    let known = |t: u64| t != 0 && t != UNKNOWN;
+    let ms = (song as i64).wrapping_sub(mic as i64) as f32 / 1000.;
+    (known(mic) && known(song) && (-1000. ..1000.).contains(&ms)).then_some(ms)
+}
 // The first request fills the whole buffer. Outputs that always ask for all of it say nothing.
 fn ran_dry(now: usize, full: &mut usize, before: &mut usize) -> bool {
     let dry = *full > 0 && now >= *full && *before < *full;
@@ -1156,6 +1172,11 @@ impl Audio {
                         if ran_dry(out.len(), &mut full, &mut before) && gaps.run.load(Relaxed) {
                             gaps.xruns.fetch_add(1, Relaxed);
                         }
+                        if gaps.run.load(Relaxed) && gaps.song_at.load(Relaxed) == 0 {
+                            // What is in the buffer already is played before this.
+                            let queued = full.saturating_sub(out.len()) / ch.max(1);
+                            gaps.song_at.store(clock() + queued as u64 * 1_000_000 / hz as u64, Relaxed);
+                        }
                         protected_render(out)
                     },
                     move |_| {
@@ -1236,6 +1257,9 @@ impl Audio {
         let (mut tx, rx) = RingBuffer::new(self.hz as usize * 30);
         let s = self.state.clone();
         let er = s.clone();
+        s.mic_at.store(0, Relaxed);
+        // A song that plays already has no start that could be noted.
+        s.song_at.store(if s.run.load(Relaxed) { UNKNOWN } else { 0 }, Relaxed);
         let mon = self.monitor.clone();
 
         let mut capture = move |data: &[f32]| {
@@ -1267,10 +1291,19 @@ impl Audio {
             health.guarded(|| capture(data));
         };
         let st = if let Some((d, cfg)) = wasapi {
+            let first = self.state.clone();
             let st = d
                 .build_input_stream(
                     &cfg,
-                    move |data: &[f32], _| protected_capture(data),
+                    move |data: &[f32], info| {
+                        if first.mic_at.load(Relaxed) == 0 && !data.is_empty() {
+                            // Windows notes when the microphone heard it.
+                            let t = info.timestamp();
+                            let lag = t.callback.duration_since(&t.capture).unwrap_or_default();
+                            first.mic_at.store(clock().saturating_sub(lag.as_micros() as u64), Relaxed);
+                        }
+                        protected_capture(data)
+                    },
                     move |_| {
                         er.errors.fetch_add(1, Relaxed);
                     },
@@ -1327,6 +1360,14 @@ mod callback_tests {
         assert_eq!(s.xruns.load(Relaxed), 0);
     }
 
+    #[test]
+    fn a_take_knows_how_far_it_is_ahead() {
+        let t = clock();
+        assert!(t >= 60_000_000);
+        assert_eq!(ahead(t, t + 35_000), Some(35.));
+        assert_eq!(ahead(t + 12_000, t), Some(-12.));
+        assert!(ahead(0, t).is_none() && ahead(t, 0).is_none() && ahead(t, UNKNOWN).is_none() && ahead(t, t + 9_000_000).is_none());
+    }
     #[test]
     fn an_empty_buffer_is_a_dropout() {
         let count = |blocks: &[usize]| {

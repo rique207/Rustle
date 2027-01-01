@@ -1650,6 +1650,7 @@ fn a_take_starts_on_these_devices() {
         }
         let n = a.rec.as_ref().map_or(0, |r| r.2.len()) as f32;
         let gaps = a.state.xruns.load(Relaxed);
+        println!("the microphone is ahead by {:?} ms", crate::engine::ahead(a.state.mic_at.load(Relaxed), a.state.song_at.load(Relaxed)));
         println!("{} {} Hz: {r:?}, {:.0} frames a second, {gaps} gaps", driver::NAMES[driver], a.hz, n / (2. - first));
     }
 }

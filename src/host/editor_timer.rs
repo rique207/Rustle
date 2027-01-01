@@ -67,7 +67,21 @@ unsafe extern "system" fn changed(
     }
 }
 
+// Opening a plug-in touches a lot of memory that it never looks at again. Windows gets that
+// back, and what is still needed comes again by itself.
+fn give_back() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, least: usize, most: usize) -> i32;
+    }
+    for wait in [12, 60] {
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    }
+}
 pub fn run_helper() {
+    let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(give_back);
     // Limit notifications to windows belonging to this helper's UI thread.
     let hook = unsafe {
         SetWinEventHook(

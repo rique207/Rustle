@@ -112,6 +112,10 @@ fn by_air(name: &str, all: &[[String; 3]]) -> bool {
         way.starts_with("BTH") && !name.is_empty() && (whole == name || name.len() > 20 && whole.starts_with(name))
     })
 }
+// Milliseconds from the buffer of Windows to the ear.
+fn after(air: bool) -> f32 {
+    if air { 180. } else { 10. }
+}
 // Milliseconds. What Windows holds back on both ways, and what the radio adds.
 fn guess(driver: usize, air: bool, block: f32) -> f32 {
     let held = match driver {
@@ -126,10 +130,16 @@ impl Studio {
     // How much earlier a take is put: what somebody chose or measured, or else the guess.
     pub fn take_delay(&self) -> f32 {
         if self.prefs.compensation > 0. {
-            self.prefs.compensation
-        } else {
-            self.guessed_delay()
+            return self.prefs.compensation;
         }
+        // Windows tells when the microphone heard the first sample and when the song began, so
+        // only what comes after Windows is a guess. Below zero, the microphone was late.
+        let known = self.a.as_ref().and_then(|a| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let ms = crate::engine::ahead(a.state.mic_at.load(Relaxed), a.state.song_at.load(Relaxed))?;
+            Some(ms + after(by_air(&a.name, &outputs())))
+        });
+        known.unwrap_or_else(|| self.guessed_delay())
     }
     pub fn guessed_delay(&self) -> f32 {
         let Some(a) = &self.a else { return 0. };

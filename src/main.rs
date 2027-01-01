@@ -670,6 +670,9 @@ impl Studio {
                 let advance = (late * a.hz as f32 / 1000.) as usize;
                 if advance > 0 && advance < v.len() {
                     v.drain(..advance);
+                } else if late < 0. && !v.is_empty() {
+                    let gap = (-late * a.hz as f32 / 1000.) as usize;
+                    v.splice(0..0, std::iter::repeat_n([0f32; 2], gap));
                 }
                 if !v.is_empty() {
                     let t = Track::sample(
@@ -1022,6 +1025,28 @@ impl Studio {
             .pick_files()
         {
             self.import_all(x, 0., None)
+        }
+    }
+    // A plug-in that was deleted or replaced runs on for two more steps, for a quick Ctrl Z.
+    // After that only its settings are kept, and undo starts it again with them.
+    fn rest_old(&mut self) {
+        fn slots(p: &mut Project) -> impl Iterator<Item = &mut host::Insert> {
+            p.tracks.iter_mut().chain([&mut p.bus]).flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts))
+        }
+        let before = self.undo.len().saturating_sub(2);
+        let (old, new) = self.undo.split_at_mut(before);
+        if old.is_empty() {
+            return;
+        }
+        let mut used = std::collections::HashSet::new();
+        for p in new.iter_mut().chain([&mut self.p, &mut self.prev]) {
+            used.extend(slots(p).filter_map(|s| s.live.as_ref()).map(|l| std::sync::Arc::as_ptr(l) as usize));
+        }
+        let mut told: std::collections::HashMap<usize, Vec<u8>> = Default::default();
+        for s in old.iter_mut().rev().flat_map(slots) {
+            let Some(at) = s.live.as_ref().map(|l| std::sync::Arc::as_ptr(l) as usize).filter(|a| !used.contains(a)) else { continue };
+            s.data = told.entry(at).or_insert_with(|| { let _ = s.capture(); s.data.clone() }).clone();
+            s.live = None;
         }
     }
     fn undo(&mut self, redo: bool) {

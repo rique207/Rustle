@@ -1143,6 +1143,8 @@ Send away	Quitar
 {} recordings on their way…	{} grabaciones en camino…
 The owner of the song is gone. This is your own copy until they are back	El dueño de la canción se fue. Esta es tu copia hasta que vuelva
 Receiving the samples of a friend… {} left	Recibiendo los samples de un amigo… faltan {}
+Your sound device is gone. Rustle plays through the one of Windows	Tu dispositivo de sonido desapareció. Rustle suena por el predeterminado de Windows
+The sound is back	El sonido volvió
 Track of this clip	Pista de este clip
 Moves only this clip to another track	Mueve solo este clip a otra pista
 Mixer channel	Canal del Mixer

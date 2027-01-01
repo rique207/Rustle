@@ -750,6 +750,85 @@ impl Studio {
             self.audio_draft = prefs;
         }
     }
+    // Headphones that are switched off, or that Windows moves to a call, take the sound with
+    // them without a word. The playhead follows the sound and would stand still for good.
+    pub fn revive_audio(&mut self, now: std::time::Instant) {
+        let beat = &mut self.pulse;
+        // A window that rested, or a computer that slept, says nothing about the sound.
+        let passed = beat.last.replace(now).map_or(0., |t| (now - t).as_secs_f32()).min(0.1);
+        if let Some(a) = &self.a {
+            let count = a.state.count.load(Relaxed);
+            if count != beat.seen {
+                (beat.seen, beat.still) = (count, 0.);
+                if beat.back > 0. {
+                    beat.back -= passed;
+                    if beat.back <= 0. {
+                        beat.wait = 0.;
+                    }
+                }
+            } else {
+                beat.still += passed;
+            }
+            // Until then the playhead can at least be moved.
+            if beat.still > 0.5 {
+                let to = a.state.seek.load(Relaxed);
+                if to > 0 {
+                    a.state.pos.store(to - 1, Relaxed);
+                }
+            }
+        }
+        if self.recording() {
+            return;
+        }
+        if self.a.is_some() && self.pulse.still > 1.2 + self.pulse.wait {
+            // One that fails again and again is tried less often.
+            (self.pulse.still, self.pulse.back) = (0., 5.);
+            self.pulse.wait = (self.pulse.wait * 2. + 2.).min(30.);
+            let chosen = self.pulse.away.clone().unwrap_or_else(|| self.prefs.output.clone());
+            if self.reopen_audio(chosen.clone()) {
+                self.pulse.away = None;
+                self.status = "The sound is back".into();
+            } else if !chosen.is_empty() && self.reopen_audio(String::new()) {
+                // The choice stays, for when the device returns.
+                self.prefs.output = chosen.clone();
+                self.pulse.away = Some(chosen);
+                self.status = "Your sound device is gone. Rustle plays through the one of Windows".into();
+            }
+            return;
+        }
+        let Some(chosen) = self.pulse.away.clone() else { return };
+        if self.prefs.output != chosen {
+            self.pulse.away = None;
+            return;
+        }
+        match self.pulse.search.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(there)) => {
+                self.pulse.search = None;
+                if there && !self.playing() && self.reopen_audio(chosen) {
+                    self.pulse.away = None;
+                    self.status = "The sound is back".into();
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.pulse.search = None,
+            Some(_) => {}
+            None if self.pulse.asked.is_none_or(|t| (now - t).as_secs() >= 4) => {
+                self.pulse.asked = Some(now);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.pulse.search = Some(rx);
+                let driver = self.prefs.driver;
+                std::thread::spawn(move || tx.send(driver::devices(driver, false).is_ok_and(|l| l.contains(&chosen))));
+            }
+            None => {}
+        }
+    }
+    fn reopen_audio(&mut self, output: String) -> bool {
+        let draft = self.audio_draft.clone();
+        self.audio_draft = (self.prefs.driver, output, self.prefs.input.clone(), self.prefs.buf);
+        let done = self.apply_audio().is_ok();
+        self.audio_draft = draft;
+        self.pulse.seen = 0;
+        done
+    }
     // With the buffer on Automatic, a song that drops out gets the next larger one.
     pub fn tend_audio(&mut self, now: std::time::Instant) {
         let Some(a) = &self.a else { return };
@@ -1388,6 +1467,19 @@ fn update_window_covers_every_state() {
         }],
     );
     assert!(!s.updates && s.ready.is_some());
+}
+// Tells whether the sound card still asks for sound.
+#[derive(Default)]
+pub struct Pulse {
+    seen: u64,
+    still: f32,
+    last: Option<std::time::Instant>,
+    wait: f32,
+    back: f32,
+    // The device that somebody chose and that is gone.
+    away: Option<String>,
+    search: Option<std::sync::mpsc::Receiver<bool>>,
+    asked: Option<std::time::Instant>,
 }
 // How far Automatic has gone with the buffer, and what it heard lately.
 #[derive(Default)]

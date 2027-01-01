@@ -160,8 +160,8 @@ impl Studio {
             self.select(0);
         }
     }
-    // Delete tracks that lost their last clip. A track that never had content stays, so
-    // "New track" is still useful, and so does one with a synth, effects or automation.
+    // Only the track that Rustle itself made for a recording goes away again when nothing was
+    // recorded. Every other track stays until somebody deletes it, also without any clips.
     pub fn tidy_tracks(&mut self) -> bool {
         if self.recording() {
             return false;
@@ -170,7 +170,7 @@ impl Studio {
         loop {
             for i in 0..self.p.tracks.len() {
                 if !self.p.tracks[i].clips.is_empty() || self.p.has_children(i) {
-                    self.p.tracks[i].used = true;
+                    self.p.tracks[i].used = false;
                 }
             }
             let Some(i) =
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(s.p.tracks[2].patterns[c.pat][0].key, 62);
         assert_eq!(s.nav.selected.len(), 2);
         s.shift_clips(false);
-        assert!(s.tidy_tracks());
+        s.remove_empty_tracks();
         assert_eq!(s.p.tracks.len(), 2);
         let c = s.p.tracks[1].clips.last().unwrap();
         assert_eq!(s.p.tracks[1].patterns[c.pat][0].key, 62);
@@ -444,23 +444,33 @@ mod tests {
         s.p.validate().unwrap();
     }
     #[test]
-    fn only_tracks_that_lost_their_content_disappear() {
+    fn no_track_disappears_by_itself() {
         let mut s = studio(vec![voice("A", 60), voice("B", 60), voice("C", 60)]);
         s.empty_track();
         assert!(!s.tidy_tracks());
-        assert_eq!(s.p.tracks.len(), 4);
+        // It had a clip and lost it, and a sound comes in next to it.
         s.p.tracks[1].clips.clear();
         s.p.tracks[2].routing.sends.push((0, 0.5, false));
-        s.sel = 2;
+        assert!(!s.tidy_tracks());
+        s.put_audio(Track::sample("Beat".into(), vec![[0.1; 2]; 9000], 48000, 120., 0.), None);
+        assert!(!s.tidy_tracks());
+        assert_eq!(s.p.tracks.len(), 5);
+        // A recording in which nothing was recorded leaves nothing behind.
+        s.new_take();
+        assert_eq!(s.p.tracks.len(), 6);
         assert!(s.tidy_tracks());
-        assert_eq!(s.p.tracks.len(), 3);
-        assert_eq!(s.p.tracks[s.sel].name, "C");
+        assert_eq!(s.p.tracks.iter().map(|t| &t.name[..]).filter(|n| ["A", "B", "C", "Beat"].contains(n)).count(), 4);
+        s.p.tracks.truncate(3);
+        s.p.tracks.remove(1);
         // A send target keeps its track, and a synth keeps its settings.
         s.p.tracks[0].clips.clear();
         assert!(!s.tidy_tracks());
         s.p.tracks[1].routing.sends.clear();
         s.p.tracks[0].instrument = Some(crate::native::Kind::Flux.insert());
         assert!(!s.tidy_tracks());
+        s.p.tracks.push(voice("D", 60));
+        s.p.tracks[2].clips.clear();
+        // Only when somebody asks for it.
         s.remove_empty_tracks();
         assert_eq!(s.p.tracks.len(), 2);
     }

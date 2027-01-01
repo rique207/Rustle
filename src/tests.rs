@@ -1847,3 +1847,33 @@ fn large_songs_are_saved_less_often() {
     // The same sound twice counts once.
     assert_eq!(p.patience().as_secs(), 20);
 }
+#[test]
+fn a_lost_sound_device_is_opened_again() {
+    use std::time::{Duration, Instant};
+    let mut s = super::Studio::new(None);
+    s.p = Project::blank();
+    s.prefs.driver = 4;
+    s.a = Some(Audio::configured(&s.p, 4, "", "", 0).unwrap());
+    s.head = 20.;
+    // From here on the sound card gets nothing and the counter stands still.
+    s.a.as_ref().unwrap().state.faulted.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(60));
+    let mut now = Instant::now();
+    let mut go = |s: &mut super::Studio, n: usize| (0..n).for_each(|_| {
+        now += Duration::from_millis(50);
+        s.revive_audio(now);
+    });
+    go(&mut s, 12);
+    // The playhead goes where it is put, even now.
+    s.seek(32.);
+    go(&mut s, 1);
+    let a = s.a.as_ref().unwrap();
+    let at = a.state.pos.load(Relaxed) as f32 * s.p.bpm / (15. * a.hz as f32);
+    assert!((at - 32.).abs() < 0.01 && a.state.faulted.load(Relaxed));
+    s.head = at;
+    go(&mut s, 20);
+    std::thread::sleep(Duration::from_millis(200));
+    let a = s.a.as_ref().unwrap();
+    let at = a.state.pos.load(Relaxed) as f32 * s.p.bpm / (15. * a.hz as f32);
+    assert!(!a.state.faulted.load(Relaxed) && a.state.count.load(Relaxed) > 0 && (at - 32.).abs() < 0.01, "{at}");
+}

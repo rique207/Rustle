@@ -222,6 +222,7 @@ struct Studio {
     audio_draft: (usize, String, String, u32),
     audio_error: Option<String>,
     auto_size: dialogs::AutoSize,
+    pulse: dialogs::Pulse,
     notice: Option<String>,
     question: Option<question::Question>,
     outcome: Option<Result<String>>,
@@ -361,6 +362,7 @@ impl Studio {
             config_tab: 0,
             audio_error: None,
             auto_size: Default::default(),
+            pulse: Default::default(),
             audio_draft: (
                 prefs.driver,
                 prefs.output.clone(),
@@ -1239,6 +1241,7 @@ impl Studio {
             }
             self.status = "Audio stopped. Reopen the device in Settings > Audio.".into();
         }
+        self.revive_audio(Instant::now());
         if let Some(a) = &mut self.a {
             a.drain();
             if let Some((_, _, frames, _)) = &a.rec {

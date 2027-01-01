@@ -860,7 +860,7 @@ pub fn devices(input: bool) -> Vec<String> {
     .filter_map(|d| d.name().ok())
     .collect()
 }
-fn device(input: bool, name: &str) -> Result<cpal::Device> {
+pub fn device(input: bool, name: &str) -> Result<cpal::Device> {
     let h = cpal::default_host();
     if !name.is_empty() {
         return h

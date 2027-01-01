@@ -1,4 +1,4 @@
-use crate::project::{Frame, Note, Sound};
+use crate::project::{Note, Sound};
 use serde::Deserialize;
 use std::sync::Arc;
 #[derive(Deserialize)]
@@ -18,7 +18,7 @@ pub struct Track {
     pub patterns: Vec<Vec<Note>>,
     pub size: f32,
     pub clips: Vec<Clip>,
-    pub audio: Arc<Vec<Frame>>,
+    pub audio: Arc<crate::wave::Wave>,
     pub hz: u32,
     pub level: f32,
     pub pan: f32,
@@ -70,6 +70,7 @@ impl Project {
                     audio: t.audio,
                     peaks: Default::default(),
                     voice: Default::default(),
+                    id: 0,
                     hz: t.hz,
                     level: t.level,
                     pan: t.pan,

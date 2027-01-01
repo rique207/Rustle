@@ -61,7 +61,7 @@ fn describe(key: u8, value: u8) -> String {
     }
 }
 impl Inputs {
-    fn scan(&mut self) {
+    fn scan(&mut self, ctx: &egui::Context) {
         if self.last.is_some_and(|t| t.elapsed().as_secs() < 5) {
             return;
         }
@@ -81,6 +81,8 @@ impl Inputs {
         self.names.clear();
         for (port, name) in ports.into_iter().zip(names) {
             let q = self.events.clone();
+            // Played keys wake the window, so it can rest until then.
+            let wake = ctx.clone();
             if let Ok(input) = MidiInput::new("Rustle") {
                 if let Ok(conn) = input.connect(
                     &port,
@@ -88,6 +90,7 @@ impl Inputs {
                     move |_, msg, _| {
                         if let Some(event) = decode(msg) {
                             q.force_push(event);
+                            wake.request_repaint();
                         }
                     },
                     (),
@@ -137,9 +140,9 @@ impl Studio {
             a.state.metro.store(on, Relaxed);
         }
     }
-    pub fn midi_tick(&mut self) {
+    pub fn midi_tick(&mut self, ctx: &egui::Context) {
         if !cfg!(test) {
-            self.midi.scan();
+            self.midi.scan(ctx);
         }
         while let Some((key, vel)) = self.midi.events.pop() {
             let Some(to) = self.midi_track() else {
@@ -235,11 +238,14 @@ impl Studio {
     }
 }
 pub struct Voices {
-    active: [Option<(u8, usize, Note, u32, f32)>; 24],
+    active: [Option<(u8, usize, Note, u32, f32)>; 32],
+    // The last of a note that had to make room, fading away.
+    last: [project::Frame; 32],
+    rest: project::Frame,
 }
 impl Default for Voices {
     fn default() -> Self {
-        Self { active: [None; 24] }
+        Self { active: [None; 32], last: [[0.; 2]; 32], rest: [0.; 2] }
     }
 }
 impl Voices {
@@ -252,12 +258,23 @@ impl Voices {
         if v > 0 {
             let mut n = Note::new(0., k);
             n.vel = v as f32 / 127.;
-            let j = self.active.iter().position(|a| a.is_none()).unwrap_or(0);
+            let j = self.active.iter().position(|a| a.is_none()).unwrap_or_else(|| {
+                // Notes that were let go leave first, then the oldest.
+                let age = |a: &Option<(u8, usize, Note, u32, f32)>| a.map_or((true, 0), |a| (a.4 < 1., a.3));
+                let j = (0..self.active.len()).max_by_key(|j| age(&self.active[*j])).unwrap_or(0);
+                // Its sound fades from where it was instead of stopping at once.
+                (0..2).for_each(|s| self.rest[s] += self.last[j][s]);
+                j
+            });
             self.active[j] = Some((k, i, n, 0, 1.));
         }
     }
     pub fn mix(&mut self, p: &Project, hz: u32, out: &mut project::Frame) {
-        for slot in &mut self.active {
+        for s in 0..2 {
+            out[s] += self.rest[s];
+            self.rest[s] *= 0.99;
+        }
+        for (slot, last) in self.active.iter_mut().zip(&mut self.last) {
             if let Some((_, i, n, x, g)) = slot {
                 let Some(t) = p.tracks.get(*i) else {
                     *slot = None;
@@ -265,9 +282,11 @@ impl Voices {
                 };
                 let y = dsp::voice(t, *n, *x as f32 / hz as f32, 30.);
                 *x += 1;
+                *last = [0.; 2];
                 if !t.mute {
                     for j in 0..2 {
-                        out[j] = (out[j] + y[j] * t.level * p.master * *g).clamp(-1., 1.);
+                        last[j] = y[j] * t.level * p.master * *g;
+                        out[j] += last[j];
                     }
                 }
                 if *g < 1. {
@@ -319,10 +338,10 @@ fn recorded_notes_land_in_the_pattern() {
     let play = |s: &mut Studio, from: f32, to: f32| {
         s.head = from;
         let _ = s.midi.events.push((60, 100));
-        s.midi_tick();
+        s.midi_tick(&egui::Context::default());
         s.head = to;
         let _ = s.midi.events.push((60, 0));
-        s.midi_tick();
+        s.midi_tick(&egui::Context::default());
     };
     // Playing along without recording writes nothing.
     play(&mut s, 17., 19.);

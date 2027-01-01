@@ -278,6 +278,8 @@ fn play(l: &mut Lane, t: &mut Track, input: &[Frame; N], keys: &[f32; N], frame:
 }
 pub struct Engine {
     pub latency: usize,
+    // Nothing is cut off at full level, because a guard comes after it.
+    pub free: bool,
     tap: Option<Box<Tap>>,
     bus: Fx,
     bus_units: Vec<Option<Unit>>,
@@ -496,6 +498,7 @@ impl Engine {
         master.level = p.master;
         Self {
             tap: None,
+            free: false,
             fader: p
                 .bus
                 .native
@@ -658,7 +661,7 @@ impl Engine {
                         if !l.ghost {
                             peak = peak.max(v[0].abs()).max(v[1].abs());
                         }
-                        if t.routing.parent.is_none() && !l.ghost {
+                        if t.routing.to_master() && !l.ghost {
                             out[0] += v[0];
                             out[1] += v[1];
                         }
@@ -735,7 +738,9 @@ impl Engine {
         } else {
             self.p.master
         };
-        y.map(|v| (v * gain).clamp(-1., 1.))
+        // The song is heard here the way it is exported. What only plays for a try is kept
+        // from crackling at the very end.
+        y.map(|v| if self.free { v * gain } else { (v * gain).clamp(-1., 1.) })
     }
 }
 #[derive(Default)]
@@ -905,6 +910,7 @@ impl Audio {
             return Err("Invalid output channel count or sample rate".into());
         }
         let mut e = Engine::new(p, hz).live();
+        e.free = p.title == crate::pitch::ALONE;
         let meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
         let (send, mut rx) = RingBuffer::<Engine>::new(2);
         let (mut tx, back) = RingBuffer::new(4);
@@ -924,6 +930,7 @@ impl Audio {
         let mut voices = crate::keys::Voices::default();
         let audition: Arc<std::sync::Mutex<Option<(Vec<Frame>, usize)>>> = Default::default();
         let preview_slot = audition.clone();
+        let mut guard = crate::guard::Guard::new(hz);
         let mut was_running = false;
         let mut idle_track: Option<usize> = None;
         let mut idle_left = 0u32;
@@ -1065,7 +1072,7 @@ impl Audio {
                                     track.level * e.p.master
                                 };
                                 for v in idle.iter_mut().flatten() {
-                                    *v = (*v * gain).clamp(-1., 1.);
+                                    *v *= gain;
                                 }
                             } else if let Some(mut plug) = track
                                 .instrument
@@ -1084,7 +1091,7 @@ impl Audio {
                                         for k in 0..2 {
                                             let v = e.buf.outputs[k][j] * track.level * e.p.master;
                                             if v.is_finite() {
-                                                pair[k] = v.clamp(-1., 1.)
+                                                pair[k] = v
                                             }
                                         }
                                     }
@@ -1100,7 +1107,7 @@ impl Audio {
                 if let Some((frames, index)) = preview.as_deref_mut().and_then(|p| p.as_mut()) {
                     if let Some(f) = frames.get(*index) {
                         for k in 0..2 {
-                            v[k] = (v[k] + f[k]).clamp(-1., 1.)
+                            v[k] += f[k]
                         }
                         *index += 1;
                     }
@@ -1109,7 +1116,7 @@ impl Audio {
                 if let Some(a) = mic.pop() {
                     if s.monitor.load(Relaxed) {
                         for i in 0..2 {
-                            v[i] = (v[i] + a[i]).clamp(-1., 1.)
+                            v[i] += a[i]
                         }
                     }
                 }
@@ -1119,8 +1126,9 @@ impl Audio {
                     }
                     ramp -= 1. / 128.
                 }
-                v = v.map(finite_sample);
-                last = v;
+                // Before the guard, which goes on with its own gain.
+                last = v.map(|x| if x.is_finite() { x } else { 0. });
+                v = guard.apply(v).map(finite_sample);
                 peak = peak.max(v[0].abs()).max(v[1].abs());
                 o.fill(0.);
                 o[0] = v[0];
@@ -1181,7 +1189,9 @@ impl Audio {
         if self.send.slots() == 0 {
             return false;
         }
-        let e = Engine::new(p, self.hz).live();
+        let mut e = Engine::new(p, self.hz).live();
+        // The guard at the end keeps the pitch editor from crackling.
+        e.free = p.title == crate::pitch::ALONE;
         self.meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
         self.send.push(e).is_ok()
     }
@@ -1274,6 +1284,12 @@ impl Audio {
         self.rec = Some((st, rx, vec![], at));
         self.state.run.store(true, Relaxed);
         Ok(())
+    }
+    // Plays a sound on its own, from a place in it. None ends the one that plays.
+    pub fn hear(&self, next: crate::guard::Preview) {
+        if let Ok(mut now) = self.audition.lock() {
+            crate::guard::change(&mut now, next, self.hz);
+        }
     }
     pub fn drain(&mut self) {
         while self.back.pop().is_ok() {}

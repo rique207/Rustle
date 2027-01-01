@@ -1302,6 +1302,17 @@ impl Studio {
                 }
             }
         }
+        self.co_lanes(
+            ui,
+            crate::co::Lanes {
+                all: Rect::from_min_max(o + vec2(0., 26.), r.max),
+                start: o.x + left - ox,
+                step,
+                body,
+                tops: visual.iter().map(|v| o.y + 26. + v * row - oy).collect(),
+                row,
+            },
+        );
         if let Some(x) = b.dnd_release_payload::<PathBuf>() {
             drop = Some((*x).clone())
         }

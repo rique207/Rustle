@@ -282,6 +282,7 @@ impl Studio {
                 });
             if let Some(at) = at {
                 if let Some((id, name, value)) = changes.edit {
+                    self.co.knob = Some(std::time::Instant::now());
                     self.fx.touched = Some(Touched { at, id, name, value });
                 }
                 if let Some(latency) = changes.latency {

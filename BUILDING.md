@@ -38,3 +38,5 @@ Every language is a text file in `languages`: the English text, a tab and the tr
 ## Packaging
 
 For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=<version> setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.
+
+`vendor/iroh` is iroh 1.7.0 (MIT or Apache-2.0), used for the co-op. Only its `cdylib` crate type and its examples and tests are gone, because MinGW cannot link that DLL.

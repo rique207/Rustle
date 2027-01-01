@@ -123,6 +123,8 @@ enum Drag {
     Move(usize, Vec<(usize, f32)>),
     Box(Pos2),
 }
+// The title of the song that only holds the clip of the pitch editor.
+pub const ALONE: &str = "\u{1}alone";
 pub struct Pitch {
     pub track: usize,
     clip: Clip,
@@ -344,6 +346,7 @@ impl Pitch {
         let mut p = Project::blank();
         p.bpm = project.bpm;
         p.master = 0.82;
+        p.title = ALONE.into();
         let parent = &project.tracks[self.track];
         let source = self.clip.source.as_deref().unwrap_or(parent);
         let mut t = source.clone();
@@ -438,20 +441,7 @@ impl Pitch {
             out.push([to, flat(base)]);
             out.retain(|p| p[0] >= from && p[0] <= to);
         }
-        let around = |x: f32| [x, at(&old, x)];
-        let left: Vec<_> = old.iter().copied().filter(|p| p[0] < from - GAP).collect();
-        let right: Vec<_> = old.iter().copied().filter(|p| p[0] > to + GAP).collect();
-        let mut all = left;
-        if !all.is_empty() {
-            all.push(around(from - GAP));
-        }
-        all.extend(out);
-        if !right.is_empty() {
-            all.push(around(to + GAP));
-        }
-        all.extend(right);
-        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        lanes[id].3 = all;
+        lanes[id].3 = splice(&old, from, to, out);
         if lanes[id].3.is_empty() {
             lanes.remove(id);
         }
@@ -1275,4 +1265,166 @@ fn the_key_is_found() {
         assert_eq!((s.root, s.kind), (root, kind));
     }
     assert!(guess(&[]).is_none());
+}
+
+// Puts a piece into a lane. What is outside of it stays as it was.
+fn splice(old: &[[f32; 2]], from: f32, to: f32, piece: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    let around = |x: f32| [x, at(old, x)];
+    let mut all: Vec<_> = old.iter().copied().filter(|p| p[0] < from - GAP).collect();
+    if !all.is_empty() {
+        all.push(around(from - GAP));
+    }
+    all.extend(piece);
+    let right: Vec<_> = old.iter().copied().filter(|p| p[0] > to + GAP).collect();
+    if !right.is_empty() {
+        all.push(around(to + GAP));
+    }
+    all.extend(right);
+    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    all
+}
+impl Project {
+    // A tuned recording takes its tuning along when it is moved, copied or put on another
+    // track. Says whether anything was carried.
+    pub fn carry_tuning(&mut self, before: &Project) -> bool {
+        fn line(t: &Track) -> &[[f32; 2]] {
+            t.native.lanes.iter().find(|l| l.0 == "Pitch").map_or(&[], |l| &l.3)
+        }
+        fn sound<'a>(t: &'a Track, c: &'a Clip) -> Option<&'a std::sync::Arc<crate::wave::Wave>> {
+            let s = c.source.as_deref().unwrap_or(t);
+            (s.sound == Sound::Sample && !s.audio.is_empty()).then_some(&s.audio)
+        }
+        // The same piece of the same recording, wherever it is.
+        fn same(t: &Track, c: &Clip, u: &Track, d: &Clip) -> bool {
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            near(c.len, d.len)
+                && near(c.offset, d.offset)
+                && matches!((sound(t, c), sound(u, d)), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b))
+        }
+        if !before.tracks.iter().any(Track::bends) {
+            return false;
+        }
+        let old = |t: &Track| before.tracks.iter().position(|b| b.id == t.id && t.id != 0);
+        let gone = |i: usize, j: usize| {
+            let (t, c) = (&before.tracks[i], &before.tracks[i].clips[j]);
+            let now = self.tracks.iter().find(|n| n.id == t.id && t.id != 0);
+            !now.is_some_and(|n| n.clips.iter().any(|d| (c.at - d.at).abs() < 1e-3 && same(t, c, n, d)))
+        };
+        // Where each recording that is new in its place has come from.
+        let mut moves = vec![];
+        for (k, t) in self.tracks.iter().enumerate() {
+            let home = old(t);
+            for (j, c) in t.clips.iter().enumerate() {
+                let own = home.map(|i| &before.tracks[i]);
+                let from = match own.filter(|o| o.clips.len() <= t.clips.len()).and_then(|o| Some((o, o.clips.get(j)?))) {
+                    Some((o, d)) if same(t, c, o, d) => Some((home.unwrap(), j)),
+                    _ if own.is_some_and(|o| o.clips.iter().any(|d| (c.at - d.at).abs() < 1e-3 && same(t, c, o, d))) => None,
+                    _ => {
+                        let all = before.tracks.iter().enumerate().flat_map(|(i, b)| b.clips.iter().enumerate().map(move |(j, d)| (i, j, b, d)));
+                        all.filter(|(_, _, b, d)| same(t, c, b, d))
+                            .min_by(|a, b| {
+                                let rank = |v: &(usize, usize, &Track, &Clip)| (!gone(v.0, v.1), Some(v.0) != home);
+                                rank(a).cmp(&rank(b)).then((a.3.at - c.at).abs().total_cmp(&(b.3.at - c.at).abs()))
+                            })
+                            .map(|v| (v.0, v.1))
+                    }
+                };
+                if let Some((i, n)) = from.filter(|(i, n)| Some(*i) != home || (before.tracks[*i].clips[*n].at - c.at).abs() > 1e-3) {
+                    moves.push((i, n, k, c.at, gone(i, n)));
+                }
+            }
+        }
+        // A tuning that was changed by hand at the same time is left alone.
+        let calm = |k: usize| old(&self.tracks[k]).is_none_or(|i| line(&before.tracks[i]) == line(&self.tracks[k]));
+        moves.retain(|m| calm(m.2));
+        let inside = |l: &[[f32; 2]], a: f32, b: f32| l.iter().any(|p| p[0] > a + GAP && p[0] < b - GAP);
+        let flat = |v: f32| ((v + 24.) / 48.).clamp(0., 1.);
+        let mut lines: Vec<Vec<[f32; 2]>> = self.tracks.iter().map(|t| line(t).to_vec()).collect();
+        let mut touched = std::collections::BTreeSet::new();
+        for (i, n, ..) in moves.iter().filter(|m| m.4) {
+            let (b, c) = (&before.tracks[*i], &before.tracks[*i].clips[*n]);
+            let Some(k) = self.tracks.iter().position(|t| t.id == b.id) else { continue };
+            let (from, to) = (c.at, c.at + c.len);
+            if inside(line(b), from, to) {
+                lines[k] = splice(&lines[k], from, to, vec![[from, flat(b.pitch)], [to, flat(b.pitch)]]);
+                touched.insert(k);
+            }
+        }
+        for &(i, n, k, place, _) in &moves {
+            let (b, c) = (&before.tracks[i], &before.tracks[i].clips[n]);
+            let (from, to, now) = (c.at, c.at + c.len, flat(self.tracks[k].pitch));
+            if !inside(line(b), from, to) && !inside(&lines[k], place, place + c.len) {
+                continue;
+            }
+            let value = |v: f32| (v + now - flat(b.pitch)).clamp(0., 1.);
+            let src = line(b);
+            let mut piece = vec![];
+            if src.is_empty() {
+                piece.extend([[place, now], [place + c.len, now]]);
+            } else {
+                piece.push([place, value(at(src, from))]);
+                piece.extend(src.iter().filter(|p| p[0] > from && p[0] < to).map(|p| [p[0] - from + place, value(p[1])]));
+                piece.push([place + c.len, value(at(src, to))]);
+            }
+            lines[k] = splice(&lines[k], place, place + c.len, piece);
+            touched.insert(k);
+        }
+        for &k in &touched {
+            let lanes = &mut self.tracks[k].native.lanes;
+            let now = std::mem::take(&mut lines[k]);
+            match lanes.iter_mut().find(|l| l.0 == "Pitch") {
+                Some(l) => l.3 = now,
+                None => lanes.push(("Pitch".into(), -24., 24., now)),
+            }
+        }
+        !touched.is_empty()
+    }
+}
+#[test]
+fn the_tuning_goes_where_the_recording_goes() {
+    let mut p = Project::blank();
+    let wave = |f: f32| (0..96000).map(|i| [(i as f32 * f).sin() * 0.3; 2]).collect::<Vec<_>>();
+    p.tracks.push(Track::sample("A".into(), wave(0.05), 48000, p.bpm, 0.));
+    p.tracks.push(Track::sample("B".into(), wave(0.07), 48000, p.bpm, 0.));
+    let len = p.tracks[0].clips[0].len;
+    p.tracks[0].native.lanes.push(("Pitch".into(), -24., 24., vec![[0., 0.5], [2., 0.6], [5., 0.7], [len, 0.5]]));
+    crate::co::name(&mut p);
+    let heard = |p: &Project, t: usize, x: f32| {
+        let l = p.tracks[t].native.lanes.iter().find(|l| l.0 == "Pitch");
+        l.map_or(0.5, |l| at(&l.3, x))
+    };
+    let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+    // Moved along its track.
+    let mut q = p.clone();
+    q.tracks[0].clips[0].at = 32.;
+    assert!(q.carry_tuning(&p));
+    [1., 2., 5., 7.].into_iter().for_each(|x| close(heard(&q, 0, 32. + x), heard(&p, 0, x)));
+    close(heard(&q, 0, 2.), 0.5);
+    // Back again, and nothing is left behind.
+    let mut r = q.clone();
+    r.tracks[0].clips[0].at = 0.;
+    assert!(r.carry_tuning(&q));
+    [1., 2., 5., 7.].into_iter().for_each(|x| close(heard(&r, 0, x), heard(&p, 0, x)));
+    close(heard(&r, 0, 37.), 0.5);
+    // A copy has it too, and the first one keeps it.
+    let mut c = p.clone();
+    let mut two = c.tracks[0].clips[0].clone();
+    two.at = len;
+    c.tracks[0].clips.push(two);
+    assert!(c.carry_tuning(&p));
+    [2., 5.].into_iter().for_each(|x| (0..2).for_each(|k| close(heard(&c, 0, k as f32 * len + x), heard(&p, 0, x))));
+    // On another track.
+    let mut m = p.clone();
+    m.move_clip(0, 0, 1).unwrap();
+    let c = m.tracks[1].clips.last_mut().unwrap();
+    c.at = 48.;
+    assert!(m.carry_tuning(&p));
+    close(heard(&m, 1, 53.), 0.7);
+    close(heard(&m, 1, 1.), 0.5);
+    close(heard(&m, 0, 5.), 0.5);
+    // What stays where it is, or has no tuning, changes nothing.
+    let mut s = p.clone();
+    assert!(!s.carry_tuning(&p));
+    s.tracks[1].clips[0].at = 64.;
+    assert!(!s.carry_tuning(&p) && !s.tracks[1].bends());
 }

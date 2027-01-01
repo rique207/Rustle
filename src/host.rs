@@ -562,6 +562,9 @@ pub fn shell_class(path: &std::path::Path) -> Option<(&std::path::Path, &str)> {
 #[link(name = "user32")]
 extern "system" {
     fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+    fn IsZoomed(hwnd: isize) -> i32;
+    fn GetWindowLongPtrW(hwnd: isize, what: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: isize, what: i32, v: isize) -> isize;
     fn GetClassNameW(hwnd: isize, out: *mut u16, n: i32) -> i32;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
@@ -577,7 +580,25 @@ extern "system" {
 
     fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
 }
+// Plug-ins are not made for the whole screen. Their windows can be sized by hand, but the
+// button for it is gone, and with it the double click on the title and the edge of the screen.
+fn never_whole(h: isize) {
+    const STYLE: i32 = -16;
+    const WHOLE_BUTTON: isize = 0x10000;
+    unsafe {
+        let style = GetWindowLongPtrW(h, STYLE);
+        if style & WHOLE_BUTTON != 0 {
+            SetWindowLongPtrW(h, STYLE, style & !WHOLE_BUTTON);
+            // Draws the frame again, and nothing else.
+            SetWindowPos(h, 0, 0, 0, 0, 0, 0x4037);
+        }
+        if IsZoomed(h) != 0 {
+            ShowWindowAsync(h, 9);
+        }
+    }
+}
 fn present(h: isize, owner: isize, fab: bool) {
+    never_whole(h);
     unsafe {
         if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
             ShowWindowAsync(h, 9);
@@ -702,6 +723,9 @@ fn closing_editor_restores_minimized_owner_once() {
         assert!(window != 0 && owner != 0);
         ShowWindow(owner, 4);
         ShowWindow(window, 4);
+        SetWindowLongPtrW(window, -16, GetWindowLongPtrW(window, -16) | 0x70000);
+        never_whole(window);
+        assert_eq!(GetWindowLongPtrW(window, -16) & 0x70000, 0x60000);
         let mut focus = EditorFocus {
             owner,
             window,

@@ -1774,138 +1774,216 @@ impl View<'_> {
         });
     }
     fn warp(&mut self, ui: &mut Ui) {
-        use native::warp::{self, CELLS, LEVELS, REACH, TIMES};
-        let id = ui.id().with("slope");
-        let mut slope = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        use native::warp::{self, Dot, LEVELS, LINE, REACH, SOFT, STEP, TIMES};
+        // What the hand holds: a point, or the line behind one.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Grip {
+            Dot(usize),
+            Line(usize),
+        }
+        let id = ui.id().with("pen");
+        let mut pen = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        let pens = [
+            (SOFT, "Curve", icon::WAVE_SINE, "New points are joined by a soft curve"),
+            (LINE, "Straight", icon::LINE_SEGMENT, "New points are joined by a straight line"),
+            (STEP, "Chopped", icon::STAIRS, "Every point holds its height up to the next one"),
+        ];
         ui.horizontal(|ui| {
-            self.tabs(ui, warp::LENGTH, 170.);
-            ui.add_space(12.);
-            ui.choice(&mut slope, false, "Steps")
-                .on_hover_text("Drag draws one level per step");
-            ui.choice(&mut slope, true, "Ramps")
-                .on_hover_text("Drag draws lines between steps");
-            ui.weak("Drag to draw  ·  Right-drag to erase  ·  Shift: fine");
+            self.tabs(ui, warp::LENGTH, 150.);
+            ui.add_space(10.);
+            for (k, (_, name, sign, help)) in pens.iter().enumerate() {
+                if ui.tab_button(pen == k, format!("{sign}  {name}")).on_hover_text(*help).clicked() {
+                    pen = k;
+                }
+            }
         });
-        ui.data_mut(|d| d.insert_temp(id, slope));
-        let cells = warp::length(self.v);
+        ui.data_mut(|d| d.insert_temp(id, pen));
+        ui.weak("Click to add a point  ·  Drag the small ring to bend  ·  Right-click to delete");
+        let cells = warp::length(self.v) as f32;
         let now = self.level();
-        for (volume, title, list) in [
-            (false, "Time", &TIMES[..]),
-            (true, "Volume", &LEVELS[..]),
-        ] {
+        for (volume, title, list) in [(false, "Time", &TIMES[..]), (true, "Volume", &LEVELS[..])] {
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(740.);
                 ui.spacing_mut().item_spacing.x = 3.;
                 ui.label(RichText::new(title).strong());
                 ui.add_space(4.);
-                for (name, curve) in list {
-                    let place = if volume { warp::level } else { warp::time };
+                for (name, look) in list {
                     let mut same = self.v.clone();
-                    warp::fill(&mut same, place, *curve);
-                    let on = same == *self.v;
+                    warp::fill(&mut same, volume, *look);
+                    let on = warp::dots(&same, volume) == warp::dots(self.v, volume);
                     if ui.tab_button(on, RichText::new(*name).size(12.)).clicked() {
                         *self.v = same;
                         self.act = Act::Changed;
                     }
                 }
             });
-            let (r, b, p) = canvas(ui, 740., if volume { 100. } else { 130. });
-            let b = b.on_hover_cursor(CursorIcon::Crosshair);
-            let first = |k: usize| if volume { warp::level(k) } else { warp::time(k) };
-            // Time runs down: the lower the line, the older the sound.
+            let (all_r, b, p) = canvas(ui, 740., if volume { 130. } else { 150. });
+            // Room for points at the edges.
+            let r = all_r.shrink2(vec2(9., 11.));
             let max = if volume { 1. } else { REACH };
-            let w = r.width() / cells as f32;
-            let y_of = |v: f32| {
-                let u = if volume { 1. - v } else { v / max };
-                r.top() + 6. + u * (r.height() - 12.)
+            // Time runs down: the lower the line, the older the sound.
+            let (wide, high) = (r.width() / cells, r.height());
+            let x_of = |x: f32| r.left() + x * wide;
+            let y_of = |v: f32| r.top() + if volume { 1. - v } else { v / max } * high;
+            let value_of = |y: f32| {
+                let u = ((y - r.top()) / high).clamp(0., 1.);
+                if volume { 1. - u } else { u * max }
             };
-            let down = ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
-            if b.is_pointer_button_down_on() || b.dragged() {
-                if let Some(pos) = b.interact_pointer_pos() {
-                    let before = pos - ui.input(|i| i.pointer.delta());
-                    let cell = |x: f32| (((x - r.left()) / w).max(0.) as usize).min(cells - 1);
-                    let (from, to) = (cell(before.x), cell(pos.x));
-                    let fresh = ui.input(|i| i.pointer.any_pressed());
-                    let from = if fresh { to } else { from };
-                    let u = ((pos.y - r.top() - 6.) / (r.height() - 12.)).clamp(0., 1.);
-                    let mut value = if volume { 1. - u } else { u * max };
-                    if !ui.input(|i| i.modifiers.shift) {
-                        value = if volume { (value * 20.).round() / 20. } else { value.round() };
+            let free = ui.input(|i| i.modifiers.shift);
+            let snap_x = |x: f32| ((if free { x } else { (x * 2.).round() / 2. }).clamp(0., cells) * 100.).round() / 100.;
+            let snap_v = |v: f32| if free { v } else if volume { (v * 20.).round() / 20. } else { (v * 2.).round() / 2. };
+            let mut dots = warp::dots(self.v, volume);
+            let ring = |d: &[Dot], k: usize| {
+                let (a, z) = (d[k], *d.get(k + 1)?);
+                let bends = a[2] != STEP && (z[1] - a[1]).abs() * high / max > 5. && (z[0] - a[0]) * wide > 24.;
+                bends.then(|| pos2(x_of((a[0] + z[0]) / 2.), y_of(a[1] + (z[1] - a[1]) * warp::way(a[2], 0.5))))
+            };
+            let near = |d: &[Dot], m: Pos2| {
+                let by = |list: Vec<(f32, Grip)>, reach: f32| list.into_iter().filter(|v| v.0 < reach).min_by(|a, b| a.0.total_cmp(&b.0)).map(|v| v.1);
+                by(d.iter().enumerate().map(|(k, d)| (m.distance(pos2(x_of(d[0]), y_of(d[1]))), Grip::Dot(k))).collect(), 12.)
+                    .or_else(|| by((0..d.len()).filter_map(|k| Some((m.distance(ring(d, k)?), Grip::Line(k)))).collect(), 10.))
+            };
+            let hold = b.id.with("hold");
+            let menu = b.id.with("menu");
+            let mut grip = ui.data(|d| d.get_temp::<Option<Grip>>(hold)).flatten();
+            let mouse = b.interact_pointer_pos().or(b.hover_pos());
+            let over = mouse.and_then(|m| near(&dots, m));
+            let press = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed()));
+            let before = dots.clone();
+            if let Some(m) = mouse.filter(|_| b.hovered() && press.0) {
+                grip = over.or_else(|| {
+                    if dots.len() >= warp::MOST {
+                        return None;
                     }
-                    if down.1 {
-                        value = if volume { 1. } else { 0. };
-                    }
-                    if down.0 || down.1 {
-                        for k in from.min(to)..=from.max(to) {
-                            let i = first(k);
-                            if slope && !down.1 {
-                                self.v[i + 1] = value;
-                                if k + 1 < cells {
-                                    self.v[first(k + 1)] = value;
-                                }
-                            } else {
-                                self.v[i] = value;
-                                self.v[i + 1] = value;
-                            }
-                            if cells == 16 {
-                                // The hidden second bar stays equal to the first.
-                                for d in 0..2 {
-                                    self.v[first(k + CELLS / 2) + d] = self.v[i + d];
-                                }
-                                if k + 1 < cells {
-                                    self.v[first(k + 1 + CELLS / 2)] = self.v[first(k + 1)];
-                                }
-                            }
+                    let x = snap_x((m.x - r.left()) / wide);
+                    let k = dots.iter().rposition(|d| d[0] <= x).unwrap_or(0).min(dots.len() - 2);
+                    // Both sides of the new point go the chosen way.
+                    dots[k][2] = pens[pen].0;
+                    dots.insert(k + 1, [x, snap_v(value_of(m.y)), pens[pen].0]);
+                    Some(Grip::Dot(k + 1))
+                });
+            }
+            if !press.1 {
+                grip = None;
+            }
+            if b.double_clicked() {
+                if let Some(Grip::Line(k)) = over {
+                    dots[k][2] = LINE;
+                    grip = None;
+                }
+            }
+            if let (Some(m), Some(g)) = (mouse, grip.filter(|_| b.dragged() || press.0)) {
+                match g {
+                    Grip::Dot(k) if k < dots.len() => {
+                        // The ends stay at the ends, the others between their neighbours.
+                        if k > 0 && k + 1 < dots.len() {
+                            let x = snap_x((m.x - r.left()) / wide);
+                            dots[k][0] = x.clamp(dots[k - 1][0], dots[k + 1][0]);
                         }
-                        self.act = Act::Changed;
+                        dots[k][1] = snap_v(value_of(m.y));
                     }
+                    Grip::Line(k) if k + 1 < dots.len() && b.drag_delta() != Vec2::ZERO => {
+                        let (a, z) = (dots[k][1], dots[k + 1][1]);
+                        if a != z {
+                            dots[k][2] = warp::bend((value_of(m.y) - a) / (z - a));
+                        }
+                    }
+                    _ => (),
                 }
             }
-            for k in 0..=cells {
-                let soft = if k % 4 == 0 { 30 } else { 11 };
-                p.vline(r.left() + k as f32 * w, r.y_range(), (1., Color32::from_white_alpha(soft)));
-            }
-            for k in 1..4 {
-                let y = y_of(max * k as f32 / 4.);
-                p.hline(r.x_range(), y, (1., Color32::from_white_alpha(11)));
-            }
-            let base = y_of(0.);
-            for k in 0..cells {
-                let x = r.left() + k as f32 * w;
-                let i = first(k);
-                let line = [
-                    pos2(x, y_of(self.v[i])),
-                    pos2(x + w, y_of(self.v[i + 1])),
-                ];
-                fill_under(&p, &line, base, self.c.gamma_multiply(0.28));
-                p.line_segment(line, (2.4, self.c));
-                if k > 0 {
-                    let last = y_of(self.v[first(k - 1) + 1]);
-                    if (last - line[0].y).abs() > 1. {
-                        p.vline(x, Rangef::new(last.min(line[0].y), last.max(line[0].y)), (1.2, self.c.gamma_multiply(0.5)));
+            if let Some(m) = mouse.filter(|_| b.hovered() && press.2) {
+                let x = (m.x - r.left()) / wide;
+                let line = dots.iter().rposition(|d| d[0] <= x).unwrap_or(0).min(dots.len() - 2);
+                let spot = match over {
+                    Some(Grip::Dot(k)) => {
+                        if k > 0 && k + 1 < dots.len() {
+                            dots.remove(k);
+                        }
+                        None
                     }
+                    Some(Grip::Line(k)) => Some(k),
+                    None => Some(line),
+                };
+                ui.data_mut(|d| d.insert_temp(menu, spot));
+            }
+            if let Some(k) = ui.data(|d| d.get_temp::<Option<usize>>(menu)).flatten().filter(|k| k + 1 < dots.len()) {
+                b.context_menu(|ui| {
+                    for (shape, name, sign, _) in pens {
+                        if ui.key_button(format!("{sign}  {name}")).clicked() {
+                            dots[k][2] = shape;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            ui.data_mut(|d| d.insert_temp(hold, grip));
+            if dots != before {
+                warp::store(self.v, volume, &dots);
+                self.act = Act::Changed;
+            }
+            let over = grip.or(mouse.filter(|_| b.hovered()).and_then(|m| near(&dots, m)));
+            let b = b.on_hover_cursor(match over {
+                Some(Grip::Dot(_)) => CursorIcon::Grab,
+                Some(Grip::Line(_)) => CursorIcon::ResizeVertical,
+                None => CursorIcon::Crosshair,
+            });
+            for k in 0..=cells as usize {
+                let soft = if k % 16 == 0 { 40 } else if k % 4 == 0 { 26 } else { 9 };
+                p.vline(x_of(k as f32), all_r.y_range(), (1., Color32::from_white_alpha(soft)));
+            }
+            for k in 0..=4 {
+                p.hline(all_r.x_range(), y_of(max * k as f32 / 4.), (1., Color32::from_white_alpha(11)));
+            }
+            let mut path = vec![];
+            for w in dots.windows(2) {
+                let ([x, v, shape], [to, next, _]) = (w[0], w[1]);
+                path.push(pos2(x_of(x), y_of(v)));
+                if shape == STEP {
+                    path.push(pos2(x_of(to), y_of(v)));
+                } else if shape != LINE {
+                    let n = (((to - x) * wide / 5.) as usize).clamp(4, 48);
+                    path.extend((1..n).map(|k| k as f32 / n as f32).map(|u| pos2(x_of(x + (to - x) * u), y_of(v + (next - v) * warp::way(shape, u)))));
+                }
+                path.push(pos2(x_of(to), y_of(next)));
+            }
+            fill_under(&p, &path, y_of(0.), self.c.gamma_multiply(0.3));
+            p.add(Shape::line(path, Stroke::new(2.4_f32, self.c)));
+            let head = now % cells;
+            let level = y_of(warp::at(self.v, volume, head));
+            p.vline(x_of(head), all_r.y_range(), (1.4, Color32::from_white_alpha(120)));
+            p.circle_filled(pos2(x_of(head), level), 8., self.c.gamma_multiply(0.3));
+            p.circle_filled(pos2(x_of(head), level), 3.6, Color32::WHITE);
+            for k in 0..dots.len() {
+                if let Some(at) = ring(&dots, k) {
+                    let hot = over == Some(Grip::Line(k));
+                    p.circle(at, if hot { 5.5 } else { 3.6 }, crate::looks::deep(ui), (1.5, if hot { Color32::WHITE } else { self.c.gamma_multiply(0.8) }));
                 }
             }
-            let head = r.left() + (now % cells as f32) * w;
-            p.vline(head, r.y_range(), (1.6, rgb(240, 244, 250)));
-            if let Some(pos) = b.hover_pos() {
-                let k = (((pos.x - r.left()) / w).max(0.) as usize).min(cells - 1);
-                let v = self.v[first(k)];
+            for (k, d) in dots.iter().enumerate() {
+                let (at, hot) = (pos2(x_of(d[0]), y_of(d[1])), over == Some(Grip::Dot(k)));
+                let size = ui.ctx().animate_value_with_time(b.id.with(("dot", k)), if hot { 7.5 } else { 5. }, 0.08 * motion(ui.ctx()));
+                p.circle(at, size, if hot { Color32::WHITE } else { self.c }, (1.6, Color32::from_black_alpha(190)));
+            }
+            let value = match over {
+                Some(Grip::Dot(k)) => dots.get(k).map(|d| d[1]),
+                _ => mouse.filter(|_| b.hovered()).map(|m| warp::at(self.v, volume, ((m.x - r.left()) / wide).clamp(0., cells - 0.01))),
+            };
+            if let Some(v) = value {
                 let text = if volume {
                     format!("{:.0}%", v * 100.)
-                } else if v == 0. {
+                } else if v < 0.01 {
                     "Now".into()
                 } else {
                     format!("{v:.1} steps back")
                 };
-                p.text(
-                    r.right_top() + vec2(-8., 7.),
-                    Align2::RIGHT_TOP,
-                    text,
-                    FontId::proportional(12.),
-                    rgb(226, 230, 238),
-                );
+                let text = p.layout_no_wrap(text, FontId::proportional(12.), rgb(226, 230, 238));
+                let at = match over.and(mouse) {
+                    Some(m) => pos2((m.x + 14.).min(all_r.right() - text.size().x - 8.), (m.y - 24.).max(all_r.top() + 5.)),
+                    None => all_r.right_top() + vec2(-8. - text.size().x, 7.),
+                };
+                p.rect_filled(Rect::from_min_size(at, text.size()).expand2(vec2(6., 3.)), 5, Color32::from_black_alpha(190));
+                p.galley(at, text, Color32::WHITE);
             }
         }
         ui.add_space(6.);
@@ -2549,6 +2627,10 @@ impl Studio {
                     let t = &self.p.tracks[1];
                     self.pitch_editor = Some(crate::pitch::Pitch::new(1, &t.clips[0], t, self.p.bpm));
                 }
+                130..=132 => {
+                    self.pitch_editor = None;
+                    self.co_pretend(n - 130);
+                }
                 44 => {
                     self.pitch_editor = None;
                     let t = &mut self.p.tracks[1];
@@ -2556,8 +2638,8 @@ impl Studio {
                     let k = t.inserts.len() - 1;
                     let mut v = Kind::Warp.values(&[]);
                     use native::warp;
-                    warp::fill(&mut v, warp::time, warp::TIMES[7].1);
-                    warp::fill(&mut v, warp::level, warp::LEVELS[1].1);
+                    warp::fill(&mut v, false, warp::TIMES[7].1);
+                    warp::fill(&mut v, true, warp::LEVELS[1].1);
                     t.inserts[k].data = native::encode(&v);
                     self.changed = true;
                     self.sel = 1;

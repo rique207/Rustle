@@ -5,6 +5,10 @@ use ui::*;
 fn text(p: &Painter, v: Pos2, s: impl ToString, c: Color32, size: f32) {
     p.text(v, Align2::CENTER_CENTER, s, FontId::proportional(size), c);
 }
+// The color of a surface that is raised above its strip.
+fn lit(ui: &Ui, k: f32) -> Color32 {
+    ui.visuals().panel_fill.lerp_to_gamma(if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK }, k)
+}
 fn arc(p: &Painter, center: Pos2, r: f32, start: f32, end: f32, c: Color32) {
     p.add(Shape::line(
         (0..=32)
@@ -50,36 +54,21 @@ fn knob(
     let hot =
         ui.ctx()
             .animate_bool_with_time(id.with("hover"), resp.hovered() || resp.dragged(), 0.12);
-    p.circle_filled(center, 12., ui.visuals().extreme_bg_color);
-    arc(
-        p,
-        center,
-        12. + hot,
-        a - 2.35,
-        a + 2.35,
-        sub(ui).gamma_multiply(0.35),
-    );
+    let ring = 12.5;
+    let quiet = sub(ui).gamma_multiply(0.26);
+    arc(p, center, ring, a - 2.35, a + 2.35, quiet);
     if stereo {
-        arc(
-            p,
-            center,
-            12. + hot,
-            a - 2.35,
-            a + 2.35 * (1. - pan.max(0.)),
-            c.gamma_multiply(0.55),
-        );
+        arc(p, center, ring, a - 2.35, a + 2.35 * (1. - pan.max(0.)), c.gamma_multiply(0.45));
         // How far it is opened.
-        arc(p, center, 12. + hot, a + 2.35 * pan.min(0.), a, c);
-    } else {
-        arc(p, center, 12. + hot, a, angle, c);
+        arc(p, center, ring, a + 2.35 * pan.min(0.), a, c);
+    } else if *pan != 0. {
+        arc(p, center, ring, a, angle, c);
     }
-    p.line_segment(
-        [
-            center + Vec2::angled(angle) * 4.,
-            center + Vec2::angled(angle) * 10.,
-        ],
-        (2., c),
-    );
+    // A round cap with light from above, and a mark that turns.
+    p.circle_filled(center + vec2(0., 1.2), 9., Color32::from_black_alpha(70));
+    let cap = lit(ui, 0.13 + 0.06 * hot);
+    p.circle(center, 8.6, cap, (1., ui.visuals().text_color().gamma_multiply(0.14)));
+    p.line_segment([center + Vec2::angled(angle) * 3., center + Vec2::angled(angle) * 7.2], (2., ui.visuals().text_color()));
     resp.on_hover_text(format!(
         "{}  {}%   ·   Right-click to automate",
         if stereo {
@@ -104,9 +93,9 @@ fn fader(
 ) -> bool {
     let old = *v;
     let p = ui.painter();
-    let mid = r.center().x - 6.;
-    let top = r.top() + 8.;
-    let h = (r.height() - 16.).max(20.);
+    let mid = r.center().x - 5.;
+    let top = r.top() + 9.;
+    let h = (r.height() - 18.).max(20.);
     let resp = ui
         .interact(
             Rect::from_center_size(pos2(mid, r.center().y), vec2(32., r.height())),
@@ -128,50 +117,71 @@ fn fader(
     }
     automation::ask(&resp, track, "Volume", 0., max, *v);
     let pos = top + h * (1. - (*v / max).sqrt());
-    let track = Rect::from_min_max(pos2(mid - 2.5, top), pos2(mid + 2.5, top + h));
-    p.rect_filled(track, 2, crate::looks::deep(ui));
-    p.rect_filled(Rect::from_min_max(pos2(mid - 2.5, pos), track.max), 2, ac);
-    for db in [0., -12., -24.] {
-        let y = top + h * (1. - (10f32.powf(db / 20.) / max).sqrt());
-        if h > 83. || db == 0. {
-            p.text(
-                pos2(mid - 9., y),
-                Align2::RIGHT_CENTER,
-                format!("{db:.0}"),
-                FontId::monospace(9.),
-                sub(ui),
-            );
+    let ink = ui.visuals().text_color();
+    let hot = ui.ctx().animate_bool_with_time(id.with("hot"), resp.hovered() || resp.dragged(), 0.12);
+    for db in [6., 0., -6., -12., -24., -40.] {
+        let gain = 10f32.powf(db / 20.);
+        if gain > max || h < 90. && db != 0. {
+            continue;
+        }
+        let y = top + h * (1. - (gain / max).sqrt());
+        let k = if db == 0. { 0.5 } else { 0.16 };
+        p.hline(mid - 10. ..=mid - 5., y, (1., ink.gamma_multiply(k)));
+        p.hline(mid + 5. ..=mid + 10., y, (1., ink.gamma_multiply(k)));
+        if db != -6. {
+            p.text(pos2(mid - 13., y), Align2::RIGHT_CENTER, format!("{:.0}", db.abs()), FontId::proportional(9.), sub(ui).gamma_multiply(if db == 0. { 1. } else { 0.65 }));
         }
     }
-    let grip = pos2(mid, pos);
-    // A flat cap with a line at the level it is set to.
-    let cap = Rect::from_center_size(grip, vec2(16., if resp.dragged() { 11. } else { 9. }));
-    p.rect_filled(cap, 3, rgb(214, 214, 212));
-    p.hline(cap.x_range().shrink(2.), grip.y, (1., rgb(40, 40, 42)));
-    let bar = Rect::from_min_size(pos2(mid + 13., top), vec2(7., h));
+    let groove = Rect::from_min_max(pos2(mid - 2., top - 2.), pos2(mid + 2., top + h + 2.));
+    p.rect_filled(groove, 2, crate::looks::deep(ui));
+    p.rect_filled(groove.with_min_y(pos), 2, ac.gamma_multiply(0.75));
+    // The cap: a shadow, the body with a lighter upper half, and the line to read.
+    let cap = Rect::from_center_size(pos2(mid, pos), vec2(23., 15.));
+    p.rect_filled(cap.translate(vec2(0., 2.)).expand(0.5), 5, Color32::from_black_alpha(95));
+    p.rect_filled(cap, 4, lit(ui, 0.20 + 0.08 * hot));
+    p.rect_filled(cap.with_max_y(pos), CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, lit(ui, 0.30 + 0.08 * hot));
+    p.rect_stroke(cap, 4, (1., Color32::from_black_alpha(110)), StrokeKind::Outside);
+    p.rect_filled(Rect::from_center_size(cap.center(), vec2(17., 2.)), 1, ac.lerp_to_gamma(Color32::WHITE, 0.25));
+    let bar = Rect::from_min_size(pos2(mid + 17., top - 2.), vec2(7., h + 4.));
     p.rect_filled(bar, 3, crate::looks::deep(ui));
-    let level = ((20. * peak.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
-    for (lo, hi, c) in [
-        (0., 0.815, crate::ui::level_color(0.)),
-        (0.815, 0.963, crate::ui::level_color(0.7)),
-        (0.963, 1., crate::ui::level_color(1.)),
-    ] {
-        if level > lo {
-            p.rect_filled(
-                Rect::from_min_max(
-                    pos2(bar.left(), bar.bottom() - h * level.min(hi)),
-                    pos2(bar.right(), bar.bottom() - h * lo),
-                ),
-                // Round where the column ends, flat where two colors meet.
-                CornerRadius {
-                    nw: if level <= hi { 3 } else { 0 },
-                    ne: if level <= hi { 3 } else { 0 },
-                    sw: if lo == 0. { 3 } else { 0 },
-                    se: if lo == 0. { 3 } else { 0 },
-                },
-                c,
-            );
+    let share = |v: f32| ((20. * v.max(0.00001).log10() + 54.) / 54.).clamp(0., 1.);
+    let level = share(peak);
+    if level > 0.01 {
+        // One column that turns from green over yellow to red.
+        let inner = bar.shrink(1.);
+        let mut mesh = Mesh::default();
+        let stops = [(0., 0.), (0.62, 0.), (0.84, 0.7), (0.965, 1.), (1., 1.)];
+        let tone = |x: f32| {
+            let k = stops.windows(2).find(|w| x <= w[1].0).map_or(1., |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0));
+            crate::ui::level_color(0.).lerp_to_gamma(crate::ui::level_color(0.7), (k / 0.7).min(1.)).lerp_to_gamma(crate::ui::level_color(1.), ((k - 0.7) / 0.3).clamp(0., 1.))
+        };
+        for x in stops.iter().map(|s| s.0).filter(|x| *x < level).chain([level]) {
+            let y = inner.bottom() - inner.height() * x;
+            let n = mesh.vertices.len() as u32;
+            mesh.colored_vertex(pos2(inner.left(), y), tone(x));
+            mesh.colored_vertex(pos2(inner.right(), y), tone(x));
+            if n > 0 {
+                mesh.add_triangle(n - 2, n - 1, n);
+                mesh.add_triangle(n - 1, n, n + 1);
+            }
         }
+        p.add(mesh);
+    }
+    // The loudest moment stays for a second and a half.
+    let now = ui.input(|i| i.time);
+    let key = id.with("held");
+    let (mut held, mut since) = ui.data(|d| d.get_temp::<(f32, f64)>(key)).unwrap_or((0., now));
+    if level >= held || now - since > 1.5 {
+        held = if level >= held { level } else { (held - ui.input(|i| i.stable_dt) * 0.6).max(level) };
+        if held == level {
+            since = now;
+        }
+        ui.data_mut(|d| d.insert_temp(key, (held, since)));
+    }
+    if held > 0.02 {
+        let y = bar.bottom() - 1. - (bar.height() - 2.) * held;
+        let c = if held > 0.965 { crate::ui::level_color(1.) } else { ink.gamma_multiply(0.8) };
+        p.hline(bar.x_range().shrink(1.), y, (1.5, c));
     }
     resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
@@ -192,7 +202,7 @@ impl Studio {
             .filter(|&i| self.p.tracks[i].routing.parent.is_none())
             .collect();
         let shown = self.p.root(self.sel);
-        let w = ((busw - 66.) / (mains.len() + 1) as f32).clamp(68., 96.);
+        let w = ((busw - 66.) / (mains.len() + 1) as f32).clamp(78., 104.);
         let mut pick = None;
         let mut rename = false;
         let mut reorder = None;
@@ -218,11 +228,13 @@ impl Studio {
                             let id = ui.id().with(("strip", i));
                             let r = Rect::from_min_size(
                                 area.min + vec2(w * slot as f32, 0.),
-                                vec2(w - 2., h - 23.),
+                                vec2(w - 6., h - 23.),
                             );
                             if !ui.is_rect_visible(r) {
                                 continue;
                             }
+                            let track = if i == 0 { self.p.bus.id } else { self.p.tracks[i - 1].id };
+                            self.co.sight.mixer.push((track, r));
                             let p = ui.painter_at(r);
                             let x = r.center().x;
                             let y = r.top();
@@ -240,25 +252,19 @@ impl Studio {
                             let focus =
                                 ui.ctx()
                                     .animate_bool_with_time(id.with("lit"), selected, 0.17);
-                            let base = ui.visuals().panel_fill;
-                            // The color of the track is the round top edge of its strip.
-                            let body = r.shrink2(vec2(1.5, 0.));
-                            let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
-                            let foot = CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 };
-                            p.rect_filled(body.with_max_y(body.top() + 14.), top, c);
-                            let body = body.with_min_y(body.top() + 3.);
+                            // A card of its own. The one that is worked on has a border in its color.
+                            let over = ui.ctx().animate_bool_with_time(id.with("over"), ui.rect_contains_pointer(r), 0.12);
+                            let body = r.shrink(1.);
+                            let base = if master { lit(ui, 0.075) } else { lit(ui, 0.035) };
+                            p.rect_filled(body, 9, base.lerp_to_gamma(c, 0.05 * focus + 0.02 * over));
                             p.rect_filled(
-                                body,
-                                foot,
-                                if master {
-                                    ui.visuals().extreme_bg_color
-                                } else {
-                                    base
-                                },
+                                body.with_max_y(body.top() + 31.),
+                                CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 },
+                                c.gamma_multiply(0.13 + 0.17 * focus),
                             );
-                            p.rect_filled(body, foot, fg.gamma_multiply(focus * 0.07));
-                            let header = Rect::from_min_size(r.min, vec2(r.width(), 29.));
-                            p.rect_filled(header.intersect(body), 0, fg.gamma_multiply(0.04 + focus * 0.08));
+                            let edge = fg.gamma_multiply(0.07 + 0.05 * over).lerp_to_gamma(c, focus);
+                            p.rect_stroke(body, 9, (1. + 0.6 * focus, edge), StrokeKind::Inside);
+                            p.rect_filled(Rect::from_min_size(body.min + vec2(10., 3.), vec2(body.width() - 20., 3.)), 2, c);
                             let title = if master {
                                 "Master".into()
                             } else {
@@ -273,14 +279,14 @@ impl Studio {
                             job.wrap = text::TextWrapping::truncate_at_width(r.width() - 12.);
                             let name = p.layout_job(job);
                             p.galley(
-                                pos2(x, y + 16.) - name.size() / 2.,
+                                pos2(x, y + 19.) - name.size() / 2.,
                                 name,
                                 fg,
                             );
                             if master {
                                 let head = ui
                                     .interact(
-                                        Rect::from_min_size(r.min, vec2(w - 3., 25.)),
+                                        Rect::from_min_size(r.min, vec2(w - 6., 31.)),
                                         id.with("master"),
                                         Sense::click(),
                                     )
@@ -303,7 +309,7 @@ impl Studio {
                             if !master {
                                 let head = ui
                                     .interact(
-                                        Rect::from_min_size(r.min, vec2(w - 3., 25.)),
+                                        Rect::from_min_size(r.min, vec2(w - 6., 31.)),
                                         id.with("name"),
                                         Sense::click_and_drag(),
                                     )
@@ -365,13 +371,13 @@ impl Studio {
                                 }
                             }
                             let fr = Rect::from_min_max(
-                                pos2(x - 30., y + 78.),
-                                pos2(x + 30., r.bottom() - if master { 55. } else { 74. }),
+                                pos2(x - 32., y + 84.),
+                                pos2(x + 32., r.bottom() - if master { 57. } else { 82. }),
                             );
                             let dst = if master { usize::MAX } else { i - 1 };
                             let fxrect = Rect::from_center_size(
-                                pos2(x - 12., r.bottom() - 15.),
-                                vec2(34., 19.),
+                                pos2(x - 15., r.bottom() - 17.),
+                                vec2(30., 21.),
                             );
                             let fx = ui
                                 .interact(fxrect, id.with("bypass"), Sense::click())
@@ -385,9 +391,9 @@ impl Studio {
                                 fxrect,
                                 6,
                                 if track.bypass {
-                                    bg
+                                    crate::looks::deep(ui)
                                 } else {
-                                    fg.gamma_multiply(0.14)
+                                    lit(ui, if fx.hovered() { 0.24 } else { 0.16 })
                                 },
                             );
                             text(
@@ -399,10 +405,10 @@ impl Studio {
                             );
                             if !self.fx.master && shown != dst {
                                 let source = &mut self.p.tracks[shown];
-                                let link = source.routing.parent.unwrap_or(usize::MAX) == dst
+                                let link = if master { source.routing.to_master() } else { source.routing.parent == Some(dst) }
                                     || source.routing.sends.iter().any(|e| e.0 == dst);
                                 let rr = Rect::from_center_size(
-                                    pos2(x + 19., r.bottom() - 15.),
+                                    pos2(x + 17., r.bottom() - 17.),
                                     vec2(23., 20.),
                                 );
                                 let btn = ui
@@ -440,6 +446,8 @@ impl Studio {
                                                 "Send {:.0}% • Drag to adjust, click to disconnect",
                                                 amount * 100.
                                             )
+                                        } else if master {
+                                            "Goes to the Master  ·  Click to disconnect".into()
                                         } else {
                                             "Main output • right-click to route".into()
                                         },
@@ -452,19 +460,22 @@ impl Studio {
                                         if btn.hovered() { ac } else { muted },
                                         14.,
                                     );
-                                    btn.clone().on_hover_text(
-                                        "Send audio • right-click for routing or sidechain",
-                                    );
+                                    btn.clone().on_hover_text(if master {
+                                        "Not connected to the Master  ·  Click to connect"
+                                    } else {
+                                        "Send audio • right-click for routing or sidechain"
+                                    });
                                 }
                                 if btn.clicked() {
-                                    route = Some((dst, if link || master { 0 } else { 2 }));
+                                    route = Some((dst, if master && link { crate::project::CUT_OFF } else if link || master { 0 } else { 2 }));
                                 }
                                 btn.context_menu(|ui| {
                                     ui.strong(crate::lang::own(&source.name));
                                     ui.separator();
                                     if master {
-                                        if ui.key_button("Route to Master").clicked() {
-                                            route = Some((dst, 0));
+                                        let (name, kind) = if link { ("Disconnect", crate::project::CUT_OFF) } else { ("Route to Master", 0) };
+                                        if ui.key_button(name).clicked() {
+                                            route = Some((dst, kind));
                                             ui.close_menu();
                                         }
                                     } else {
@@ -490,10 +501,10 @@ impl Studio {
                                 });
                             } else if !master {
                                 let br = Rect::from_center_size(
-                                    pos2(x + 19., r.bottom() - 15.),
-                                    vec2(22., 20.),
+                                    pos2(x + 17., r.bottom() - 17.),
+                                    vec2(24., 21.),
                                 );
-                                p.rect_filled(br, 6, bg);
+                                p.rect_filled(br, 6, lit(ui, 0.1));
                                 text(&p, br.center(), "+", ac, 15.);
                                 if ui
                                     .interact(br, id.with("child"), Sense::click())
@@ -507,7 +518,7 @@ impl Studio {
                                 let db = 20. * self.meter.max(0.00001).log10();
                                 text(
                                     &p,
-                                    pos2(x, y + 45.),
+                                    pos2(x, y + 50.),
                                     if db < -80. {
                                         "—".into()
                                     } else {
@@ -526,14 +537,14 @@ impl Studio {
                                     ac,
                                     usize::MAX,
                                 );
-                                text(&p, pos2(x, r.bottom() - 39.), "Out 1/2", muted, 11.);
+                                text(&p, pos2(x, r.bottom() - 41.), "Out 1/2", muted, 11.);
                                 self.p.master
                             } else {
                                 let t = &mut self.p.tracks[i - 1];
                                 let peak = self.peaks.get(i - 1).copied().unwrap_or_default();
                                 self.changed |= knob(
                                     ui,
-                                    pos2(x - 16., y + 49.),
+                                    pos2(x - 17., y + 50.),
                                     &mut t.pan,
                                     c,
                                     id.with("pan"),
@@ -543,7 +554,7 @@ impl Studio {
                                 let mut stereo = 1. - t.width;
                                 if knob(
                                     ui,
-                                    pos2(x + 16., y + 49.),
+                                    pos2(x + 17., y + 50.),
                                     &mut stereo,
                                     ac,
                                     id.with("width"),
@@ -553,14 +564,14 @@ impl Studio {
                                     t.width = 1. - stereo;
                                     self.changed = true;
                                 }
-                                text(&p, pos2(x - 16., y + 69.), "Pan", muted, 11.);
-                                text(&p, pos2(x + 16., y + 69.), "Width", muted, 11.);
+                                text(&p, pos2(x - 17., y + 71.), "Pan", muted, 10.);
+                                text(&p, pos2(x + 17., y + 71.), "Width", muted, 10.);
                                 self.changed |=
                                     fader(ui, fr, id.with(1), &mut t.level, 2., peak, c, i - 1);
                                 for (j, on) in [&mut t.mute, &mut t.solo].into_iter().enumerate() {
                                     let br = Rect::from_center_size(
-                                        pos2(x + if j == 0 { -14. } else { 14. }, r.bottom() - 41.),
-                                        vec2(24., 20.),
+                                        pos2(x + if j == 0 { -16. } else { 16. }, r.bottom() - 42.),
+                                        vec2(29., 21.),
                                     );
                                     let b = ui
                                         .interact(br, id.with(("switch", j)), Sense::click())
@@ -574,10 +585,8 @@ impl Studio {
                                         6,
                                         if *on {
                                             PAL[if j == 0 { 7 } else { 2 }]
-                                        } else if b.hovered() {
-                                            muted.gamma_multiply(0.3)
                                         } else {
-                                            bg
+                                            lit(ui, if b.hovered() { 0.2 } else { 0.1 })
                                         },
                                     );
                                     text(
@@ -590,31 +599,31 @@ impl Studio {
                                 }
                                 t.level
                             };
-                            text(
-                                &p,
-                                pos2(x, if master { y + 62. } else { r.bottom() - 64. }),
-                                if level < 0.0001 {
-                                    "-inf".into()
-                                } else {
-                                    format!("{:+.1} dB", 20. * level.log10())
-                                },
-                                muted,
-                                10.,
+                            let at = pos2(x, if master { y + 70. } else { r.bottom() - 68. });
+                            p.rect_filled(Rect::from_center_size(at, vec2(54., 17.)), 5, crate::looks::deep(ui));
+                            p.text(
+                                at,
+                                Align2::CENTER_CENTER,
+                                if level < 0.0001 { "-inf".into() } else { format!("{:+.1} dB", 20. * level.log10()) },
+                                FontId::proportional(10.5),
+                                if level > 1.0001 { crate::ui::level_color(0.7) } else { fg.gamma_multiply(0.8) },
                             );
                         }
+                        let clip = ui.clip_rect();
+                        self.co_strips(ui, clip);
                         if !self.fx.master && self.sel < self.p.tracks.len() {
                             let y = area.bottom() - 38.;
                             let place = |i: usize| {
                                 let i = self.p.root(i);
                                 mains.iter().position(|&k| k == i).unwrap_or(0) as f32
                             };
-                            let x = area.min.x + w * (place(shown) + 1.5) + 18.;
+                            let x = area.min.x + w * (place(shown) + 1.5) + 14.;
                             let p = ui.painter_at(area);
                             let src = &self.p.tracks[shown];
                             for (j, _, key) in
                                 src.routing
                                     .edges()
-                                    .chain(src.routing.parent.is_none().then_some((
+                                    .chain(src.routing.to_master().then_some((
                                         usize::MAX,
                                         1.,
                                         false,
@@ -622,7 +631,7 @@ impl Studio {
                             {
                                 let end = area.min.x
                                     + w * (if j == usize::MAX { 0.5 } else { place(j) + 1.5 })
-                                    + 18.;
+                                    + 14.;
                                 let ink = if key { PAL[3] } else { ac };
                                 let sink = y + 23. + ((end - x).abs() / w).min(9.) * 1.35;
                                 let path = [
@@ -631,6 +640,12 @@ impl Studio {
                                     pos2(end, sink),
                                     pos2(end, y + 9.),
                                 ];
+                                p.add(Shape::CubicBezier(epaint::CubicBezierShape::from_points_stroke(
+                                    path,
+                                    false,
+                                    Color32::TRANSPARENT,
+                                    Stroke::new(5_f32, ink.gamma_multiply(0.16)),
+                                )));
                                 p.add(Shape::CubicBezier(
                                     epaint::CubicBezierShape::from_points_stroke(
                                         path,
@@ -701,6 +716,9 @@ impl Studio {
                 self.wire_sidechain(dst);
                 if kind != 3 && dst != usize::MAX && self.p.make_bus(dst) {
                     self.status = "This track is only in the Mixer now".into();
+                }
+                if kind == crate::project::CUT_OFF {
+                    self.status = "This track no longer goes to the Master".into();
                 }
                 self.changed = true;
             } else if kind == 1 {

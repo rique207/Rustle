@@ -38,31 +38,28 @@ pub fn scan() {
         .filter(|x| x.to_lowercase().contains("waveshell") && x.ends_with(".vst3"))
         .cloned()
         .collect::<Vec<_>>();
-    for path in shells {
-        let Ok(exe) = std::env::current_exe() else {
-            break;
-        };
-        if let Ok(mut child) = Command::new(exe)
-            .creation_flags(0x08000000)
-            .arg("--classes")
-            .arg(&path)
-            .spawn()
-        {
-            let tmp = home().join(format!("classes-{}", child.id()));
-            for _ in 0..60 {
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            if let Ok(data) = fs::read_to_string(&tmp) {
-                files.extend(data.lines().map(String::from));
-                let _ = fs::remove_file(tmp);
-            }
+    // A WaveShell takes its time when it starts for the first time, so all of them are asked
+    // at once and none is given up early.
+    let asked: Vec<_> = shells
+        .iter()
+        .filter_map(|path| {
+            let exe = std::env::current_exe().ok()?;
+            Command::new(exe).creation_flags(0x08000000).arg("--classes").arg(path).spawn().ok()
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for mut child in asked {
+        let tmp = home().join(format!("classes-{}", child.id()));
+        while matches!(child.try_wait(), Ok(None)) && start.elapsed().as_secs() < 40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Ok(data) = fs::read_to_string(&tmp) {
+            files.extend(data.lines().map(String::from));
+            let _ = fs::remove_file(tmp);
         }
     }
     files.sort();
@@ -181,6 +178,65 @@ pub fn instruments() -> Vec<std::path::PathBuf> {
     list
 }
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// The same plug-in on this computer. Plug-ins of Waves live in a file that has the version in
+// its name, so they are known by their own number and name instead.
+pub fn same(path: &Path, list: &str) -> Option<std::path::PathBuf> {
+    let all = || list.lines().map(Path::new);
+    if let Some(p) = all().find(|x| *x == path) {
+        return Some(p.into());
+    }
+    let tail = |p: &Path| {
+        let (_, id) = crate::host::shell_class(p)?;
+        Some((id.to_ascii_lowercase(), p.file_name()?.to_ascii_lowercase()))
+    };
+    let (id, name) = tail(path)?;
+    let waves: Vec<_> = all().filter_map(|p| Some((tail(p)?, p))).collect();
+    waves
+        .iter()
+        .rev()
+        .find(|(t, _)| t.0 == id)
+        .or_else(|| waves.iter().rev().find(|(t, _)| t.1 == name))
+        .map(|(_, p)| p.to_path_buf())
+}
+// Where a plug-in of a song is on this computer. With `search`, one that was installed after
+// the last search is found as well, which takes some seconds and happens once.
+pub fn here(path: &Path, search: bool) -> Option<std::path::PathBuf> {
+    static AGAIN: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let trusted = Path::new(crate::PLUGINS);
+    let look = || {
+        let found = same(path, &fs::read_to_string(home().join("inventory")).unwrap_or_default())?;
+        let binary = crate::host::shell_class(&found).map_or(found.as_path(), |x| x.0);
+        let real = binary.starts_with(trusted)
+            && binary.canonicalize().is_ok_and(|x| trusted.canonicalize().is_ok_and(|root| x.starts_with(root)));
+        real.then_some(found)
+    };
+    if let Some(p) = look() {
+        return Some(p);
+    }
+    // Only what could be there is worth the wait.
+    let waves = crate::host::shell_class(path).is_some();
+    if !search || cfg!(test) || !(waves || path.starts_with(trusted) && path.exists()) {
+        return None;
+    }
+    let mut again = AGAIN.lock().ok()?;
+    if !*again {
+        *again = true;
+        let exe = std::env::current_exe().ok()?;
+        let _ = Command::new(exe).creation_flags(0x08000000).arg("--scan").status();
+    }
+    look()
+}
+#[test]
+fn waves_of_another_version() {
+    let id = "56535437364353636C612D3736207374";
+    let at = |shell: &str, id: &str, n: &str| format!(r"C:\Program Files\Common Files\VST3\Waves\{shell}.vst3\{id}\{n}.vst3");
+    let list = [at("WaveShell1-VST3 15.5_x64", id, "NS1 Mono"), r"C:\Program Files\Common Files\VST3\A.vst3".into()].join("\n");
+    let find = |p: String| same(Path::new(&p), &list);
+    assert_eq!(find(at("WaveShell1-VST3 14.0_x64", id, "NS1 Mono")), Some(at("WaveShell1-VST3 15.5_x64", id, "NS1 Mono").into()));
+    assert!(find(at("WaveShell1-VST3 14.0_x64", &id.replace('5', "6"), "ns1 mono")).is_some());
+    assert!(find(at("WaveShell1-VST3 14.0_x64", &id.replace('5', "6"), "Other")).is_none());
+    assert!(find(r"D:\evil\A.vst3".into()).is_none());
+}
 pub fn busy() -> bool {
     BUSY.load(std::sync::atomic::Ordering::Relaxed)
 }

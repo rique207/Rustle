@@ -223,7 +223,7 @@ fn rule(ui: &Ui, r: Rect) {
     ui.painter().rect_filled(r, 0, c);
 }
 // The one button of a place that matters most.
-fn main_button(ui: &mut Ui, text: &str, wide: f32, on: bool, ac: Color32) -> Response {
+pub fn main_button(ui: &mut Ui, text: &str, wide: f32, on: bool, ac: Color32) -> Response {
     let (r, b) = ui.allocate_exact_size(vec2(wide, 28.), Sense::click());
     let c = if !on {
         tint(ui, 0.08)
@@ -721,12 +721,13 @@ impl Studio {
                 let rows = [
                     (icon::PLUS, "New project", keys("new")),
                     (icon::FOLDER_OPEN, "Open", keys("open")),
+                    (icon::USERS_THREE, "Enter a friend's song", String::new()),
                     (icon::MUSIC_NOTES, "Demo song", String::new()),
                     (icon::GEAR_SIX, "Settings", keys("settings")),
                     (icon::DOWNLOAD_SIMPLE, "Updates", ready.clone().unwrap_or_default()),
                 ];
                 for (i, (glyph, name, side)) in rows.into_iter().enumerate() {
-                    if i == 3 {
+                    if i == 4 {
                         ui.add_space(8.);
                         let (r, _) = ui.allocate_exact_size(vec2(RAIL, 1.), Sense::hover());
                         rule(ui, r.shrink2(vec2(16., 0.)));
@@ -749,7 +750,7 @@ impl Studio {
                     let mark = if first { tone } else { sub(ui).lerp_to_gamma(ac, hot) };
                     p.text(r.left_center() + vec2(20., 0.), Align2::CENTER_CENTER, glyph, word(17.), mark);
                     line(p, r.with_min_x(r.left() + 40.), name, word(13.5), tone);
-                    let fresh = i == 4 && ready.is_some();
+                    let fresh = i == 5 && ready.is_some();
                     p.text(
                         r.right_center() - vec2(12., 0.),
                         Align2::RIGHT_CENTER,

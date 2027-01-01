@@ -909,6 +909,7 @@ struct Voice {
     filter: f32,
     ic: [[f32; 2]; 2],
     cut: Cut,
+    last: Frame,
 }
 // The tangent that a filter needs, worked out again only when its frequency moves.
 #[derive(Default, Clone, Copy)]
@@ -923,6 +924,8 @@ impl Cut {
 }
 struct Flux {
     voices: Vec<Voice>,
+    // The last of notes that had to make room.
+    rest: Frame,
     queue: Vec<(usize, u8, f32)>,
     clock: u64,
     lfo: f32,
@@ -957,6 +960,7 @@ impl Flux {
     fn new(sr: f32, bpm: f32) -> Self {
         Self {
             voices: Vec::with_capacity(16),
+            rest: [0.; 2],
             queue: Vec::with_capacity(128),
             clock: 0,
             lfo: 0.,
@@ -977,7 +981,9 @@ impl Flux {
             let i = (0..16)
                 .min_by_key(|&i| (self.voices[i].held, self.voices[i].age))
                 .unwrap();
-            self.voices.swap_remove(i);
+            // Its sound fades from where it was instead of stopping at once.
+            let old = self.voices.swap_remove(i);
+            (0..2).for_each(|k| self.rest[k] += old.last[k]);
         }
         // Spread starting phases so unison does not begin as one loud click.
         let seed = self.clock as f32 * 0.381966;
@@ -1001,6 +1007,7 @@ impl Flux {
             filter: 1.,
             ic: [[0.; 2]; 2],
             cut: Default::default(),
+            last: [0.; 2],
         });
     }
     fn off(&mut self, key: u8) {
@@ -1074,8 +1081,13 @@ impl Flux {
                 let v1 = a1 * o.ic[ch][0] + a1 * g * v3;
                 let v2 = o.ic[ch][1] + g * v1;
                 o.ic[ch] = [snap(2. * v1 - o.ic[ch][0]), snap(2. * v2 - o.ic[ch][1])];
-                mix[ch] += v2 * gain;
+                o.last[ch] = v2 * gain;
+                mix[ch] += o.last[ch];
             }
+        }
+        for k in 0..2 {
+            mix[k] += self.rest[k];
+            self.rest[k] = snap(self.rest[k] * 0.99);
         }
         self.voices.retain(|o| o.held || o.amp > 0.0001);
         if v[23] > 0. {

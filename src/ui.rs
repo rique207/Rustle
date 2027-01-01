@@ -286,6 +286,7 @@ impl Studio {
                     ui.close_menu();
                 }
             });
+            self.co_menu(ui);
             if ui.key_button("Settings").clicked(){self.settings=true;self.config_tab=0;}
             if ui.key_button("Help").clicked(){self.nav.guide=true;}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -293,7 +294,9 @@ impl Studio {
               if ui.key_button(update).clicked(){self.open_updates()}
               if ui.key_button("Notes").clicked(){self.notepad=!self.notepad;}
               if ui.key_button("Plug-ins").clicked(){self.plugins=true;}
-              ui.add_space(14.);
+              ui.add_space(8.);
+              self.co_faces(ui);
+              ui.add_space(6.);
               if width > 760. {
                 let star = if self.dirty { "  (not saved)" } else { "" };
                 let name = RichText::new(format!("{}{star}", crate::lang::own(&self.p.title))).color(sub(ui));
@@ -596,18 +599,32 @@ impl Studio {
         }
     }
     pub fn audition(&mut self, t: Track) {
+        self.audition_at(t, 0);
+    }
+    // Goes on from a place in it.
+    pub fn audition_at(&mut self, t: Track, at: usize) {
         let mut p = Project::blank();
         p.bpm = self.p.bpm;
         p.tracks = vec![t];
         p.master = 0.55;
+        self.audition_from(p, at)
+    }
+    fn audition_from(&mut self, p: Project, at: usize) {
         if let Some(a) = &self.a {
             let mut e = engine::Engine::new(&p, a.hz);
-            let frames = (0..e.len.min(6 * a.hz as u64))
-                .map(|n| e.frame(n, false))
-                .collect();
-            if let Ok(mut preview) = a.audition.lock() {
-                *preview = Some((frames, 0));
+            e.free = true;
+            let len = e.len.min(6 * a.hz as u64);
+            let mut frames: Vec<project::Frame> = (0..len).map(|n| e.frame(n, false)).collect();
+            // A longer sound fades out where the preview ends.
+            let fade = (a.hz / 20) as usize;
+            if e.len > len && frames.len() > fade {
+                let from = frames.len() - fade;
+                for (k, f) in frames[from..].iter_mut().enumerate() {
+                    *f = f.map(|v| v * (1. - k as f32 / fade as f32));
+                }
             }
+            let at = at.min(frames.len());
+            a.hear(Some((frames, at)));
         }
     }
 }
@@ -684,7 +701,7 @@ impl eframe::App for Studio {
             }
         }
         self.keep_notes();
-        self.midi_tick();
+        self.midi_tick(ctx);
         #[cfg(feature = "png")]
         {
             let i = ctx.cumulative_pass_nr();
@@ -754,6 +771,7 @@ impl eframe::App for Studio {
             if (compare && matches!(i, 26 | 40 | 55 | 72))
                 || (!compare
                     && std::env::var_os("RUSTLE_TOUR").is_none()
+                    && std::env::var_os("RUSTLE_SHOTS").is_some()
                     && matches!(i, 6 | 40 | 55 | 72))
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
@@ -865,6 +883,8 @@ impl eframe::App for Studio {
                 return;
             }
             self.welcome(ctx);
+            self.co_step(ctx);
+            self.co_window(ctx);
             crate::panels::pop(ctx);
             ctx.request_repaint_after(Duration::from_millis(250));
             return;
@@ -1068,9 +1088,7 @@ impl eframe::App for Studio {
                     } else {
                         self.stop();
                         if let Some(a) = &self.a {
-                            if let Ok(mut preview) = a.audition.lock() {
-                                *preview = None;
-                            }
+                            a.hear(None);
                         }
                         if let Err(e) = pitch.start(&self.p, &self.prefs.output, self.prefs.driver)
                         {
@@ -1108,9 +1126,13 @@ impl eframe::App for Studio {
         let turning = crate::navigation::rest_wheel(ctx);
         if !ctx.input(|i| i.pointer.any_down()) && !turning && self.history {
             self.sync |= self.tidy_tracks();
+            crate::co::name(&mut self.p);
+            self.sync |= self.p.carry_tuning(&self.prev);
             self.prev = self.p.clone();
-            self.history = false
+            self.history = false;
+            self.co.due = true;
         }
+        self.co_step(ctx);
         if self.sync
             && (!self.playing() || !self.history || self.last_sync.elapsed().as_millis() >= 42)
         {
@@ -1126,14 +1148,30 @@ impl eframe::App for Studio {
                 }
             }
         }
+        #[cfg(feature = "png")]
+        if std::env::var_os("RUSTLE_CAUSES").is_some() {
+            let now = ctx.input(|i| i.time);
+            println!("{now:.3} {:?} {:?}", ctx.repaint_causes(), ctx.cumulative_pass_nr());
+        }
+        // For measuring what playing costs.
+        #[cfg(feature = "png")]
+        if ctx.cumulative_pass_nr() > 60 && !self.playing() && self.opening.is_none() && std::env::var_os("RUSTLE_PLAY").is_some() {
+            self.play();
+        }
         ctx.request_repaint_after(Duration::from_millis(
             if ctx.input(|i| i.viewport().minimized == Some(true)) {
                 // Nobody sees it, and the sound runs by itself.
                 120
-            } else if self.playing() || !self.midi.names.is_empty() || self.opening.is_some() {
-                16
+            } else if (self.playing() || self.opening.is_some()) && !ctx.input(|i| i.focused) {
+                // Another program is being used.
+                40
+            } else if self.playing() || self.opening.is_some() {
+                22
+            } else if self.meter > 0.001 {
+                // The meters are still falling.
+                40
             } else {
-                150
+                250
             },
         ));
         crate::panels::pop(ctx);

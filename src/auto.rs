@@ -1580,7 +1580,7 @@ fn usual(hz: f32) -> f32 {
     a.1 + (b.1 - a.1) * ((hz / a.0).ln() / (b.0 / a.0).ln()).clamp(0., 1.)
 }
 // The recorded mix as a song of its own, with only the master of the real one.
-fn rig(p: &Project, sound: &Arc<Vec<Frame>>, hz: u32, from: f32, slots: Vec<Insert>) -> Project {
+fn rig(p: &Project, sound: &Arc<crate::wave::Wave>, hz: u32, from: f32, slots: Vec<Insert>) -> Project {
     let mut t = Track::new(Sound::Sample, 0);
     t.size = sound.len() as f32 / hz as f32 * p.bpm / 15.;
     t.audio = sound.clone();
@@ -1663,7 +1663,7 @@ fn master(
                 job.at(0.02 + 0.68 * u)?;
             }
         }
-        Arc::new(frames)
+        Arc::new(frames.into())
     };
     work.bus.bypass = bypass;
     let runs = std::cell::Cell::new(0);

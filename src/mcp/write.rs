@@ -595,6 +595,9 @@ fn apply(slot: &mut Insert, settings: &Value) -> Result<Value> {
             let p = &kind.params()[id as usize];
             let mut values = kind.values(&slot.data);
             values[id as usize] = parse(p, v)?;
+            if kind == Kind::Warp {
+                crate::native::warp::named(&mut values, id as usize);
+            }
             slot.data = kind.pack(&values, &slot.data);
             now.insert(own, p.text(values[id as usize]).into());
         } else {

@@ -640,8 +640,9 @@ fn cycle_and_return() {
 }
 #[test]
 fn peak_cache() {
-    let mut t = Track::sample("test".into(), vec![[0.; 2]; 1000000], 48000, 120., 0.);
-    std::sync::Arc::make_mut(&mut t.audio)[502342] = [-0.8, 0.9];
+    let mut wave = vec![[0.; 2]; 1000000];
+    wave[502342] = [-0.8, 0.9];
+    let t = Track::sample("test".into(), wave, 48000, 120., 0.);
     assert_eq!(t.range(200, 850000), [-0.8, 0.9]);
     assert_eq!(t.range(600000, 850000), [0., 0.]);
     let a = t.clone();
@@ -1594,4 +1595,34 @@ fn lengths_of_the_recordings_in_a_song() {
             println!("{}: at {} from {:.2} s, heard {:.2} s, notes {} to {:.2} s, recording {full:.2} s", t.name, c.at, c.offset * s, c.len * s, n.len(), end * s);
         }
     }
+}
+
+#[test]
+fn a_track_without_the_master_only_goes_where_it_is_sent() {
+    let hz = 48000;
+    let mut p = Project::blank();
+    let wave = |f: f32| (0..hz).map(|i| [(i as f32 * f).sin() * 0.3; 2]).collect::<Vec<Frame>>();
+    p.tracks.push(Track::sample("A".into(), wave(0.05), hz as u32, p.bpm, 0.));
+    let mut bus = Track::new(Sound::Keys, 0);
+    bus.clips.clear();
+    bus.level = 1.;
+    p.tracks.push(bus);
+    let loud = |p: &Project| {
+        let mut e = crate::engine::Engine::new(p, hz as u32);
+        (0..9000u64).map(|n| e.frame(n, false)[0].abs()).fold(0., f32::max)
+    };
+    let whole = loud(&p);
+    assert!(whole > 0.1 && p.route(0, usize::MAX, crate::project::CUT_OFF));
+    assert_eq!(loud(&p), 0.);
+    // Saved and opened it is the same.
+    let file = std::env::temp_dir().join(format!("rustle-cut-{}.rustle", std::process::id()));
+    p.save(&file).unwrap();
+    let mut q = Project::load(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(q.tracks[0].routing.cut && !q.tracks[1].routing.cut && q.tracks[0].native.lanes.is_empty());
+    assert!(q.route(0, 1, 2));
+    assert!(loud(&q) > whole * 0.3);
+    assert!(q.route(0, usize::MAX, 0) && q.tracks[0].routing.sends.len() == 1);
+    q.route(0, 1, 0);
+    assert!((loud(&q) - whole).abs() < 1e-4);
 }

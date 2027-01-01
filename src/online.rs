@@ -285,14 +285,7 @@ impl Studio {
         if on && at.is_none() {
             return;
         }
-        self.audition(Track::sample("Preview".into(), frames, hz, self.p.bpm, 0.));
-        if let (Some(at), Some(a)) = (at, &self.a) {
-            if let Ok(mut now) = a.audition.lock() {
-                if let Some(now) = now.as_mut() {
-                    now.1 = at.min(now.0.len());
-                }
-            }
-        }
+        self.audition_at(Track::sample("Preview".into(), frames, hz, self.p.bpm, 0.), at.unwrap_or(0));
     }
 }
 // The list of the last time, so the tab opens with sounds that are already here.

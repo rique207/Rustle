@@ -1,0 +1,464 @@
+// The way between the computers. It goes straight from one to the other, and through a
+// public relay only where a router allows nothing else. Everything is encrypted between them.
+use super::doc::{audio_sum, Audio, Doc, Edit, Hash, LONGEST};
+use iroh::{
+    endpoint::{presets, Connection, RecvStream, SendStream},
+    Endpoint, EndpointId, SecretKey,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{
+        mpsc::{Receiver, Sender},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+// Both sides need the same one.
+const ALPN: &[u8] = b"rustle/co-op/1";
+const ROOM: usize = 16;
+const BIGGEST: usize = 512 << 20;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Person {
+    pub id: u32,
+    pub name: String,
+    pub color: u8,
+}
+// Where somebody is, in places of the song and not of the screen.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Place {
+    // 0 elsewhere, 1 Playlist, 2 track list, 3 Piano Roll, 4 Mixer.
+    pub view: u8,
+    pub track: u64,
+    pub sheet: u64,
+    pub x: f32,
+    pub y: f32,
+    pub chosen: u64,
+    pub clips: Vec<(u64, u64)>,
+    pub notes: Vec<u64>,
+    pub recording: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub enum Msg {
+    Hello { token: [u8; 16], name: String },
+    // The host is being asked.
+    Wait,
+    No,
+    Welcome { doc: Doc, title: String, you: u32, run: u64, seen: u64, people: Vec<Person> },
+    Edit { seq: u64, edit: Edit },
+    Done { who: u32, seq: u64, edit: Edit },
+    People(Vec<Person>),
+    At { who: u32, at: Place },
+    Need(Hash),
+    Check(Hash),
+    Again,
+    Name(String),
+}
+pub enum In {
+    Online,
+    Trouble(String),
+    // Somebody came in, with the lasting name of their computer.
+    Came(u32, [u8; 32]),
+    Got(u32, Msg),
+    Audio(Hash, Audio),
+    Left(u32),
+}
+enum Out {
+    Send(Option<u32>, Arc<Vec<u8>>),
+    Audio(u32, Hash, Audio),
+    Trust(u32),
+    Drop(u32),
+}
+pub struct Net {
+    out: UnboundedSender<Out>,
+    pub inbox: Receiver<In>,
+}
+type Fault = Box<dyn std::error::Error + Send + Sync>;
+struct Peer {
+    out: UnboundedSender<Arc<Vec<u8>>>,
+    link: Connection,
+    // Before the host agreed, only a greeting is read.
+    trusted: Arc<std::sync::atomic::AtomicBool>,
+}
+struct Shared {
+    peers: Mutex<HashMap<u32, Peer>>,
+    inbox: Sender<In>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+impl Shared {
+    fn tell(&self, m: In) {
+        let _ = self.inbox.send(m);
+        (self.wake)();
+    }
+}
+
+impl Net {
+    // `to` is the computer to visit. Without it, others can come here.
+    pub fn open(key: [u8; 32], to: Option<[u8; 32]>, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (out, mut orders) = unbounded_channel();
+        let (inbox_to, inbox) = std::sync::mpsc::channel();
+        let s = Arc::new(Shared { peers: Default::default(), inbox: inbox_to, wake: Box::new(wake) });
+        std::thread::Builder::new()
+            .name("co-op".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {
+                    return s.tell(In::Trouble("No connection".into()));
+                };
+                rt.block_on(async {
+                    let job = tokio::spawn(keep(key, to, s.clone()));
+                    // Ends when the song is closed.
+                    while let Some(o) = orders.recv().await {
+                        order(&s, o);
+                    }
+                    let peers: Vec<_> = s.peers.lock().unwrap().drain().collect();
+                    if !peers.is_empty() {
+                        // The last words should still arrive.
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    for (_, p) in peers {
+                        p.link.close(0u32.into(), b"");
+                    }
+                    // The goodbye is sent before the line is taken down.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    job.abort();
+                });
+                rt.shutdown_timeout(Duration::from_millis(200));
+            })
+            .ok();
+        Self { out, inbox }
+    }
+    pub fn send(&self, to: u32, m: &Msg) {
+        let _ = self.out.send(Out::Send(Some(to), pack(m)));
+    }
+    pub fn everybody(&self, m: &Msg) {
+        let _ = self.out.send(Out::Send(None, pack(m)));
+    }
+    pub fn audio(&self, to: u32, h: Hash, a: Audio) {
+        let _ = self.out.send(Out::Audio(to, h, a));
+    }
+    pub fn trust(&self, who: u32) {
+        let _ = self.out.send(Out::Trust(who));
+    }
+    pub fn drop(&self, who: u32) {
+        let _ = self.out.send(Out::Drop(who));
+    }
+}
+fn pack(m: &Msg) -> Arc<Vec<u8>> {
+    Arc::new(bincode::serialize(m).unwrap_or_default())
+}
+fn order(s: &Arc<Shared>, o: Out) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut peers = s.peers.lock().unwrap();
+    match o {
+        Out::Send(Some(to), m) => drop(peers.get(&to).map(|p| p.out.send(m))),
+        Out::Send(None, m) => {
+            for p in peers.values().filter(|p| p.trusted.load(Relaxed)) {
+                let _ = p.out.send(m.clone());
+            }
+        }
+        Out::Trust(who) => drop(peers.get(&who).map(|p| p.trusted.store(true, Relaxed))),
+        Out::Drop(who) => {
+            if let Some(p) = peers.remove(&who) {
+                tokio::spawn(async move {
+                    // So that the answer is still read.
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    p.link.close(1u32.into(), b"");
+                });
+            }
+        }
+        Out::Audio(to, h, a) => {
+            let Some(link) = peers.get(&to).map(|p| p.link.clone()) else { return };
+            tokio::spawn(async move {
+                let bytes = tokio::task::spawn_blocking(move || squeeze(&a)).await?;
+                let mut w = link.open_uni().await?;
+                // What people do goes first, the audio fills the rest.
+                let _ = w.set_priority(-1);
+                w.write_all(&h).await?;
+                w.write_all(&bytes).await?;
+                w.finish()?;
+                let _ = w.stopped().await;
+                Ok::<_, Fault>(())
+            });
+        }
+    }
+}
+async fn keep(key: [u8; 32], to: Option<[u8; 32]>, s: Arc<Shared>) {
+    loop {
+        let why = match session(key, to, &s).await {
+            Ok(()) => return,
+            Err(e) => e,
+        };
+        s.tell(In::Trouble(why.to_string()));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result<(), Fault> {
+    let here = Endpoint::builder(presets::N0)
+        .secret_key(SecretKey::from_bytes(&key))
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await?;
+    if let Some(to) = to {
+        let id = EndpointId::from_bytes(&to)?;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), here.connect(id, ALPN)).await {
+                Ok(Ok(link)) => {
+                    let (w, r) = link.open_bi().await?;
+                    s.tell(In::Online);
+                    talk(s, 0, link, w, r, true).await;
+                }
+                Ok(Err(e)) => s.tell(In::Trouble(e.to_string())),
+                Err(_) => s.tell(In::Trouble("No answer".into())),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    let watch = {
+        let (here, s) = (here.clone(), s.clone());
+        tokio::spawn(async move {
+            here.online().await;
+            s.tell(In::Online);
+        })
+    };
+    let mut next = 1;
+    while let Some(call) = here.accept().await {
+        if s.peers.lock().unwrap().len() >= ROOM {
+            call.refuse();
+            continue;
+        }
+        let (who, s) = (next, s.clone());
+        next += 1;
+        tokio::spawn(async move {
+            let link = call.await?;
+            let pair = tokio::time::timeout(Duration::from_secs(10), link.accept_bi()).await??;
+            talk(&s, who, link, pair.0, pair.1, false).await;
+            Ok::<_, Fault>(())
+        });
+    }
+    watch.abort();
+    Err("Offline".into())
+}
+// Everything with one other computer, until it leaves.
+async fn talk(s: &Arc<Shared>, who: u32, link: Connection, mut w: SendStream, mut r: RecvStream, trusted: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (out, mut queue) = unbounded_channel::<Arc<Vec<u8>>>();
+    let trusted = Arc::new(AtomicBool::new(trusted));
+    s.peers.lock().unwrap().insert(who, Peer { out, link: link.clone(), trusted: trusted.clone() });
+    s.tell(In::Came(who, *link.remote_id().as_bytes()));
+    let writer = tokio::spawn(async move {
+        while let Some(m) = queue.recv().await {
+            w.write_all(&(m.len() as u32).to_le_bytes()).await?;
+            w.write_all(&m).await?;
+        }
+        Ok::<_, Fault>(())
+    });
+    let sounds = {
+        let (link, s, trusted) = (link.clone(), s.clone(), trusted.clone());
+        tokio::spawn(async move {
+            while let Ok(mut r) = link.accept_uni().await {
+                if !trusted.load(Relaxed) {
+                    continue;
+                }
+                let s = s.clone();
+                tokio::spawn(async move {
+                    let mut h = [0; 32];
+                    r.read_exact(&mut h).await?;
+                    let bytes = r.read_to_end(LONGEST * 8 + 64).await?;
+                    let a = tokio::task::spawn_blocking(move || unfold(&bytes).filter(|a| audio_sum(a) == h)).await?;
+                    if let Some(a) = a {
+                        s.tell(In::Audio(h, Arc::new(a.into())));
+                    }
+                    Ok::<_, Fault>(())
+                });
+            }
+        })
+    };
+    let _: Result<(), Fault> = async {
+        loop {
+            let mut n = [0; 4];
+            r.read_exact(&mut n).await?;
+            let n = u32::from_le_bytes(n) as usize;
+            if n > if trusted.load(Relaxed) { BIGGEST } else { 1024 } {
+                return Err("Too long".into());
+            }
+            // Room is made as the bytes come in, not for what was claimed.
+            let mut bytes = vec![];
+            while bytes.len() < n {
+                let k = bytes.len();
+                bytes.resize((k + (1 << 20)).min(n), 0);
+                r.read_exact(&mut bytes[k..]).await?;
+            }
+            use bincode::Options;
+            let m = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(n as u64).deserialize(&bytes)?;
+            s.tell(In::Got(who, m));
+        }
+    }
+    .await;
+    writer.abort();
+    sounds.abort();
+    link.close(0u32.into(), b"");
+    s.peers.lock().unwrap().remove(&who);
+    s.tell(In::Left(who));
+}
+
+// Audio without loss in about half the room: each sample as the difference to what the two
+// before it promised. Where samples are no whole numbers of 24 bits, they go as they are.
+const PART: usize = 4096;
+const FULL: f32 = 8388608.;
+pub fn squeeze(a: &[[f32; 2]]) -> Vec<u8> {
+    let mono = a.iter().all(|f| f[0].to_bits() == f[1].to_bits());
+    let sides = if mono { 1 } else { 2 };
+    // Whole numbers of 24 bits, and no negative zero.
+    let whole = a.iter().flatten().all(|x| {
+        let v = x * FULL;
+        v.abs() <= FULL && v.fract() == 0. && (v != 0. || x.to_bits() == 0)
+    });
+    // Recordings of 16 bits leave the lowest ones empty.
+    let spare = if whole { a.iter().flatten().fold(0, |o, x| o | (x * FULL) as i32).trailing_zeros().min(23) } else { 0 };
+    let mut out = vec![if whole { spare as u8 + 1 } else { 0 }, sides as u8];
+    out.extend((a.len() as u64).to_le_bytes());
+    if !whole {
+        a.iter().for_each(|f| f[..sides].iter().for_each(|x| out.extend(x.to_le_bytes())));
+        return out;
+    }
+    let (mut acc, mut held) = (0u64, 0u32);
+    let mut put = |out: &mut Vec<u8>, v: u64, n: u32| {
+        acc |= v << held;
+        held += n;
+        while held >= 8 {
+            out.push(acc as u8);
+            acc >>= 8;
+            held -= 8;
+        }
+    };
+    let mut past = [[0i64; 2]; 2];
+    for part in a.chunks(PART) {
+        for side in 0..sides {
+            let rest: Vec<u64> = part
+                .iter()
+                .map(|f| {
+                    let v = (f[side] * FULL) as i64 >> spare;
+                    let d = v - (2 * past[side][0] - past[side][1]);
+                    past[side] = [v, past[side][0]];
+                    ((d << 1) ^ (d >> 63)) as u64
+                })
+                .collect();
+            let mean = rest.iter().sum::<u64>() / rest.len() as u64;
+            let k = (64 - mean.leading_zeros()).min(28);
+            put(&mut out, k as u64, 5);
+            for v in rest {
+                let high = v >> k;
+                if high < 24 {
+                    put(&mut out, (1 << high) - 1, high as u32 + 1);
+                    put(&mut out, v & ((1 << k) - 1), k);
+                } else {
+                    put(&mut out, (1 << 24) - 1, 24);
+                    put(&mut out, v, 30);
+                }
+            }
+        }
+    }
+    put(&mut out, 0, 7);
+    out
+}
+pub fn unfold(b: &[u8]) -> Option<Vec<[f32; 2]>> {
+    let (kind, sides) = (*b.first()?, *b.get(1)? as usize);
+    let (whole, full) = (kind > 0, FULL / (1u32 << kind.saturating_sub(1).min(23)) as f32);
+    let n = u64::from_le_bytes(b.get(2..10)?.try_into().ok()?) as usize;
+    let b = &b[10..];
+    if !(1..=2).contains(&sides) || n > LONGEST || n > b.len().checked_mul(8)? {
+        return None;
+    }
+    if !whole {
+        let x: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        return (x.len() == n * sides && x.iter().all(|x| x.is_finite())).then(|| x.chunks(sides).map(|f| [f[0], f[sides - 1]]).collect());
+    }
+    let (mut acc, mut held, mut at) = (0u64, 0u32, 0);
+    let mut get = |n: u32| {
+        while held < n {
+            acc |= (*b.get(at)? as u64) << held;
+            at += 1;
+            held += 8;
+        }
+        let v = acc & ((1 << n) - 1);
+        acc >>= n;
+        held -= n;
+        Some(v)
+    };
+    let mut out = vec![[0f32; 2]; n];
+    let mut past = [[0i64; 2]; 2];
+    for part in out.chunks_mut(PART) {
+        for side in 0..sides {
+            let k = get(5)? as u32;
+            for f in part.iter_mut() {
+                let mut high = 0;
+                while high < 24 && get(1)? == 1 {
+                    high += 1;
+                }
+                let v = if high < 24 { high << k | get(k)? } else { get(30)? };
+                let d = (v >> 1) as i64 ^ -((v & 1) as i64);
+                let v = (d + 2 * past[side][0] - past[side][1]).clamp(-(1 << 40), 1 << 40);
+                past[side] = [v, past[side][0]];
+                f[side] = v as f32 / full;
+            }
+        }
+        if sides == 1 {
+            part.iter_mut().for_each(|f| f[1] = f[0]);
+        }
+    }
+    Some(out)
+}
+
+#[test]
+fn audio_arrives_exactly() {
+    let wave = |i: usize| (i as f32 * 0.05).sin() * 0.4 + (i as f32 * 0.31).sin() * 0.05;
+    let whole = |x: f32| (x * 32768.).round() / 32768.;
+    let voice: Vec<_> = (0..50000).map(|i| [whole(wave(i)); 2]).collect();
+    let wide: Vec<_> = (0..9000).map(|i| [(wave(i) * FULL).round() / FULL, if i % 50 == 0 { -1. } else { 1. }]).collect();
+    let fine: Vec<_> = (0..5000).map(|i| [wave(i), -wave(i)]).collect();
+    for a in [voice.clone(), wide, fine, vec![[-0., 0.]; 3], vec![[0.; 2]; 4097], vec![]] {
+        assert!(unfold(&squeeze(&a)).unwrap() == a);
+    }
+    assert!(squeeze(&voice).len() < voice.len() * 2);
+    for cut in [0, 5, 11, 900] {
+        assert!(unfold(&squeeze(&voice)[..cut]).is_none());
+    }
+}
+
+// Computers on one desk, for tests: the first is the host.
+#[cfg(test)]
+pub fn desk(n: usize) -> Vec<Net> {
+    let ends: Vec<_> = (0..n).map(|_| (unbounded_channel::<Out>(), std::sync::mpsc::channel::<In>())).collect();
+    let inboxes: Vec<_> = ends.iter().map(|e| e.1 .0.clone()).collect();
+    for k in 1..n {
+        inboxes[0].send(In::Came(k as u32, [k as u8; 32])).unwrap();
+        inboxes[k].send(In::Online).unwrap();
+        inboxes[k].send(In::Came(0, [0; 32])).unwrap();
+    }
+    ends.into_iter()
+        .enumerate()
+        .map(|(me, ((out, mut orders), (_, inbox)))| {
+            let to = inboxes.clone();
+            std::thread::spawn(move || {
+                let mut trusted = vec![];
+                let got = |k: usize, m: &[u8]| drop(to[k].send(In::Got(me as u32, bincode::deserialize(m).unwrap())));
+                while let Some(o) = orders.blocking_recv() {
+                    match o {
+                        Out::Send(Some(k), m) => got(k as usize, &m),
+                        Out::Send(None, m) => trusted.iter().for_each(|k| got(*k, &m)),
+                        Out::Trust(k) => trusted.push(k as usize),
+                        Out::Audio(k, h, a) => {
+                            let a = unfold(&squeeze(&a)).filter(|a| audio_sum(a) == h).unwrap();
+                            let _ = to[k as usize].send(In::Audio(h, Arc::new(a.into())));
+                        }
+                        Out::Drop(k) => trusted.retain(|x| *x != k as usize),
+                    }
+                }
+            });
+            Net { out, inbox }
+        })
+        .collect()
+}

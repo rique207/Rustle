@@ -6,6 +6,8 @@ pub type Frame = [f32; 2];
 const SYNTH_LANE: &str = "\u{1}synth/";
 // Where a track is shown, saved the same way as an empty lane.
 const PLACE: [&str; 2] = ["\u{1}place/playlist", "\u{1}place/mixer"];
+// A track without a way to the master.
+const CUT: &str = "\u{1}place/no master";
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
 pub enum Sound {
     Kick,
@@ -112,12 +114,15 @@ pub struct Track {
     pub patterns: Vec<Vec<Note>>,
     pub size: f32,
     pub clips: Vec<Clip>,
-    pub audio: Arc<Vec<Frame>>,
+    pub audio: Arc<crate::wave::Wave>,
     #[serde(skip)]
     pub peaks: Arc<std::sync::OnceLock<Vec<Frame>>>,
     // What is sung in it, once somebody asks.
     #[serde(skip)]
     pub voice: Arc<std::sync::OnceLock<crate::sung::Voice>>,
+    // The name of the track while several people work on the song.
+    #[serde(skip)]
+    pub id: u64,
     pub hz: u32,
     pub level: f32,
     pub pan: f32,
@@ -162,6 +167,7 @@ impl Track {
             audio: Arc::default(),
             peaks: Default::default(),
             voice: Default::default(),
+            id: 0,
             hz: 48000,
             level: 0.75,
             pan: 0.,
@@ -195,7 +201,7 @@ impl Track {
         t.size = a.len() as f32 / hz as f32 * bpm / 15.;
         t.name = name;
         t.hz = hz;
-        t.audio = Arc::new(a);
+        t.audio = Arc::new(a.into());
         t.clips = vec![Clip::new(at, t.size, 0)];
         let mut n = Note::new(0., 60);
         n.len = t.size;
@@ -428,6 +434,9 @@ impl Project {
                 if let Some(bus) = t.bus {
                     native.lanes.push((PLACE[bus as usize].into(), 0., 1., vec![]));
                 }
+                if t.routing.cut {
+                    native.lanes.push((CUT.into(), 0., 1., vec![]));
+                }
                 for (id, name, points) in t.instrument.iter().flat_map(|s| &s.curves) {
                     native
                         .lanes
@@ -487,7 +496,9 @@ impl Project {
         tmp.commit(path)
     }
     pub fn load(path: &Path) -> Result<Self> {
-        let data = fs::read(path).map_err(err)?;
+        // Read where it is, so a big song does not need its room twice.
+        let data = fs::File::open(path).map_err(err)?;
+        let data = crate::wave::Map::open(data).ok_or("Invalid or incompatible project")?;
         let bad = "Invalid or incompatible project";
         let opts = bincode::DefaultOptions::new()
             .with_fixint_encoding()
@@ -578,6 +589,10 @@ impl Project {
                 for lane in lanes {
                     if let Some(k) = PLACE.iter().position(|n| *n == lane.0) {
                         t.bus = Some(k == 1);
+                        continue;
+                    }
+                    if lane.0 == CUT {
+                        t.routing.cut = true;
                         continue;
                     }
                     let Some(rest) = lane.0.strip_prefix(SYNTH_LANE) else {
@@ -677,7 +692,11 @@ impl Drop for PendingFile {
 }
 
 impl Track {
-    fn valid_session_track(&self) -> bool {
+    // Fit to be the sound that a clip carries along.
+    pub fn sound_to_carry(&self) -> bool {
+        self.sound == Sound::Sample && self.hz > 0 && !self.audio.is_empty() && self.valid_session_track()
+    }
+    pub fn valid_session_track(&self) -> bool {
         let points_ok = |v: &[[f32; 2]]| v.iter().flatten().all(|x| x.is_finite());
         !self.patterns.is_empty()
             && self.color < 8
@@ -1094,8 +1113,14 @@ impl Track {
 pub struct Routing {
     pub parent: Option<usize>,
     pub sends: Vec<(usize, f32, bool)>,
+    // Goes only where it is sent, and not to the master.
+    #[serde(skip)]
+    pub cut: bool,
 }
 impl Routing {
+    pub fn to_master(&self) -> bool {
+        self.parent.is_none() && !self.cut
+    }
     pub fn edges(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
         self.parent
             .into_iter()
@@ -1114,6 +1139,8 @@ impl Routing {
         });
     }
 }
+// The kind of a connection to the master that takes it away.
+pub const CUT_OFF: u8 = 5;
 impl Project {
     pub fn order(&self) -> Option<Vec<usize>> {
         let mut deg = vec![0usize; self.tracks.len()];
@@ -1159,6 +1186,9 @@ impl Project {
         r.sends.retain(|e| e.0 != dst || kind != 0 && e.2 != (kind == 3));
         if kind != 3 && (r.parent == Some(dst) || dst == usize::MAX) {
             r.parent = None;
+        }
+        if dst == usize::MAX {
+            r.cut = kind == CUT_OFF;
         }
         if dst != usize::MAX {
             match kind {

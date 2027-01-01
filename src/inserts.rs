@@ -422,7 +422,8 @@ impl Studio {
             "Opening VST3 in a separate process…".into()
         };
         std::thread::spawn(move || {
-            let _ = tx.send(Insert::load_role(&path, hz, &data, instrument));
+            let real = crate::catalog::here(&path, false).unwrap_or(path);
+            let _ = tx.send(Insert::load_role(&real, hz, &data, instrument));
         });
     }
     fn collect_insert(&mut self) {

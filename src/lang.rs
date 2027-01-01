@@ -108,10 +108,16 @@ pub fn own(name: &str) -> String {
         format!("{MARK}{name}")
     }
 }
+// A name at the beginning of a sentence.
+pub fn about(name: &str) -> String {
+    let name = own(name);
+    if name.starts_with(MARK) { format!("{name}{MARK}") } else { name }
+}
 impl Words {
     fn find(&self, text: &str) -> Option<String> {
-        if let Some(name) = text.strip_prefix(MARK).filter(|n| !CUTS.iter().any(|c| n.contains(c))) {
-            return Some(name.into());
+        let given = |n: &&str| !CUTS.iter().any(|c| n.contains(c)) && !n.trim_end_matches(MARK).contains(MARK);
+        if let Some(name) = text.strip_prefix(MARK).filter(given) {
+            return Some(name.trim_end_matches(MARK).into());
         }
         if let Some(t) = self.exact.get(text) {
             return Some(t.clone());

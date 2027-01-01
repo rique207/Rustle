@@ -1119,6 +1119,62 @@ Cut here	Cortar aquí
 Vibrato	Vibrato
 Slide	Deslizar
 Drag a note up or down  ·  Shift: freely  ·  Double-click: cut  ·  Right-click: more	Arrastra una nota arriba o abajo  ·  Shift: libre  ·  Doble clic: cortar  ·  Clic derecho: más
+Co-op…	Co-op…
+Co-op	Co-op
+Copy invite	Copiar invitación
+Enter a friend's song…	Entrar en la canción de un amigo…
+Enter a friend's song	Entrar en la canción de un amigo
+Invite copied. Send it to your friend.	Invitación copiada. Envíasela a tu amigo.
+Your name	Tu nombre
+How friends see you	Cómo te ven tus amigos
+You are in the song of your friend. Everything you change appears there.	Estás en la canción de tu amigo. Todo lo que cambies aparece allí.
+The connection is gone. You can go on, and it is sent as soon as your friend is back.	Se perdió la conexión. Puedes seguir: todo se envía cuando tu amigo vuelva.
+Waiting for your friend to let you in…	Esperando a que tu amigo te deje entrar…
+Looking for your friend…	Buscando a tu amigo…
+Your friend is not there yet. The song has to be open on the other computer. Trying again…	Tu amigo aún no está. La canción tiene que estar abierta en el otro ordenador. Intentando de nuevo…
+Invite a friend	Invitar a un amigo
+Open or create a project first. Each one has its own invite.	Abre o crea un proyecto primero. Cada uno tiene su invitación.
+Co-op is off. Turn it on below.	El Co-op está apagado. Actívalo abajo.
+Copied!	¡Copiado!
+Connecting…	Conectando…
+Paste the invite here	Pega la invitación aquí
+In the song now	En la canción ahora
+You	Tú
+Send away	Quitar
+{} recordings on their way…	{} grabaciones en camino…
+{} is not installed here, so it stays silent for you	{} no está instalado aquí, así que no lo oirás
+Leave the song	Salir de la canción
+Friends with the invite can ask to enter	Los amigos con la invitación pueden pedir entrar
+While a project is open, Rustle connects to a free public service that helps the computers find each other. Your music goes straight to your friends, encrypted.	Con un proyecto abierto, Rustle se conecta a un servicio público gratuito que ayuda a los ordenadores a encontrarse. Tu música va cifrada a tus amigos.
+Make a new invite	Crear una invitación nueva
+The old one stops working	La anterior deja de funcionar
+This is not a whole invite. Copy it again.	Esta invitación está incompleta. Cópiala otra vez.
+This is your own invite. Send it to a friend.	Esta es tu propia invitación. Envíasela a un amigo.
+{} wants to enter the song	{} quiere entrar en la canción
+Let in	Dejar entrar
+No	No
+Your friend	Tu amigo
+You left. This copy of the song stays with you.	Saliste. Esta copia de la canción se queda contigo.
+You were not let in	No te dejaron entrar
+{} left the song	{} salió de la canción
+{} is here	{} entró
+You are in the song	Entraste en la canción
+Somebody else has changed this since	Otra persona ya cambió esto después
+The song was opened anew by its owner. Your version is kept in {}	El dueño reabrió la canción. Tu versión se guardó en {}
+Leave the song? Your copy stays open and is no longer updated.	¿Salir de la canción? Tu copia sigue abierta y deja de actualizarse.
+Goes to the Master  ·  Click to disconnect	Va al Master  ·  Clic para desconectar
+Not connected to the Master  ·  Click to connect	No va al Master  ·  Clic para conectar
+This track no longer goes to the Master	Esta pista ya no va al Master
+1.  Copy the invite and send it to your friend	1.  Copia la invitación y envíasela a tu amigo
+2.  Your friend pastes it here, in their Rustle	2.  Tu amigo la pega aquí, en su Rustle
+3.  You say yes, and you are both in the song	3.  Aceptas, y los dos están en la canción
+Chopped	Cortado
+New points are joined by a soft curve	Los puntos nuevos se unen con una curva suave
+New points are joined by a straight line	Los puntos nuevos se unen con una línea recta
+Every point holds its height up to the next one	Cada punto mantiene su altura hasta el siguiente
+Click to add a point	Clic para añadir un punto
+Drag the small ring to bend	Arrastra el anillo pequeño para curvar
+Right-click to delete	Clic derecho para borrar
 Show all	Mostrar todo
 Fits the whole clip in the window	Encaja todo el clip en la ventana
 Right-click a note	Clic derecho en una nota

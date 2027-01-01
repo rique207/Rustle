@@ -101,7 +101,7 @@ impl Project {
             .filter(|t| !t.audio.is_empty())
         {
             // Cache only a weak reference. Released recordings can never alias new samples.
-            type AudioKey = (std::sync::Weak<Vec<Frame>>, u32, u64);
+            type AudioKey = (std::sync::Weak<crate::wave::Wave>, u32, u64);
             static HASHES: std::sync::Mutex<Vec<AudioKey>> = std::sync::Mutex::new(Vec::new());
             let key = std::sync::Arc::downgrade(&t.audio);
             let cached = HASHES

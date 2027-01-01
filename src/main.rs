@@ -47,7 +47,10 @@ mod project;
 mod shelves;
 mod render;
 mod splash;
+mod co;
+mod guard;
 mod sung;
+mod wave;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -113,6 +116,9 @@ struct Prefs {
     language: String,
     // AI apps cannot connect.
     no_ai: bool,
+    // The name that friends see in co-op, and whether co-op is off.
+    nick: String,
+    no_coop: bool,
     // 0 full animations, 1 quick, 2 none.
     motion: usize,
     // Shortcuts that differ from the original ones.
@@ -131,11 +137,11 @@ impl Prefs {
         }
     }
 }
+// The only folder that plug-ins are started from.
+pub const PLUGINS: &str = r"C:\Program Files\Common Files\VST3";
 // Starts the plug-ins of a file that was just read. Returns the names of those that failed.
 fn revive(p: &mut Project, hz: u32, note: &dyn Fn(String)) -> Vec<String> {
     let mut failed = vec![];
-    let inventory = fs::read_to_string(home().join("inventory")).unwrap_or_default();
-    let trusted = PathBuf::from(r"C:\Program Files\Common Files\VST3");
     let total = p
         .tracks
         .iter()
@@ -162,21 +168,15 @@ fn revive(p: &mut Project, hz: u32, note: &dyn Fn(String)) -> Vec<String> {
             slot.scope = kind.insert().scope;
             continue;
         }
-        let binary = host::shell_class(&slot.path).map_or(slot.path.as_path(), |x| x.0);
-        if !inventory
-            .lines()
-            .any(|x| std::path::Path::new(x) == slot.path)
-            || !binary.starts_with(&trusted)
-            || !binary.canonicalize().is_ok_and(|x| {
-                trusted.canonicalize().is_ok_and(|root| x.starts_with(root))
-            })
-        {
-            failed.push(slot.name.clone());
-            continue;
-        }
         current += 1;
         note(format!("{current}/{total}   ·   {}", slot.name));
-        match host::Insert::load_role(&slot.path, hz, &slot.data, instrument) {
+        let Some(path) = catalog::here(&slot.path, true) else {
+            failed.push(slot.name.clone());
+            continue;
+        };
+        // Some plug-ins fail the first time after they were installed, while they set up.
+        let load = || host::Insert::load_role(&path, hz, &slot.data, instrument);
+        match load().or_else(|_| load()) {
             Ok(mut loaded) => {
                 loaded.enabled = slot.enabled;
                 loaded.wet = slot.wet;
@@ -287,6 +287,7 @@ struct Studio {
     ideas: ideas::Panel,
     auto: auto::Auto,
     ai: mcp::Desk,
+    co: co::Desk,
 }
 fn open_dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle and FL Studio projects", &["rustle", "flp"])
@@ -435,6 +436,7 @@ impl Studio {
             fx: Default::default(),
             ideas: Default::default(),
             ai: Default::default(),
+            co: Default::default(),
             auto: Default::default(),
 
         };
@@ -606,9 +608,7 @@ impl Studio {
                 return;
             }
             // A sound from the browser that still plays would be heard twice, slightly apart.
-            if let Ok(mut preview) = a.audition.lock() {
-                *preview = None;
-            }
+            a.hear(None);
             let pending = state.seek.load(Relaxed);
             let start = if pending > 0 {
                 pending - 1
@@ -821,6 +821,7 @@ impl Studio {
                 .and_then(|_| self.p.save(&x))
             {
                 Ok(_) => {
+                    self.co_saved(&x);
                     self.path = Some(x);
                     self.write_notes();
                     self.remember();
@@ -852,6 +853,8 @@ impl Studio {
         self.midi.notes.clear();
         self.browser = Default::default();
         self.p = p;
+        co::name(&mut self.p);
+        self.co.moved = true;
         self.nav = Default::default();
         self.fx = Default::default();
         self.ideas = Default::default();
@@ -879,9 +882,7 @@ impl Studio {
         self.remember();
 
         if let Some(a) = &self.a {
-            if let Ok(mut preview) = a.audition.lock() {
-                *preview = None;
-            }
+            a.hear(None);
         }
         self.history = false;
         self.select(0);
@@ -993,6 +994,9 @@ impl Studio {
         }
     }
     fn undo(&mut self, redo: bool) {
+        if self.co.live() {
+            return self.co_undo(redo);
+        }
         let (src, dst) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {

@@ -874,6 +874,7 @@ impl Studio {
                 muted.gamma_multiply(if hot[0] { 0.9 } else { 0.5 }),
             );
         }
+        self.co_notes(ui, grid, pos2(x_of(0.), y_of(0) + cell), dx, cell);
         if inspect {
             self.inspect = true;
         }

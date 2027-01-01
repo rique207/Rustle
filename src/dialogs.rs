@@ -681,6 +681,7 @@ impl Studio {
                 }
             });
             toggle(ui, &mut self.prefs.click, "Play the metronome while recording", ac);
+            toggle(ui, &mut self.prefs.nested, "Put each recording inside the selected track", ac);
         });
         group(ui, "MICROPHONE", |ui| {
             toggle(ui, &mut self.prefs.stereo, "Record in stereo", ac);
@@ -930,6 +931,9 @@ impl Studio {
                                 ("Shift + Up/Down", "Move to another track"),
                                 ("@again", "Duplicate"),
                                 ("Insert", "Split at cursor"),
+                                ("Slice + click", "Split a clip"),
+                                ("Slice + drag", "Cut a part out of a clip"),
+                                ("Ctrl + Alt + C", "Consolidate to one audio clip"),
                                 ("Alt + drag", "Move freely"),
                                 ("Top corners", "Fade in and out"),
                                 ("Bottom handle", "Clip volume"),

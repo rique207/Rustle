@@ -2715,6 +2715,42 @@ impl Studio {
                     }
                     self.open_panel(i, 0);
                 }
+                150..=155 => {
+                    self.up = None;
+                    self.p = crate::demo::song();
+                    self.select(0);
+                    (self.tab, self.zoom, self.grid) = (2, 2., 4.);
+                    self.nav.knife = None;
+                    self.hold = None;
+                    let on: Vec<usize> = (0..self.p.tracks.len()).filter(|i| !self.p.tracks[*i].clips.is_empty()).collect();
+                    match n {
+                        150 | 151 => {
+                            self.tool = 1;
+                            let c = &self.p.tracks[on[0]].clips[0];
+                            let (a, b) = (c.at + c.len * 0.25, c.at + c.len * 0.6);
+                            self.hold = Some(crate::knife::Mark { clip: (on[0], 0), from: a, to: (n == 151).then_some(b) });
+                            self.tab = if n == 151 { 1 } else { 2 };
+                        }
+                        152 => {
+                            self.tool = 0;
+                            self.nav.selected = [(on[0], 0), (on[1], 0), (on[2], 0)].into();
+                        }
+                        153 => {
+                            self.nav.selected = [(on[0], 0), (on[1], 0), (on[2], 0)].into();
+                            self.consolidate(false);
+                        }
+                        154 => {
+                            let i = self.p.tracks.iter().position(|t| !t.inserts.is_empty()).unwrap_or(0);
+                            self.select(i);
+                            self.automate_param(i, 0, crate::automation::MIX, "Mix", 0.6);
+                        }
+                        _ => {
+                            self.nav.auto = None;
+                            self.tab = 1;
+                            self.select(8);
+                        }
+                    }
+                }
                 140 => self.up = Some(std::sync::mpsc::channel().1),
                 141 => {
                     self.updates = true;

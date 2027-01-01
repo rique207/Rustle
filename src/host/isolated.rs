@@ -187,6 +187,13 @@ impl Control {
             reply => Err(unexpected(reply)),
         }
     }
+    // What the plug-in itself writes next to a control at this position.
+    pub fn format_parameter(&mut self, id: u32, normalized: f64) -> Result<String> {
+        match self.process.send_command(Cmd::FormatParameter { id, normalized })? {
+            Reply::ParameterString { value } => Ok(value),
+            reply => Err(unexpected(reply)),
+        }
+    }
     pub fn latency_samples(&mut self) -> Result<u32> {
         match self.process.send_command(Cmd::LatencySamples)? {
             Reply::LatencySamples { samples } => Ok(samples),

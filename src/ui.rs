@@ -231,6 +231,8 @@ impl Studio {
                  if ui.key_button(title).clicked(){match index{0=>self.undo(false),1=>self.undo(true),_ if !self.p.tracks.is_empty()=>self.rename_track(),_=>{}};ui.close_menu();}
               }
               ui.separator();
+              self.bounce_menu(ui);
+              ui.separator();
               if ui.key_button("Ideas…").clicked(){self.open_ideas();ui.close_menu();}
               for (mode,title) in ["Auto Mix…","Auto Master…"].into_iter().enumerate(){
                  if ui.key_button(title).clicked(){self.open_auto(mode);ui.close_menu();}

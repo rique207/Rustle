@@ -372,3 +372,63 @@ pub fn near(bands: &[f32; BANDS], lo: f32, hi: f32) -> f32 {
     }
     decibels(sum / n.max(1) as f64)
 }
+
+// How much each of the twelve tones sounds.
+pub struct Tones {
+    hz: f32,
+    step: usize,
+    acc: (f32, usize),
+    fourier: Fourier,
+    ring: Vec<Frame>,
+    sum: [f32; 12],
+}
+impl Tones {
+    pub fn new(hz: u32) -> Self {
+        let step = (hz as f32 / 11000.).round().max(1.) as usize;
+        let fourier = Fourier::new(8192);
+        Self { hz: hz as f32 / step as f32, step, acc: (0., 0), fourier, ring: vec![], sum: [0.; 12] }
+    }
+    pub fn add(&mut self, frames: &[Frame]) {
+        for f in frames {
+            self.acc.0 += f[0] + f[1];
+            self.acc.1 += 1;
+            if self.acc.1 < self.step {
+                continue;
+            }
+            self.ring.push([self.acc.0 / self.step as f32, 0.]);
+            self.acc = (0., 0);
+            if self.ring.len() == self.fourier.size {
+                self.look();
+                let half = self.fourier.size / 2;
+                self.ring.copy_within(half.., 0);
+                self.ring.truncate(half);
+            }
+        }
+    }
+    fn look(&mut self) {
+        if self.ring.iter().all(|f| f[0].abs() < 1e-4) {
+            return;
+        }
+        self.fourier.run(&self.ring);
+        let wide = self.hz / self.fourier.size as f32;
+        let (a, b) = ((62. / wide) as usize, (2100. / wide) as usize);
+        let e: Vec<f32> = (a - 1..=b + 1).map(|i| self.fourier.energy(i).sqrt() as f32).collect();
+        let top = e.iter().fold(0f32, |m, v| m.max(*v));
+        // Only clear tones count. Drums spread over everything between them.
+        for k in 8..e.len().saturating_sub(8) {
+            let around = e[k - 8..=k + 8].iter().sum::<f32>() / 17.;
+            if e[k] < e[k - 1] || e[k] <= e[k + 1] || e[k] < top * 0.04 || e[k] < around * 2. {
+                continue;
+            }
+            let bend = e[k - 1] - 2. * e[k] + e[k + 1];
+            let off = if bend < 0. { 0.5 * (e[k - 1] - e[k + 1]) / bend } else { 0. };
+            let note = 69. + 12. * ((a - 1 + k) as f32 + off).mul_add(wide / 440., 0.).log2();
+            let miss = (note - note.round()).abs();
+            self.sum[(note.round() as i32).rem_euclid(12) as usize] +=
+                (e[k] / top).sqrt() * (1. - 1.6 * miss).max(0.);
+        }
+    }
+    pub fn finish(self) -> [f32; 12] {
+        self.sum
+    }
+}

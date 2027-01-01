@@ -6,6 +6,8 @@ use egui_phosphor::regular as icon;
 
 // Track (or the master), effect slot, parameter.
 pub type Key = (usize, usize, u32);
+// Stands for the mix knob of an effect slot, next to the parameters of the effect.
+pub const MIX: u32 = u32::MAX - 7;
 pub const LANE: usize = usize::MAX;
 pub const VOLUME: usize = usize::MAX - 1;
 pub const SYNTH: usize = usize::MAX - 2;
@@ -390,7 +392,7 @@ impl Studio {
                 let Some(slot) = t.slot_mut(j) else { return };
                 slot.curves.retain(|c| c.0 != id);
                 // Put a plugin control back where it was before the automation.
-                if let (Some(live), Some(&v)) = (&slot.live, slot.baseline.get(&id)) {
+                if let (Some(live), Some(&v), true) = (&slot.live, slot.baseline.get(&id), id != MIX) {
                     if let Ok(mut plug) = live.control.lock() {
                         let _ = plug.set_parameter(id, v as f64);
                     }

@@ -202,8 +202,8 @@ impl Studio {
         if old.sides.iter().any(|s| s.fits(&self.p)) {
             old.sides[0].put(&mut self.p);
             if !old.mixed {
-                self.undo.pop();
-                before = self.p.clone();
+                // Also without the tracks that the run added.
+                before = self.undo.pop().unwrap_or_else(|| self.p.clone());
             }
         }
         before
@@ -212,7 +212,7 @@ impl Studio {
         let tracks: BTreeSet<usize> =
             out.edits.iter().flat_map(|e| [Some(e.track), e.key]).flatten().collect();
         // Taking back an older sidechain can also change the track that drove it.
-        let tracks = (0..self.p.tracks.len())
+        let tracks = (0..before.tracks.len().min(self.p.tracks.len()))
             .filter(|i| {
                 let [a, b] = [&before, &self.p].map(|p| &p.tracks[*i].routing.sends);
                 tracks.contains(i) || a != b
@@ -221,6 +221,11 @@ impl Studio {
         let sides = [Sides::of(&before, &tracks), Sides::of(&self.p, &tracks)];
         self.auto.report = Some(Report { mode: self.auto.mode, out, sides, mixed: false });
         self.undo.push(before);
+        // The shared tracks that were added are part of the result.
+        self.auto.names = names(&self.p);
+        if self.sel >= self.p.tracks.len() {
+            self.select(0);
+        }
         if self.undo.len() > 30 {
             self.undo.remove(0);
         }
@@ -229,6 +234,7 @@ impl Studio {
     }
     // The song now differs without an undo step of its own.
     fn auto_settle(&mut self) {
+        super::outside::tell(&self.prev, &self.p);
         self.prev = self.p.clone();
         self.dirty = !self.demo;
         self.sync = true;
@@ -245,7 +251,9 @@ impl Studio {
         };
         if r.mixed {
             if !r.sides[0].fits(&self.p) {
+                let old = self.p.clone();
                 r.sides[0].put(&mut self.p);
+                super::outside::tell(&old, &self.p);
                 self.changed = true;
             }
         } else {
@@ -311,8 +319,8 @@ impl Studio {
         let mixing = self.auto.mode == 0;
         ui.add_space(2.);
         ui.label(if mixing {
-            "Measures every track, then sets levels, panning and a few built-in effects. Your own \
-             effects are not changed."
+            "Finds the beat, the lead, the doubles and the ad-libs, then mixes them. Effects that \
+             are already there get new settings instead of a second one."
         } else {
             "Measures the whole mix, then adds built-in effects on the master to reach the \
              loudness you choose."
@@ -325,11 +333,15 @@ impl Studio {
                 for (keep, name) in [
                     (&mut wishes.keep_pan, "Pan tracks that sit in the center"),
                     (&mut wishes.keep_tone, "Equalizer and compression"),
-                    (&mut wishes.keep_space, "A little reverb and echo"),
+                    (&mut wishes.keep_space, "Reverb and echo on tracks of their own"),
+                    (&mut wishes.keep_tune, "Autotune in the key of the song"),
                 ] {
                     let mut on = !*keep;
                     toggle(ui, &mut on, name, ac);
                     *keep = !on;
+                }
+                if !wishes.keep_tune {
+                    key_row(ui, &mut wishes.key);
                 }
             });
         } else {
@@ -462,6 +474,14 @@ impl Studio {
             {
                 act = Some(Act::Again);
             }
+            if r.mode == 0
+                && ui
+                    .add_sized([118., size[1]], Button::new("Auto Master"))
+                    .on_hover_text("Keeps this mix and goes on with the master")
+                    .clicked()
+            {
+                act = Some(Act::Master);
+            }
             if r.mode == 1 {
                 let mut style = self.auto.wishes.style;
                 ComboBox::from_id_salt("style").selected_text(STYLES[style].name).show_ui(ui, |ui| {
@@ -486,6 +506,11 @@ impl Studio {
             Some(Act::Keep) => {
                 self.auto_side_if(now, true);
                 self.auto_close();
+            }
+            Some(Act::Master) => {
+                self.auto_side_if(now, true);
+                self.auto_close();
+                self.open_auto(1);
             }
             Some(Act::Undo) => {
                 self.auto_undo();
@@ -513,9 +538,26 @@ enum Act {
     Play,
     Side(bool),
     Keep,
+    Master,
     Undo,
     Again,
     Skip,
+}
+fn key_row(ui: &mut Ui, key: &mut Option<super::voices::Tonality>) {
+    use super::voices::Tonality;
+    ui.horizontal(|ui| {
+        ui.weak("Key");
+        let shown = key.map_or("Find it by listening".into(), |k| k.name());
+        ComboBox::from_id_salt("auto-key").width(190.).selected_text(shown).show_ui(ui, |ui| {
+            ui.choice(key, None, "Find it by listening");
+            for scale in 0..2 {
+                for root in 0..12 {
+                    let k = Tonality { key: root, scale };
+                    ui.choice(key, Some(k), k.name());
+                }
+            }
+        });
+    });
 }
 fn auto_row(
     ui: &mut Ui,
@@ -630,7 +672,10 @@ fn auto_window_is_one_undo_step() {
         assert_ne!(new, (old.clone(), 0));
         s.auto_side(false);
         frame(&mut s);
-        assert_eq!((levels(&s.p), s.p.bus.inserts.len()), (old.clone(), 0));
+        assert!(s.auto.report.is_some(), "the report stays open");
+        // Shared tracks stay, without a sound, until the run is undone.
+        assert_eq!((&levels(&s.p)[..old.len()], s.p.bus.inserts.len()), (&old[..], 0));
+        assert!(s.p.tracks[..old.len()].iter().all(|t| t.routing.sends.is_empty()));
         s.auto_side(true);
         assert_eq!((levels(&s.p), s.p.bus.inserts.len()), new);
         // A second run takes the place of the first in the history.
@@ -643,6 +688,7 @@ fn auto_window_is_one_undo_step() {
         frame(&mut s);
         s.auto_close();
         assert!(s.undo.is_empty() && !s.changed);
+        assert_eq!(levels(&s.p), old, "mode {mode} closed");
     }
     // The whole way, with the work in the background and the song playing.
     s.open_auto(1);

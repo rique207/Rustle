@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod arrange;
+mod bounce;
 mod backdrop;
 mod auto;
 mod rack;
@@ -26,6 +27,7 @@ mod keys;
 mod legacy;
 mod library;
 mod midi;
+mod knife;
 mod moves;
 mod native;
 mod notes;
@@ -91,6 +93,8 @@ struct Prefs {
     // What the record button takes: 0 microphone, 1 MIDI notes, 2 both.
     rec_mode: usize,
     click: bool,
+    // Recordings go inside the selected track instead of on one of their own.
+    nested: bool,
     octave: i32,
     touch: usize,
     fix_timing: usize,
@@ -192,6 +196,9 @@ struct Studio {
     arrive: Option<launch::Arrive>,
     record_peaks: Vec<[f32; 2]>,
     zone: Option<(f32, f32)>,
+    bounce: Option<bounce::Bounce>,
+    #[cfg(feature = "png")]
+    hold: Option<knife::Mark>,
     saving: Option<Receiver<Result<()>>>,
     drag_panel: Option<usize>,
     midi: keys::Inputs,
@@ -331,6 +338,9 @@ impl Studio {
             arrive: None,
             record_peaks: vec![],
             zone: None,
+            bounce: None,
+            #[cfg(feature = "png")]
+            hold: None,
             landing: path.is_none() && !cfg!(any(test, feature = "png")),
             saving: None,
             drag_panel: None,
@@ -696,7 +706,7 @@ impl Studio {
                 self.settings = true
             } else {
                 self.record_peaks.clear();
-                if self.p.tracks.is_empty() {
+                if self.p.tracks.is_empty() && self.prefs.nested {
                     let mut lane = Track::new(Sound::Keys, 0);
                     lane.name = "Vocal 1".into();
                     lane.clips.clear();
@@ -712,19 +722,23 @@ impl Studio {
     }
     fn new_take(&mut self) {
         // Recording on a subtrack adds a take next to it, never inside it.
-        let parent = self.p.root(self.sel);
-        let color = self.p.tracks[parent].color;
+        let parent = self.prefs.nested.then(|| self.p.root(self.sel));
+        let color = match parent {
+            Some(i) => self.p.tracks[i].color,
+            None => self.p.tracks.len() % ui::PAL.len(),
+        };
+        let word = if parent.is_some() { "Take" } else { "Recording" };
         let mut lane = Track::new(Sound::Keys, color);
         lane.used = true;
-        lane.routing.parent = Some(parent);
+        lane.routing.parent = parent;
         let mut number = 1;
         loop {
-            lane.name = format!("Take {number:02}");
+            lane.name = format!("{word} {number:02}");
             if !self
                 .p
                 .tracks
                 .iter()
-                .any(|t| t.routing.parent == Some(parent) && t.name == lane.name)
+                .any(|t| t.routing.parent == parent && t.name == lane.name)
             {
                 break;
             }
@@ -732,7 +746,9 @@ impl Studio {
         }
         lane.clips.clear();
         lane.level = 1.;
-        self.nav.folded.remove(&parent);
+        if let Some(i) = parent {
+            self.nav.folded.remove(&i);
+        }
         self.recording_lane = self.p.tracks.len();
         self.p.tracks.push(lane);
         self.changed = true;
@@ -953,6 +969,7 @@ impl Studio {
         };
         if let Some(p) = src.pop() {
             dst.push(std::mem::replace(&mut self.p, p));
+            auto::retell(&dst[dst.len() - 1], &self.p);
             self.pitch_editor = None;
             self.fx.editing = None;
             self.auto.touched();
@@ -1200,6 +1217,7 @@ impl Studio {
                 self.stop()
             }
         }
+        self.poll_bounce(ctx);
         if let Some(r) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Disconnected) => Some(Err("Export interrupted".into())),

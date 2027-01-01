@@ -1155,6 +1155,7 @@ pub struct Unit {
     dry: Line,
     key: [f32; N],
     duck: f32,
+    mix: Option<f32>,
     quiet: usize,
     tail: usize,
     ready: bool,
@@ -1211,6 +1212,7 @@ impl Unit {
             gain: 1.,
             dry: Line::new(if lag > 0 { lag + 3 } else { 0 }),
             key: [0.; N],
+            mix: None,
             duck: 0.,
             quiet: if asleep { tail + 1 } else { 0 },
             tail,
@@ -1349,7 +1351,7 @@ impl Unit {
         }
     }
     pub fn process(&mut self, slot: &Insert, frames: &mut [Frame; N], pos: f32) {
-        if !slot.enabled || slot.wet == 0. {
+        if slot.idle() {
             return;
         }
         let silent = frames.iter().all(|f| *f == [0.; 2]);
@@ -1377,6 +1379,9 @@ impl Unit {
             _ => {}
         }
         let keyed = self.kind.sidechain().is_some_and(|i| v[i] > 0.5);
+        // Automation of the mix glides from block to block.
+        let to_mix = slot.mix(pos);
+        let from_mix = self.mix.replace(to_mix).unwrap_or(to_mix);
         let lag = self.kind.latency(sr as u32);
         let mut level = 0f32;
         let mut loudest = 0f32;
@@ -1534,9 +1539,10 @@ impl Unit {
                     s.run(v, sr)
                 }
             };
+            let wet = from_mix + (to_mix - from_mix) * (i + 1) as f32 / N as f32;
             for k in 0..2 {
                 if y[k].is_finite() {
-                    f[k] = dry[k] + (y[k] - dry[k]) * slot.wet;
+                    f[k] = dry[k] + (y[k] - dry[k]) * wet;
                 }
             }
             loudest = loudest.max(f[0].abs()).max(f[1].abs());

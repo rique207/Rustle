@@ -18,6 +18,8 @@ struct Asked {
     effects: bool,
     synth: bool,
     roll: bool,
+    // Track that plays the clip from now on. One past the last makes a new one.
+    out: Option<usize>,
 }
 
 impl Studio {
@@ -35,6 +37,8 @@ impl Studio {
         let locked = self.recording();
         let (head, bpm) = (self.head, self.p.bpm);
         let peak = self.peaks.get(i).copied().unwrap_or(0.);
+        let names: Vec<String> =
+            self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, t.name)).collect();
         let t = &mut self.p.tracks[i];
         let clip = self.clip.filter(|j| *j < t.clips.len());
         let heard = clip.filter(|j| source(t, *j).sound == Sound::Sample);
@@ -54,6 +58,23 @@ impl Studio {
                         ask.change |= wave(ui, t, j, head, bpm, color);
                         ui.add_space(8.);
                         clip_tools(ui, t, j, &mut ask);
+                        ui.add_space(8.);
+                        ui.horizontal(|ui| {
+                            txt(ui, "Mixer track");
+                            let mut to = i;
+                            ComboBox::from_id_salt("clip-out")
+                                .width(230.)
+                                .selected_text(&names[i])
+                                .show_ui(ui, |ui| {
+                                    for (k, name) in names.iter().enumerate() {
+                                        ui.choice(&mut to, k, name.as_str());
+                                    }
+                                    ui.choice(&mut to, names.len(), "New track");
+                                })
+                                .response
+                                .on_hover_text("The clip goes through the effects, volume and pan of this track");
+                            ask.out = (to != i).then_some(to);
+                        });
                         ui.add_space(10.);
                     }
                     ask.change |= name_row(ui, t, clip.is_some(), peak, color);
@@ -103,6 +124,10 @@ impl Studio {
             });
         self.inspect = open;
         self.changed |= ask.change;
+        if let Some((to, j)) = ask.out.zip(heard) {
+            self.send_clip(i, j, to);
+            return;
+        }
         if ask.listen {
             self.listen_clip();
         }
@@ -122,6 +147,23 @@ impl Studio {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
                 self.replace_sample(i, path);
             }
+        }
+    }
+    // The clip keeps its time and plays through another track.
+    pub fn send_clip(&mut self, i: usize, j: usize, to: usize) {
+        if to >= self.p.tracks.len() {
+            let mut t = Track::new(Sound::Keys, self.p.tracks.len() % crate::ui::PAL.len());
+            t.name = source(&self.p.tracks[i], j).name.clone();
+            t.clips.clear();
+            t.level = self.p.tracks[i].level;
+            self.p.tracks.push(t);
+        }
+        let to = to.min(self.p.tracks.len() - 1);
+        if let Some(k) = self.p.move_clip(i, j, to) {
+            self.select(to);
+            self.clip = Some(k);
+            self.pat = self.p.tracks[to].clips[k].pat;
+            self.changed = true;
         }
     }
     // Opens on a track. Audio tracks show their first clip, so there is a picture right away.

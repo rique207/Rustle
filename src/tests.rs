@@ -872,6 +872,7 @@ fn live_take() {
     assert_eq!(s.p.tracks[6].routing.parent, Some(1));
     assert!(s.p.tracks[6].clips.last().unwrap().source.is_some());
     assert_eq!(s.sel, 1);
+    s.prefs.nested = true;
     s.new_take();
     assert_eq!(s.p.tracks[7].routing.parent, Some(1));
     assert_eq!(s.p.tracks[6].clips.len(), 1);

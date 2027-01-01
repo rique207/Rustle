@@ -313,6 +313,7 @@ impl Studio {
                         ui.choice(&mut self.grid, 16. / n as f32, format!("1/{n}"));
                     }
                 });
+            self.bounce_button(ui);
             if ui.available_width() > 100. {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (glyph, mul) in [
@@ -1176,12 +1177,28 @@ impl Studio {
             self.nav.drag_home = None;
         }
         if zone_drag || group || right {
-        } else if !drag && mouse.y >= r.bottom() - 9. && b.is_pointer_button_down_on() {
+        } else if !drag && self.nav.cut.is_none() && mouse.y >= r.bottom() - 9. && b.is_pointer_button_down_on() {
             self.nav.offset.x = ((mouse.x - track.left() - width * 0.5) / (view - width).max(1.))
                 .clamp(0., 1.)
                 * max_x
         } else {
             self.interact_grid(ui, r, &b, step, row, left, &rows);
+        }
+        #[cfg(feature = "png")]
+        if self.hold.is_some() {
+            self.nav.knife = self.hold;
+        }
+        if let Some(m) = self.nav.knife.take() {
+            let (i, j) = m.clip;
+            if let Some(c) = self.p.tracks.get(i).and_then(|t| t.clips.get(j)) {
+                let x = |v: f32| o.x + left + v * step - ox;
+                let shown = Rect::from_min_max(
+                    pos2(x(c.at), o.y + 28. + row * visual[i] - oy),
+                    pos2(x(c.at + c.len), o.y + 23. + row * (visual[i] + 1.) - oy),
+                );
+                let inside = ui.painter_at(body);
+                crate::knife::draw(&inside, shown, m, x, 15. / self.p.bpm, ac);
+            }
         }
         let target = if body.contains(mouse) {
             let i = ((mouse.y - body.top() + oy) / row) as usize;
@@ -1349,7 +1366,7 @@ impl Studio {
             ui.separator();
             if self.tab == 0 {
                 self.pattern_picker(ui);
-                if crate::ideas::entry(ui) {
+                if crate::ideas::entry(ui, self.accent()) {
                     self.open_ideas();
                 }
                 if ui.available_width() > 163. {
@@ -1425,7 +1442,7 @@ impl Studio {
                 }
             }
             self.pattern_picker(ui);
-            if crate::ideas::entry(ui) {
+            if crate::ideas::entry(ui, self.accent()) {
                 self.open_ideas();
             }
             let t = &mut self.p.tracks[self.sel];

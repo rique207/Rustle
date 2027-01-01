@@ -294,3 +294,122 @@ fn several_files_become_several_tracks() {
     assert_eq!(s.p.tracks.len(), 6);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn recordings_and_clips_find_their_track() {
+    let mut s = bare();
+    let n = s.p.tracks.len();
+    s.new_take();
+    assert!(s.p.tracks[n].routing.parent.is_none() && s.recording_lane == n);
+    s.prefs.nested = true;
+    s.new_take();
+    assert!(s.p.tracks[n + 1].routing.parent.is_some());
+
+    let x = vec![[0.2f32; 2]; 8000];
+    s.p.tracks = vec![
+        Track::sample("Voice".into(), x.clone(), 8000, 120., 4.),
+        Track::sample("Guitar".into(), x, 8000, 120., 0.),
+    ];
+    s.send_clip(0, 0, 1);
+    assert_eq!((s.p.tracks[0].clips.len(), s.p.tracks[1].clips.len(), s.sel, s.clip), (0, 2, 1, Some(1)));
+    assert_eq!(s.p.tracks[1].clips[1].at, 4.);
+    assert_eq!(s.p.tracks[1].clips[1].source.as_ref().unwrap().name, "Voice");
+    s.send_clip(1, 1, 2);
+    assert_eq!((s.p.tracks.len(), s.p.tracks[2].name.as_str(), s.sel), (3, "Voice", 2));
+    s.p.validate().unwrap();
+}
+#[test]
+fn a_removed_effect_takes_its_slot_along() {
+    let mut s = bare();
+    s.landing = false;
+    s.fx.master = true;
+    let kinds = [native::Kind::Eq, native::Kind::Delay, native::Kind::Reverb];
+    s.p.bus.inserts = kinds.iter().map(|k| k.insert()).collect();
+    s.p.bus.inserts.insert(1, host::Insert::default());
+    let ctx = Context::default();
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| s.slots(ui, 260.));
+    });
+    let left: Vec<_> = s.p.bus.inserts.iter().map(|k| k.native().unwrap()).collect();
+    assert!(left == kinds);
+}
+
+#[test]
+fn the_mix_of_an_effect_has_automation() {
+    use crate::automation::MIX;
+    let mut s = bare();
+    s.landing = false;
+    let a = (0..48000 * 4).map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+    s.p.bars = 2;
+    s.p.tracks = vec![Track::sample("Tone".into(), a, 48000, 120., 0.)];
+    let mut eq = Kind::Eq.insert();
+    let mut v = Kind::Eq.values(&[]);
+    v[28] = -12.;
+    eq.data = native::encode(&v);
+    s.p.tracks[0].inserts = vec![eq];
+    // A right click on the knob offers the clip.
+    let ctx = Context::default();
+    let frame = |s: &mut Studio, events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 400.))), events, ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| s.slots(ui, 260.));
+        });
+        fn walk(s: &Shape, out: &mut Vec<(String, Rect)>) {
+            match s {
+                Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect())),
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut text = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+        text
+    };
+    for _ in 0..3 {
+        frame(&mut s, vec![]);
+    }
+    let none = Modifiers::NONE;
+    let mut item = None;
+    'all: for y in (86..94).step_by(4) {
+        for x in (200..236).step_by(6) {
+            let p = pos2(x as f32, y as f32);
+            frame(&mut s, vec![Event::PointerMoved(p)]);
+            frame(&mut s, vec![press(p, PointerButton::Secondary, true, none)]);
+            frame(&mut s, vec![press(p, PointerButton::Secondary, false, none)]);
+            let t = frame(&mut s, vec![]);
+            item = t.iter().find(|t| t.0.contains("Create automation clip")).map(|t| t.1.center());
+            if item.is_some() {
+                break 'all;
+            }
+        }
+    }
+    if item.is_none() {
+        println!("left: {:?}", frame(&mut s, vec![]));
+    }
+    let p = item.expect("a menu on the knob");
+    frame(&mut s, vec![Event::PointerMoved(p)]);
+    frame(&mut s, vec![press(p, PointerButton::Primary, true, none)]);
+    frame(&mut s, vec![press(p, PointerButton::Primary, false, none)]);
+    let keys = s.p.automation(0);
+    assert_eq!(keys, [(0, 0, MIX)]);
+    let curve = s.p.curve(keys[0]).unwrap();
+    assert!(curve.name.ends_with("Mix"));
+    *curve.points = vec![[0., 0.], [16., 1.]];
+    // From dry to wet, and back to the knob after the clip.
+    s.p.tracks[0].inserts[0].wet = 0.;
+    let file = std::env::temp_dir().join(format!("mix-{}.rustle", std::process::id()));
+    s.p.save(&file).unwrap();
+    let back = Project::load(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    for p in [&s.p, &back] {
+        let mut e = crate::engine::Engine::new(p, 48000);
+        let loud: Vec<f32> = (0..24)
+            .map(|k| (0..8000).map(|i| e.frame(k * 8000 + i, false)[0].abs()).fold(0f32, f32::max))
+            .collect();
+        let whole = loud[20];
+        assert!(loud[0] > whole * 0.9 && loud[6] < whole * 0.7 && loud[11] < whole * 0.4, "{loud:?}");
+        assert!(loud.windows(2).take(11).all(|w| w[1] < w[0]));
+    }
+    s.delete_automation(keys[0]);
+    assert!(s.p.automation(0).is_empty());
+}

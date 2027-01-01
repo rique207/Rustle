@@ -558,10 +558,12 @@ impl Studio {
         }
     }
 }
-// Discreet way in, for the header of the Channel Rack and the Piano Roll.
-pub fn entry(ui: &mut Ui) -> bool {
-    ui.add(Button::new(RichText::new(icon::DICE_FIVE).size(16.).color(sub(ui))).frame(false))
+// The way in, for the header of the Channel Rack and the Piano Roll.
+pub fn entry(ui: &mut Ui, ac: Color32) -> bool {
+    let wide = ui.available_width() > 150.;
+    let text = format!("{}  {}", icon::MUSIC_NOTES_PLUS, if wide { "Melody ideas" } else { "Ideas" });
+    ui.add(Button::new(RichText::new(text).size(13.).color(ac)).stroke((1., ac.gamma_multiply(0.6))))
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Ideas")
+        .on_hover_text("Writes melodies, chords, bass and drums for you to choose from")
         .clicked()
 }

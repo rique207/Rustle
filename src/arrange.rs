@@ -431,6 +431,7 @@ mod tests {
         s.add_child(3);
         assert_eq!(s.p.tracks[4].routing.parent, Some(0));
         s.sel = 4;
+        s.prefs.nested = true;
         s.new_take();
         assert_eq!(s.p.tracks[5].routing.parent, Some(0));
         assert!(!s.p.route(1, 3, 1), "a subtrack holds no subtrack");

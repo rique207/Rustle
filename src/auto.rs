@@ -2,16 +2,28 @@
 // measure it and answer with ordinary fader positions and built-in effects.
 use super::*;
 use crate::host::{Insert, N};
-use crate::native::{self, eq, Kind};
+use crate::native::{self, eq, shape::multi, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32},
     Arc, Mutex,
 };
 mod meter;
+mod outside;
+mod returns;
+mod reuse;
+mod voices;
 mod window;
 use meter::*;
+use reuse::{foreign, place, stirred, take_back, theirs};
+pub use outside::tell as retell;
 pub use window::Auto;
+
+// Who made an effect, without the notes that are kept beside it.
+pub fn maker(slot: &Insert) -> &str {
+    let own = slot.vendor.split(DOT).find_map(|w| w.strip_prefix("maker "));
+    own.unwrap_or_else(|| slot.vendor.split(DOT).next().unwrap_or_default())
+}
 
 // Projects store the maker of every effect, so this is how a later run finds what an
 // earlier one added, even after saving. A word after the mark tells what else it changed.
@@ -30,6 +42,8 @@ pub enum Role {
     Drums,
     Bass,
     Vocal,
+    Harmony,
+    Adlib,
     Lead,
     Chords,
     Effects,
@@ -37,8 +51,8 @@ pub enum Role {
     Other,
 }
 use Role::*;
-pub const ROLES: [Role; 12] = [
-    Kick, Snare, Hats, Percussion, Drums, Bass, Vocal, Lead, Chords, Effects, Backing, Other,
+pub const ROLES: [Role; 14] = [
+    Kick, Snare, Hats, Percussion, Drums, Bass, Vocal, Harmony, Adlib, Lead, Chords, Effects, Backing, Other,
 ];
 impl Role {
     pub fn name(self) -> &'static str {
@@ -49,11 +63,13 @@ impl Role {
             Percussion => "Percussion",
             Drums => "Drum kit",
             Bass => "Bass",
-            Vocal => "Vocal",
+            Vocal => "Lead vocal",
+            Harmony => "Double, harmony",
+            Adlib => "Ad-lib",
             Lead => "Lead",
             Chords => "Chords, pad",
             Effects => "Sound effect",
-            Backing => "Backing track",
+            Backing => "Beat",
             Other => "Other",
         }
     }
@@ -61,6 +77,8 @@ impl Role {
     fn place(self) -> f32 {
         match self {
             Vocal => 0.,
+            Harmony => -7.,
+            Adlib => -6.,
             Backing => -1.5,
             Drums => -2.,
             Kick => -3.5,
@@ -79,6 +97,8 @@ impl Role {
             Kick => 28.,
             Bass | Drums => 30.,
             Vocal => 90.,
+            Harmony => 130.,
+            Adlib => 150.,
             Snare => 100.,
             Lead | Chords => 120.,
             Percussion | Effects => 130.,
@@ -134,9 +154,23 @@ fn by_name(name: &str) -> Option<Role> {
     if words.windows(2).any(|w| w == ["hi", "hat"]) {
         return Some(Hats);
     }
+    // Doubles and ad-libs first, because their names often hold the word voice too.
+    let pair = |a: &[&str], b: &[&str]| words.windows(2).any(|w| a.contains(&w[0]) && b.contains(&w[1]));
+    let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let sings = ["vocal", "vocals", "vocais", "voice", "voices", "voz", "vozes", "vox"];
+    if any(&["adlib", "adlibs"]) || pair(&["ad"], &["lib", "libs"]) {
+        return Some(Adlib);
+    }
+    let behind = ["back", "backs", "backing", "second", "segunda", "secundaria", "secundarias", "double", "dub"];
+    if any(&["dobra", "dobras", "bv", "bvs", "bgv", "bgvs", "harmony", "harmonies", "harmonia", "harmonias"])
+        || any(&behind) && any(&sings)
+        || any(&["double", "doubles", "backs"]) && !any(&["bass", "kick"])
+    {
+        return Some(Harmony);
+    }
     // Whole words first, then parts that are long enough not to hide in another word.
     const LIST: [(Role, &str, &str); 11] = [
-        (Vocal, "vox voz voices verse adlib adlibs bv bvs rap singer dobra", "vocal voice"),
+        (Vocal, "vox voz vozes vocais voices verse verso versos refrao ponte rap singer cantor cantora", "vocal voice"),
         (Backing, "instrumental playback backing karaoke beat", "instrumental playback"),
         (Kick, "bd bumbo bombo kik", "kick"),
         (Snare, "sd clp rim rimshot snap snaps caixa palma palmas", "snare clap"),
@@ -213,8 +247,13 @@ fn guess(p: &Project, i: usize, sound: Option<&Reading>) -> Role {
     let named = by_name(&t.name)
         .or_else(|| by_instrument(t))
         .or_else(|| t.routing.parent.and_then(|j| by_name(&p.tracks[j].name)));
+    let sings = |s: &Reading| {
+        s.side < -20. && s.below(90.) < 0.1 && s.sharp > s.usual - 26. && s.active < 0.97
+    };
     if let Some(role) = named {
-        return role;
+        // A recording called "Hook" can be the chorus.
+        let hook = role == Lead && voices::recorded(t) && sound.is_some_and(|s| sings(s) && s.hits < 3.);
+        return if hook { Vocal } else { role };
     }
     if t.instrument.is_none() && t.is_channel() {
         match t.sound {
@@ -240,6 +279,9 @@ fn guess(p: &Project, i: usize, sound: Option<&Reading>) -> Role {
             Lead
         };
     }
+    if voices::beat(p, i, s) {
+        return Backing;
+    }
     let hit = s.crest > 14. && s.hits > 0.4;
     if hit && low > 0.6 {
         Kick
@@ -251,7 +293,7 @@ fn guess(p: &Project, i: usize, sound: Option<&Reading>) -> Role {
         Bass
     } else if low > 0.12 && bright > 0.01 && s.side > -22. && s.seconds * s.active > 5. {
         Backing
-    } else if s.side < -20. && s.below(90.) < 0.1 && s.sharp > s.usual - 26. && s.active < 0.97 {
+    } else if sings(s) {
         Vocal
     } else {
         Other
@@ -323,11 +365,13 @@ fn part(p: &Project, seconds: f32) -> Option<(f32, f32)> {
     busiest(p, &score, seconds)
 }
 
+#[derive(Clone)]
 struct Take {
     tracks: Vec<Reading>,
     // What reaches a track from others, only for those that have subtracks.
     fed: BTreeMap<usize, Reading>,
     mix: Reading,
+    tones: Vec<[f32; 12]>,
 }
 fn spot(p: &Project, hz: u32, x: f32) -> u64 {
     (x as f64 * 15. * hz as f64 / p.bpm as f64) as u64
@@ -353,6 +397,7 @@ fn listen(
             .map(|i| (i, Meter::new(hz, false)))
             .collect();
         let mut mix = Meter::new(hz, true);
+        let mut tones: Vec<_> = p.tracks.iter().map(|_| Tones::new(hz)).collect();
         // Echoes and compressors settle before anything counts.
         let mut i = start - start.min(hz as u64 * 3 / 2);
         let mut turn = 0;
@@ -361,6 +406,7 @@ fn listen(
             if i >= start && i < end {
                 for (k, m) in tracks.iter_mut().enumerate() {
                     m.add(e.heard(k).0);
+                    tones[k].add(e.heard(k).0);
                 }
                 for (k, m) in &mut fed {
                     m.add(e.heard(*k).1);
@@ -378,12 +424,14 @@ fn listen(
             }
         }
         let tracks: Vec<_> = tracks.into_iter().map(Meter::finish).collect();
+        let tones: Vec<_> = tones.into_iter().map(Tones::finish).collect();
         match &mut out {
             None => {
                 out = Some(Take {
                     tracks,
                     fed: fed.into_iter().map(|(i, m)| (i, m.finish())).collect(),
                     mix: mix.finish(),
+                    tones,
                 })
             }
             // The other parts are there for tracks that rest in the first one.
@@ -392,6 +440,9 @@ fn listen(
                     if old.silent() {
                         *old = new;
                     }
+                }
+                for (old, new) in all.tones.iter_mut().flatten().zip(tones.iter().flatten()) {
+                    *old += new;
                 }
             }
         }
@@ -404,7 +455,8 @@ fn ours(slot: &Insert, mark: &str) -> bool {
     slot.vendor.starts_with(mark)
 }
 fn remark<'a>(slot: &'a Insert, word: &str) -> Option<&'a str> {
-    slot.vendor.strip_prefix(MIX)?.strip_prefix(DOT)?.strip_prefix(word)?.strip_prefix(' ')
+    let rest = slot.vendor.strip_prefix(MIX)?;
+    rest.split(DOT).find_map(|w| w.strip_prefix(word)?.strip_prefix(' '))
 }
 fn follows(slot: &Insert) -> bool {
     slot.native()
@@ -414,6 +466,10 @@ fn follows(slot: &Insert) -> bool {
 // Takes back what an earlier run added to a track. The fader needs no memory, because
 // every run sets it to a loudness and not by an amount.
 fn strip(p: &mut Project, i: usize) {
+    if returns::is(&p.tracks[i]) {
+        return;
+    }
+    returns::cut(p, i);
     let t = &mut p.tracks[i];
     let pan = t.inserts.iter().find_map(|s| remark(s, "pan")?.parse::<f32>().ok());
     if pan.is_some_and(|v| (v - t.pan).abs() < 0.002) {
@@ -421,7 +477,7 @@ fn strip(p: &mut Project, i: usize) {
     }
     let keys: Vec<String> =
         t.inserts.iter().filter_map(|s| Some(remark(s, "key")?.to_owned())).collect();
-    t.inserts.retain(|s| !ours(s, MIX));
+    take_back(&mut t.inserts, MIX);
     // An effect of the user may follow the same track.
     if keys.is_empty() || t.inserts.iter().any(follows) {
         return;
@@ -433,10 +489,6 @@ fn strip(p: &mut Project, i: usize) {
             t.routing.sends.retain(|e| e.0 != i || !e.2);
         }
     }
-}
-fn place(slots: &mut Vec<Insert>, new: Vec<Insert>) {
-    let at = slots.iter().rposition(|s| !s.path.as_os_str().is_empty()).map_or(0, |k| k + 1);
-    slots.splice(at..at, new);
 }
 fn slot(kind: Kind, mark: &str, set: &[(usize, f32)]) -> Insert {
     let mut v = kind.values(&[]);
@@ -462,9 +514,15 @@ struct Edit {
     track: usize,
     level: f32,
     pan: f32,
+    // How far the fader went, in dB.
+    moved: f32,
     slots: Vec<Insert>,
     // The track that ducks this one.
     key: Option<usize>,
+    // Spaces that hear this track, and how much of it.
+    sends: Vec<(usize, f32)>,
+    // Settings of plug-ins of other makers, once they are found.
+    made: Option<Vec<outside::Made>>,
 }
 impl Edit {
     fn apply(&self, p: &mut Project) {
@@ -472,9 +530,12 @@ impl Edit {
         let t = &mut p.tracks[self.track];
         t.level = self.level;
         t.pan = self.pan;
-        place(&mut t.inserts, self.slots.clone());
+        place(&mut t.inserts, self.slots.clone(), self.moved, self.made.as_deref());
         if let Some(key) = self.key {
             p.route(key, self.track, 3);
+        }
+        for &(k, amount) in &self.sends {
+            returns::send(p, self.track, k, amount);
         }
     }
 }
@@ -496,6 +557,7 @@ struct Outcome {
     rows: Vec<Row>,
     edits: Vec<Edit>,
     master: Option<Vec<Insert>>,
+    made: Vec<outside::Made>,
     lines: Vec<String>,
     warn: Option<String>,
 }
@@ -507,6 +569,9 @@ struct Wishes {
     keep_pan: bool,
     keep_tone: bool,
     keep_space: bool,
+    keep_tune: bool,
+    // Chosen by hand. Otherwise it is found by listening.
+    key: Option<voices::Tonality>,
     style: usize,
 }
 
@@ -526,7 +591,10 @@ fn units(p: &Project) -> Vec<Unit> {
         let mut inside = (0..p.tracks.len()).filter(|&c| p.tracks[c].routing.parent == Some(i));
         if p.has_children(i) {
             // Takes of one voice belong together. Kick and snare in a folder do not.
+            // Voices in a folder are told apart one by one.
+            let many = own == Some(Vocal) && t.clips.is_empty();
             let same = own.is_some()
+                && !many
                 && inside.all(|c| by_name(&p.tracks[c].name).is_none_or(|r| Some(r) == own));
             out[i] = if same { Unit::Whole } else { Unit::Group };
         } else if t.clips.is_empty()
@@ -574,7 +642,19 @@ struct Plan {
     duck: Option<(usize, f32)>,
     echo: f32,
     room: Option<[f32; 3]>,
+    tune: Option<voices::Tonality>,
     text: Vec<String>,
+}
+impl Plan {
+    // The compressor and de-esser of the user that get new settings.
+    fn set(&self, t: &Track) -> Vec<usize> {
+        let level = self.squeeze.is_some() || self.duck.is_some();
+        [(level, reuse::Job::Level), (self.soften, reuse::Job::Sibilance)]
+            .into_iter()
+            .filter(|u| u.0)
+            .filter_map(|u| theirs(&t.inserts, u.1))
+            .collect()
+    }
 }
 fn bell(v: &mut [f32], band: usize, shape: f32, hz: f32, gain: f32, q: f32) {
     let c = eq::core(band);
@@ -599,17 +679,23 @@ fn wet(t: &Track) -> bool {
         || t.room > 0.
         || t.inserts.iter().any(|s| {
             let name = s.name.to_lowercase();
-            s.enabled && ["verb", "hall", "plate", "space", "valhalla"].iter().any(|w| name.contains(w))
+            // The reverb of Rustle can be set up, others are left alone.
+            s.enabled
+                && s.native() != Some(Kind::Reverb)
+                && outside::job(s).is_none()
+                && ["verb", "hall", "plate", "space", "valhalla"].iter().any(|w| name.contains(w))
         })
 }
 // Effects whose sound depends on how hard they are driven.
-fn driven(t: &Track) -> bool {
+fn reacts(s: &Insert) -> bool {
     use Kind::*;
+    use reuse::Job;
+    if let Some(Job::Tone | Job::Room | Job::Echo | Job::Tune) = outside::job(s) {
+        return false;
+    }
     let even = [Eq, Reverb, Delay, Chorus, Width, Phaser, Warp, Tune];
-    t.inserts.iter().any(|s| {
-        let on = s.enabled && s.wet > 0. && !s.path.as_os_str().is_empty() && !ours(s, MIX);
-        on && !s.native().is_some_and(|k| even.contains(&k))
-    })
+    let on = s.enabled && s.wet > 0. && !s.path.as_os_str().is_empty() && !ours(s, MIX);
+    on && !s.native().is_some_and(|k| even.contains(&k))
 }
 fn moving(t: &Track, lane: &str) -> bool {
     t.native.lanes.iter().any(|l| l.0 == lane && !l.3.is_empty())
@@ -636,7 +722,7 @@ fn plan(p: &Project, take: &Take, kinds: &[Unit], wishes: &Wishes) -> Vec<Plan> 
                 goal: role.place(),
                 gain: 0.,
                 way,
-                behind: driven(t) || moving(t, "Volume"),
+                behind: false,
                 pan: None,
                 eq: Kind::Eq.values(&[]),
                 tone: 0.,
@@ -645,17 +731,27 @@ fn plan(p: &Project, take: &Take, kinds: &[Unit], wishes: &Wishes) -> Vec<Plan> 
                 duck: None,
                 echo: 0.,
                 room: None,
+                tune: None,
                 text: vec![],
             }
         })
         .collect();
-    set_goals(&mut plans, take);
+    set_voices(&mut plans, p, take, wishes);
+    set_goals(&mut plans);
+    if !wishes.keep_tune {
+        set_tune(&mut plans, p, take, wishes);
+    }
     if !wishes.keep_pan {
         set_pans(&mut plans, p, take);
     }
     if !wishes.keep_tone {
         set_tone(&mut plans, take);
         set_dynamics(&mut plans, p, take);
+    }
+    for q in &mut plans {
+        // What is set up here follows the fader. Everything else must not notice it.
+        let t = &p.tracks[q.i];
+        q.behind = stirred(&t.inserts, 0, &q.set(t)) || moving(t, "Volume");
     }
     if !wishes.keep_space {
         set_space(&mut plans, p);
@@ -664,32 +760,67 @@ fn plan(p: &Project, take: &Take, kinds: &[Unit], wishes: &Wishes) -> Vec<Plan> 
         // With the effects switched off nothing but the fader and the pan would be heard.
         q.eq = Kind::Eq.values(&[]);
         (q.tone, q.squeeze, q.soften, q.duck) = (0., None, false, None);
-        (q.echo, q.room, q.behind) = (0., None, false);
+        (q.echo, q.room, q.behind, q.tune) = (0., None, false, None);
         q.text = vec!["its effects are switched off".into()];
         q.text.extend(q.pan.map(|v| format!("panned {:.0}%", v.abs() * 100.)));
     }
     plans
 }
-fn set_goals(plans: &mut [Plan], take: &Take) {
-    let count = |role: Role| plans.iter().filter(|q| q.role == role).count() as f32;
-    let weight = |q: &Plan| take.tracks[q.i].lufs + 10. * take.tracks[q.i].active.max(0.01).log10();
-    // The voice that sings most is the lead, the others stand behind it.
-    let front = plans
+// Roles of the voices next to each other. What the user or the name says stays.
+fn set_voices(plans: &mut [Plan], p: &Project, take: &Take, wishes: &Wishes) {
+    let voice = |q: &&Plan| matches!(q.role, Vocal | Harmony | Adlib);
+    let front = ["lead", "main", "principal", "lider"];
+    let known = plans
         .iter()
-        .filter(|q| q.role == Vocal)
-        .max_by(|a, b| weight(a).total_cmp(&weight(b)))
-        .map(|q| q.i);
+        .filter(voice)
+        .filter(|q| {
+            let name = p.tracks[q.i].name.to_lowercase();
+            wishes.roles.contains_key(&q.i)
+                || q.role != Vocal
+                || name.split(|c: char| !c.is_alphanumeric()).any(|w| front.contains(&w))
+        })
+        .map(|q| (q.i, q.role))
+        .collect();
+    let all: Vec<_> = plans.iter().filter(voice).map(|q| (q.i, take.tracks[q.i].lufs)).collect();
+    let found = voices::sort(p, &all, &known);
+    for q in plans {
+        if let Some(role) = found.get(&q.i) {
+            (q.role, q.goal) = (*role, role.place());
+        }
+    }
+}
+fn set_tune(plans: &mut [Plan], p: &Project, take: &Take, wishes: &Wishes) {
+    let fits = |q: &Plan| {
+        // Two voices at once cannot be tuned together.
+        let t = &p.tracks[q.i];
+        matches!(q.role, Vocal | Harmony | Adlib) && voices::recorded(t) && !p.has_children(q.i)
+            && !foreign(&t.inserts, reuse::Job::Tune)
+    };
+    if !plans.iter().any(|q| fits(q)) {
+        return;
+    }
+    let key = wishes.key.or_else(|| voices::key(p, plans, take));
+    for q in plans.iter_mut().filter(|q| fits(q)) {
+        q.tune = key;
+        q.text.push(match key {
+            Some(k) => format!("autotune in {}", k.name()),
+            None => "no autotune, the key is not clear".into(),
+        });
+    }
+}
+fn set_goals(plans: &mut [Plan]) {
+    let count = |role: Role| plans.iter().filter(|q| q.role == role).count() as f32;
+    let front = plans.iter().any(|q| q.role == Vocal);
     let crowd: BTreeMap<Role, f32> = ROLES
         .iter()
         .map(|r| (*r, 7. * count(*r).max(1.).log10()))
         .collect();
     for q in plans {
         match q.role {
-            Vocal if front != Some(q.i) => q.goal -= 5.,
             Vocal | Backing => {}
             role => q.goal -= crowd[&role],
         }
-        if q.role == Lead && front.is_none() {
+        if q.role == Lead && !front {
             q.goal += 1.5;
         }
     }
@@ -707,10 +838,13 @@ fn set_pans(plans: &mut [Plan], p: &Project, take: &Take) {
         Chords => 0.22,
         Lead if front => 0.12,
         Other | Effects => 0.18,
+        Harmony => 0.35,
+        Adlib => 0.25,
         _ => 0.,
     };
     let melodic = |role: Role| matches!(role, Chords | Lead | Other);
     let partners = plans.iter().filter(|q| melodic(q.role) && free(q) && amount(q.role) > 0.).count();
+    let doubles = plans.iter().filter(|q| q.role == Harmony && free(q)).count();
     // Loud ones choose first, and each goes to the lighter side.
     let mut order: Vec<usize> = (0..plans.len()).collect();
     order.sort_by(|a, b| plans[*b].goal.total_cmp(&plans[*a].goal));
@@ -719,7 +853,8 @@ fn set_pans(plans: &mut [Plan], p: &Project, take: &Take) {
         let (role, goal) = (plans[k].role, plans[k].goal);
         let far = amount(role);
         // A single chord part has nothing to balance it on the other side.
-        if far == 0. || !free(&plans[k]) || melodic(role) && partners < 2 {
+        let alone = melodic(role) && partners < 2 || role == Harmony && doubles < 2;
+        if far == 0. || !free(&plans[k]) || alone {
             continue;
         }
         let side = if lean > 0. { -1. } else { 1. };
@@ -779,7 +914,7 @@ fn set_tone(plans: &mut [Plan], take: &Take) {
                 text.push(format!("low cut at {}", hertz(low)));
             }
         }
-        let heavy = matches!(role, Chords | Other | Lead | Backing | Vocal);
+        let heavy = matches!(role, Chords | Other | Lead | Backing | Vocal | Harmony | Adlib);
         if mud > 1. && heavy && bands[k][thick] > sum[thick] - 7. {
             let cut = (mud * 0.6).clamp(1., 3.) * if role == Vocal { 0.6 } else { 1. };
             bell(&mut v, 2, 0., center(thick), -cut, 1.);
@@ -801,7 +936,7 @@ fn set_tone(plans: &mut [Plan], take: &Take) {
             }
         }
         if let Some((i, lead)) = front.filter(|f| f.0 != plans[k].i) {
-            let cover = matches!(role, Chords | Other | Backing | Lead | Percussion);
+            let cover = matches!(role, Chords | Other | Backing | Lead | Percussion | Harmony);
             let over = |b: usize| (bands[k][b] - lead[b] + 4.).min(12.);
             let worst = (17..25)
                 .filter(|&b| lead[b] > near(&lead, 300., 4000.) - 12.)
@@ -819,7 +954,7 @@ fn set_tone(plans: &mut [Plan], take: &Take) {
         }
         let edge = near(&s.bands, 2500., 4000.)
             - decibels((power(near(&s.bands, 1000., 1600.)) + power(near(&s.bands, 6300., 8000.))) * 0.5);
-        if matches!(role, Vocal | Lead | Snare | Hats | Percussion) && edge > 4. {
+        if matches!(role, Vocal | Harmony | Adlib | Lead | Snare | Hats | Percussion) && edge > 4. {
             let cut = (1. + (edge - 4.) * 0.4).min(3.);
             bell(&mut v, 5, 0., 3200., -cut, 1.2);
             text.push(format!("{cut:.1} dB less at 3.2 kHz, it was harsh"));
@@ -847,10 +982,17 @@ fn set_dynamics(plans: &mut [Plan], p: &Project, take: &Take) {
         .filter(|q| q.role == Kick)
         .max_by(|a, b| a.goal.total_cmp(&b.goal))
         .map(|q| q.i);
+    let sung = |q: &&Plan| take.tracks[q.i].active * take.tracks[q.i].seconds;
+    let voice = plans
+        .iter()
+        .filter(|q| q.role == Vocal)
+        .max_by(|a, b| sung(a).total_cmp(&sung(b)))
+        .map(|q| q.i);
     for q in plans {
         let s = &take.tracks[q.i];
         // How far the peaks stand out, and how uneven the loudness is.
         let (kind, cut) = match q.role {
+            Harmony | Adlib => (Kind::Opto, 2.5 + (s.range - 3.).max(0.) * 0.5),
             Vocal => (Kind::Opto, 1.5 + (s.range - 3.).max(0.) * 0.5 + (s.crest - 14.).max(0.) * 0.4),
             Bass => (Kind::Compressor, (s.range - 2.).max(0.) * 0.7 + (s.crest - 10.).max(0.) * 0.6),
             Lead => (Kind::Compressor, (s.range - 7.).max(0.) * 0.4 + (s.crest - 16.).max(0.) * 0.5),
@@ -860,27 +1002,43 @@ fn set_dynamics(plans: &mut [Plan], p: &Project, take: &Take) {
             Chords => (Kind::Glue, (s.crest - 14.).max(0.) * 0.4),
             _ => (Kind::Glue, 0.),
         };
-        let taken = p.tracks[q.i].inserts.iter().any(|x| {
-            use Kind::*;
-            x.enabled && x.native().is_some_and(|k| matches!(k, Compressor | Opto | Fet | Glue))
-        });
+        let slots = &p.tracks[q.i].inserts;
+        let own = theirs(slots, reuse::Job::Level);
+        let kind = own.and_then(|k| slots[k].native()).unwrap_or(kind);
+        let taken = own.is_none()
+            && (foreign(slots, reuse::Job::Level)
+                || slots.iter().any(|x| {
+                    x.enabled && x.native().and_then(reuse::job) == Some(reuse::Job::Level)
+                }));
         if cut > 1. && !taken {
-            let cut = cut.min(if q.role == Vocal { 6. } else { 4. });
+            let cut = cut.min(if matches!(q.role, Vocal | Harmony | Adlib) { 6. } else { 4. });
             q.squeeze = Some((kind, cut));
             q.text.push(format!("evened out by about {cut:.0} dB"));
         }
-        if q.role == Vocal && s.sharp > s.usual - 17. {
+        if matches!(q.role, Vocal | Harmony | Adlib) && s.sharp > s.usual - 17. && !foreign(slots, reuse::Job::Sibilance) {
             q.soften = true;
             q.text.push("softer S sounds".into());
         }
-        let Some(d) = drum.filter(|_| q.role == Bass) else {
+        // The bass makes way for the kick, a finished beat for the voice.
+        let front = match q.role {
+            Bass => drum,
+            Backing => voice,
+            _ => None,
+        };
+        let Some(d) = front else {
             continue;
         };
+        let depth = if q.role == Bass { 4. } else { 2. };
         // A sidechain that is already there has its reasons.
         let keyed = p.tracks.iter().any(|t| t.routing.sends.iter().any(|e| e.0 == q.i && e.2));
-        if !keyed && take.tracks[d].hits > 0.2 && p.clone().route(d, q.i, 3) {
-            q.duck = Some((d, 4.));
-            q.text.push(format!("steps back 4 dB under {}", p.tracks[d].name));
+        // One compressor of the user does one of the two jobs, and never gets company.
+        let free = match own {
+            Some(k) => q.squeeze.is_none() && slots[k].native() == Some(Kind::Compressor),
+            None => !taken,
+        };
+        if free && !keyed && (q.role == Backing || take.tracks[d].hits > 0.2) && p.clone().route(d, q.i, 3) {
+            q.duck = Some((d, depth));
+            q.text.push(format!("steps back {depth:.0} dB under {}", p.tracks[d].name));
         }
     }
 }
@@ -888,22 +1046,26 @@ fn set_space(plans: &mut [Plan], p: &Project) {
     let front = plans.iter().any(|q| q.role == Vocal);
     for q in plans {
         let t = &p.tracks[q.i];
-        if wet(t) {
+        if wet(t) || returns::wet(p, q.i) {
             continue;
         }
         // Kind of room, seconds and amount.
         q.room = match q.role {
             Vocal => Some([2., 1.5, 0.13]),
+            Harmony => Some([2., 1.8, 0.18]),
+            Adlib => Some([2., 2.2, 0.2]),
             Snare => Some([0., 0.7, 0.1]),
             Percussion => Some([0., 0.8, 0.09]),
             Lead => Some([2., 1.8, 0.13]),
             Chords => Some([3., 2.2, 0.12]),
             _ => None,
         };
-        let echoes = t.echo > 0.
-            || t.inserts.iter().any(|s| s.enabled && s.native() == Some(Kind::Delay));
+        let echoes = t.echo > 0. || foreign(&t.inserts, reuse::Job::Echo);
         if !echoes && (q.role == Vocal || q.role == Lead && !front) {
             q.echo = 0.08;
+        }
+        if !echoes && q.role == Adlib {
+            q.echo = 0.14;
         }
         if let Some([_, _, amount]) = q.room {
             q.text.push(format!(
@@ -923,6 +1085,11 @@ fn edit(q: &Plan, plans: &[Plan], p: &Project, take: &Take) -> Edit {
     let trim = if trim.abs() < 0.05 { 0. } else { trim };
     let change = moved + trim + q.tone;
     let s = &take.tracks[q.i];
+    // A compressor in front of the trim hears the level without it.
+    let set = q.set(t);
+    let tone = theirs(&t.inserts, reuse::Job::Tone).filter(|&k| !stirred(&t.inserts, k + 1, &set));
+    let first = set.iter().min().is_some_and(|&c| tone.is_none_or(|k| k > c));
+    let change = if first { change - trim } else { change };
     let hot = s.usual + change;
 
     let mut slots = vec![];
@@ -932,6 +1099,11 @@ fn edit(q: &Plan, plans: &[Plan], p: &Project, take: &Take) -> Edit {
         Some(pan) => format!("{MIX}{DOT}pan {pan:.3}"),
         None => MIX.into(),
     };
+    if let Some(key) = q.tune {
+        let mut set = key.set();
+        set.push((native::tune::RETUNE, if q.role == Vocal { 25. } else { 15. }));
+        slots.push(slot(Kind::Tune, MIX, &set));
+    }
     if v != Kind::Eq.values(&[]) || q.pan.is_some() {
         slots.push(finished(Kind::Eq, &mark, &v));
     }
@@ -946,6 +1118,11 @@ fn edit(q: &Plan, plans: &[Plan], p: &Project, take: &Take) -> Edit {
         }
         Some((Kind::Glue, cut)) => {
             slots.push(slot(Kind::Glue, MIX, &[(0, hot - cut * 2.), (2, 5.), (3, 4.)]));
+        }
+        // Its threshold is fixed, so the input decides and the output takes it back.
+        Some((Kind::Fet, cut)) => {
+            let push = (cut / 0.75 - 18. - hot).clamp(-12., 36.);
+            slots.push(slot(Kind::Fet, MIX, &[(0, push), (1, -push), (2, 0.8), (3, 200.)]));
         }
         Some((_, cut)) => {
             let [ratio, attack, release] = match q.role {
@@ -965,25 +1142,37 @@ fn edit(q: &Plan, plans: &[Plan], p: &Project, take: &Take) -> Edit {
             if o.fixed { 0. } else { o.gain + o.tone - o.squeeze.map_or(0., |s| s.1) }
         });
         let threshold = take.tracks[d].usual + shift - depth / 0.75;
-        let release = (7000. / p.bpm).clamp(50., 130.);
-        let set = [(0, threshold), (1, 4.), (2, 3.), (3, release), (6, 1.)];
+        let beat = (7000. / p.bpm).clamp(50., 130.);
+        // Under a voice it has to be smooth enough not to be noticed.
+        let [attack, release] = if q.role == Bass { [3., beat] } else { [20., 220.] };
+        let set = [(0, threshold), (1, 4.), (2, attack), (3, release), (6, 1.)];
         let mark = format!("{MIX}{DOT}key {}", p.tracks[d].name);
         slots.push(slot(Kind::Compressor, &mark, &set));
     }
-    if q.echo > 0. {
+    let has = |j| theirs(&t.inserts, j).is_some();
+    let sung = matches!(q.role, Vocal | Harmony | Adlib);
+    let mut sends = vec![];
+    if q.echo > 0. && !has(reuse::Job::Echo) {
+        sends.push((2, q.echo));
+    } else if q.echo > 0. {
         let set = [(0, 7.), (1, 0.25), (3, 350.), (4, 4500.), (6, q.echo), (15, 0.6)];
         slots.push(slot(Kind::Delay, MIX, &set));
     }
-    if let Some([mode, decay, amount]) = q.room {
+    if let Some([_, _, amount]) = q.room.filter(|_| !has(reuse::Job::Room)) {
+        sends.push((if sung { 0 } else { 1 }, amount));
+    } else if let Some([mode, decay, amount]) = q.room {
         let set = [(7, mode), (0, 0.6), (1, decay), (2, 20.), (3, 7500.), (4, 260.), (6, amount)];
         slots.push(slot(Kind::Reverb, MIX, &set));
     }
     Edit {
         track: q.i,
         level,
+        moved: if q.behind { 0. } else { moved },
         pan: q.pan.unwrap_or(t.pan),
         slots,
         key: q.duck.map(|d| d.0),
+        sends,
+        made: None,
     }
 }
 
@@ -1007,16 +1196,54 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
     }
     job.say("Loading instruments and effects");
     job.at(0.)?;
-    let mut work = offline(&song, hz)?;
+    let mut work = song.clone();
+    let off = outside::wake(&mut work);
+    let mut work = offline(&work, hz)?;
+    for (i, k) in off {
+        if let Some(t) = work.tracks.get_mut(i) {
+            t.inserts[k].enabled = false;
+        }
+    }
     work.bus.bypass = true;
     job.say("Measuring every track");
-    const PASSES: f32 = 4.;
-    let pass = |n: usize| [(n as f32 + 0.03) / PASSES, (n + 1) as f32 / PASSES];
-    let take = listen(&work, hz, &parts, job, pass(0))?;
-    if take.mix.silent() {
+    // Compressors that may get new settings are measured without their old ones.
+    let mut rest = vec![];
+    for i in (0..song.tracks.len()).filter(|i| !wishes.skip.contains(i) && !wishes.keep_tone) {
+        let slots = &song.tracks[i].inserts;
+        if matches!(kinds[i], Unit::Alone | Unit::Whole) && !song.tracks[i].bypass {
+            // Echoes and rooms blur who sings when, so they stay out as well.
+            let own = [reuse::Job::Level, reuse::Job::Sibilance, reuse::Job::Room, reuse::Job::Echo]
+                .map(|j| theirs(slots, j));
+            rest.extend(own.into_iter().flatten().filter(|&k| slots[k].enabled).map(|k| (i, k)));
+        }
+    }
+    let extra = !rest.is_empty() as usize;
+    let passes = 4. + extra as f32;
+    let pass = |n: usize| [(n as f32 + 0.03) / passes, (n + 1) as f32 / passes];
+    let now = listen(&work, hz, &parts, job, pass(0))?;
+    if now.mix.silent() {
         return Err(EMPTY.into());
     }
+    let mut take = now.clone();
+    if extra > 0 {
+        for &(i, k) in &rest {
+            work.tracks[i].inserts[k].enabled = false;
+        }
+        take = listen(&work, hz, &parts, job, pass(1))?;
+    }
     let mut plans = plan(&song, &take, &kinds, wishes);
+    for &(i, k) in &rest {
+        // Whatever gets no new settings goes on as it was.
+        if !plans.iter().any(|q| q.i == i && q.set(&song.tracks[i]).contains(&k)) {
+            work.tracks[i].inserts[k].enabled = true;
+        }
+    }
+    for i in 0..song.tracks.len() {
+        let same = |r: &&(usize, usize)| r.0 == i && !work.tracks[i].inserts[r.1].enabled;
+        if !rest.iter().any(|r| same(&r)) {
+            take.tracks[i] = now.tracks[i].clone();
+        }
+    }
     if plans.is_empty() {
         return Err("Every track is a folder or a return. There is nothing to balance.".into());
     }
@@ -1047,7 +1274,7 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
         for e in edits(&plans) {
             e.apply(&mut trial);
         }
-        last = listen(&trial, hz, &parts, job, pass(round))?;
+        last = listen(&trial, hz, &parts, job, pass(round + extra))?;
         let off = plans
             .iter()
             .filter(|q| !q.fixed)
@@ -1075,13 +1302,20 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
         round += 1;
     }
     let mut edits = edits(&plans);
+    {
+        let mut trial = work.clone();
+        for e in &mut edits {
+            e.apply(&mut trial);
+            e.made = Some(outside::made(&trial.tracks[e.track].inserts));
+        }
+    }
     let mut rows = vec![];
     for (i, t) in song.tracks.iter().enumerate() {
         let mut row = Row {
             track: i,
             name: t.name.clone(),
             role: Other,
-            before: take.tracks[i].lufs,
+            before: now.tracks[i].lufs,
             after: last.tracks[i].lufs,
             text: String::new(),
             idle: true,
@@ -1094,10 +1328,11 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
             } else {
                 let e = edits.iter().find(|e| e.track == i).unwrap();
                 let fader = 20. * (e.level / t.level.max(1e-6)).log10();
-                let behind = e.slots.first().map_or(0., |s| match s.native() {
-                    Some(Kind::Eq) => Kind::Eq.values(&s.data)[28],
-                    _ => 0.,
-                });
+                let behind = e
+                    .slots
+                    .iter()
+                    .find(|s| s.native() == Some(Kind::Eq))
+                    .map_or(0., |s| Kind::Eq.values(&s.data)[28]);
                 let mut words = vec![];
                 if fader.abs() >= 0.05 {
                     words.push(format!("Fader {fader:+.1} dB"));
@@ -1106,6 +1341,14 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
                     words.push(format!("{behind:+.1} dB after the effects"));
                 }
                 words.extend(q.text.iter().cloned());
+                let had: Vec<&str> = (e.slots.iter())
+                    .filter(|s| s.native() != Some(Kind::Eq) || s.data != Kind::Eq.insert().data)
+                    .filter_map(|s| theirs(&t.inserts, reuse::job(s.native()?)?))
+                    .map(|k| t.inserts[k].name.as_str())
+                    .collect();
+                if !had.is_empty() {
+                    words.push(format!("set on your own {}", had.join(" and ")));
+                }
                 if words.is_empty() {
                     words.push("Already fits".into());
                 }
@@ -1114,12 +1357,14 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
             };
         } else if kinds[i] == Unit::Inside {
             continue;
+        } else if returns::is(&p.tracks[i]) {
+            row.text = "Shared by the whole song".into();
         } else if !heard(&song, i) {
             row.text = "Muted".into();
         } else if kinds[i] == Unit::Group {
             row.text = "Only collects other tracks, stays as it is".into();
             if p.tracks[i].inserts.iter().any(|s| ours(s, MIX)) {
-                edits.push(Edit { track: i, level: t.level, pan: t.pan, slots: vec![], key: None });
+                edits.push(Edit { track: i, level: t.level, pan: t.pan, moved: 0., slots: vec![], key: None, sends: vec![], made: None });
             }
         } else {
             row.text = "Does not play, stays as it is".into();
@@ -1136,11 +1381,12 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
     job.at(1.)?;
     Ok(Outcome {
         part: main,
-        before: [take.mix.lufs, take.mix.peak],
+        before: [now.mix.lufs, now.mix.peak],
         after: [last.mix.lufs, last.mix.peak],
         rows,
         edits,
         master: None,
+        made: vec![],
         lines: vec![],
         warn,
     })
@@ -1219,7 +1465,7 @@ fn rig(p: &Project, sound: &Arc<Vec<Frame>>, hz: u32, from: f32, slots: Vec<Inse
     let mut q = Project::blank();
     (q.bpm, q.bars, q.master) = (p.bpm, p.bars, 1.);
     q.bus = p.bus.clone();
-    place(&mut q.bus.inserts, slots);
+    place(&mut q.bus.inserts, slots, 0., None);
     q.tracks = vec![t];
     q
 }
@@ -1252,14 +1498,20 @@ fn master(
 ) -> Result<Outcome> {
     let style = &STYLES[wishes.style.min(STYLES.len() - 1)];
     let mut song = p.clone();
-    song.bus.inserts.retain(|s| !ours(s, MASTER));
+    take_back(&mut song.bus.inserts, MASTER);
     if song.bus.bypass {
         return Err("The effects of the master are switched off. Turn on FX there first.".into());
     }
     let part = part(&song, seconds).ok_or(EMPTY)?;
     job.say("Loading instruments and effects");
     job.at(0.)?;
-    let mut work = offline(&song, hz)?;
+    let mut work = song.clone();
+    let off = outside::wake(&mut work);
+    let mut work = offline(&work, hz)?;
+    for (i, k) in off {
+        let t = if i < work.tracks.len() { &mut work.tracks[i] } else { &mut work.bus };
+        t.inserts[k].enabled = false;
+    }
     let bypass = std::mem::replace(&mut work.bus.bypass, true);
     job.say("Listening to the mix");
     // The tracks are rendered once. After that only the master runs again.
@@ -1285,16 +1537,35 @@ fn master(
     };
     work.bus.bypass = bypass;
     let runs = std::cell::Cell::new(0);
+    // What gets new settings further down is heard without its old ones until then.
+    let mut rest = work.clone();
+    let mut kinds = vec![reuse::Job::Level, reuse::Job::Stereo, reuse::Job::Limit, reuse::Job::Bands];
+    match style.name {
+        "Soft" => kinds.push(reuse::Job::Tape),
+        "Loud" => kinds.push(reuse::Job::Clip),
+        _ => {}
+    }
+    let own: Vec<_> = kinds.iter().filter_map(|j| theirs(&work.bus.inserts, *j)).collect();
+    let own: Vec<_> = own.into_iter().filter(|&k| work.bus.inserts[k].enabled).collect();
+    for &k in &own {
+        rest.bus.inserts[k].enabled = false;
+    }
+    let rest = std::cell::RefCell::new(rest);
     let hear = |slots: Vec<Insert>| -> Result<Reading> {
         runs.set(runs.get() + 1);
-        job.at(0.7 + 0.3 * (runs.get() as f32 / 9.))?;
-        Ok(polish(&rig(&work, &sound, hz, part.0, slots), hz, part))
+        job.at(0.7 + 0.3 * (runs.get() as f32 / 11.).min(1.))?;
+        Ok(polish(&rig(&rest.borrow(), &sound, hz, part.0, slots), hz, part))
     };
     job.say("Shaping the tone");
     let base = hear(vec![])?;
     if base.silent() {
         return Err(EMPTY.into());
     }
+    let before = if own.is_empty() {
+        base.clone()
+    } else {
+        polish(&rig(&work, &sound, hz, part.0, vec![]), hz, part)
+    };
     let mut lines = vec![];
 
     // Broad moves only, half of the way to the usual balance.
@@ -1335,11 +1606,73 @@ fn master(
     });
     let mut chain = vec![finished(Kind::Eq, MASTER, &v)];
 
+    // Each part of the spectrum is held on its own, so a boomy note does not pull the
+    // whole song down.
+    if !foreign(&song.bus.inserts, reuse::Job::Bands) {
+        let first = hear(chain.clone())?;
+        let all: f64 = first.bands.iter().map(|b| power(*b)).sum();
+        let mut set = vec![(0, 140.), (1, 4200.), (multi::LIFT, 0.), (multi::CEILING, 0.)];
+        for (b, (lo, hi)) in [(0., 140.), (140., 4200.), (4200., 30000.)].into_iter().enumerate() {
+            let part: f64 = (0..BANDS)
+                .filter(|k| (lo..hi).contains(&center(*k)))
+                .map(|k| power(first.bands[k]))
+                .sum();
+            let share = decibels(part / all.max(1e-12)).max(-40.);
+            let at = multi::band(b);
+            let [attack, release] = [[30., 180.], [18., 130.], [6., 80.]][b];
+            set.extend([
+                (at + multi::THRESHOLD, first.usual + share - 2.),
+                (at + multi::RATIO, 1.7),
+                (at + multi::ATTACK, attack),
+                (at + multi::RELEASE, release),
+            ]);
+        }
+        chain.push(slot(Kind::Multi, MASTER, &set));
+        lines.push("Multiband: lows, mids and highs are held on their own".into());
+    }
     let shaped = hear(chain.clone())?;
     if shaped.crest > 9. {
-        let set = [(0, shaped.usual - style.glue * 2.), (2, 5.), (3, 4.), (5, 90.)];
-        chain.push(slot(Kind::Glue, MASTER, &set));
-        lines.push(format!("Glue: about {:.0} dB on the loud moments", style.glue.max(1.)));
+        let slots = &song.bus.inserts;
+        let there = theirs(slots, reuse::Job::Level);
+        let own = there.and_then(|k| slots[k].native());
+        let cut = style.glue.max(1.);
+        let hot = shaped.usual;
+        let push = (cut / 0.75 - 18. - hot).clamp(-12., 36.);
+        let taken = there.is_none()
+            && (foreign(slots, reuse::Job::Level)
+                || slots.iter().any(|s| {
+                    s.enabled && s.native().and_then(reuse::job) == Some(reuse::Job::Level)
+                }));
+        match own {
+            _ if taken => {}
+            Some(Kind::Compressor) => chain.push(slot(
+                Kind::Compressor,
+                MASTER,
+                &[(0, hot - cut * 2.), (1, 2.), (2, 30.), (3, 200.)],
+            )),
+            Some(Kind::Opto) => chain.push(slot(
+                Kind::Opto,
+                MASTER,
+                &[(0, (-4. - (hot - cut * 1.5 - 2.)) / 38.), (1, 0.)],
+            )),
+            Some(Kind::Fet) => chain.push(slot(
+                Kind::Fet,
+                MASTER,
+                &[(0, push), (1, -push), (2, 0.8), (3, 400.)],
+            )),
+            _ => chain.push(slot(
+                Kind::Glue,
+                MASTER,
+                &[(0, hot - style.glue * 2.), (2, 5.), (3, 4.), (5, 90.)],
+            )),
+        }
+        lines.push(if taken {
+            "Glue: your own compressors stay as they are".into()
+        } else {
+            format!("Glue: about {cut:.0} dB on the loud moments")
+        });
+    } else if let Some(k) = theirs(&work.bus.inserts, reuse::Job::Level) {
+        rest.borrow_mut().bus.inserts[k].enabled = work.bus.inserts[k].enabled;
     }
     if style.name == "Soft" {
         // The drive follows the level, so that the color is the same for every song.
@@ -1398,6 +1731,13 @@ fn master(
     let (_, done, push, ceiling) = best.unwrap();
     chain.push(slot(Kind::Limiter, MASTER, &[(0, push), (1, ceiling), (2, 110.)]));
     lines.push(format!("Limiter: {push:+.1} dB of gain, ceiling {ceiling:.1} dB"));
+    let had: Vec<&str> = (chain.iter())
+        .filter_map(|s| theirs(&song.bus.inserts, reuse::job(s.native()?)?))
+        .map(|k| song.bus.inserts[k].name.as_str())
+        .collect();
+    if !had.is_empty() {
+        lines.push(format!("Set on your own {}", had.join(", ")));
+    }
     if song.master != 1. {
         lines.push("Master fader: moved to 0 dB, the limiter sets the level now".into());
     }
@@ -1413,15 +1753,21 @@ fn master(
     } else {
         None
     };
+    let made = {
+        let mut slots = work.bus.inserts.clone();
+        place(&mut slots, chain.clone(), 0., None);
+        outside::made(&slots)
+    };
     job.at(1.)?;
     let shown = 20. * song.master.max(1e-6).log10();
     Ok(Outcome {
         part,
-        before: [base.lufs + shown, base.peak + shown],
+        before: [before.lufs + shown, before.peak + shown],
         after: [done.lufs, done.peak],
         rows: vec![],
         edits: vec![],
         master: Some(chain),
+        made,
         lines,
         warn,
     })
@@ -1432,8 +1778,8 @@ impl Outcome {
             e.apply(p);
         }
         if let Some(slots) = &self.master {
-            p.bus.inserts.retain(|s| !ours(s, MASTER));
-            place(&mut p.bus.inserts, slots.clone());
+            take_back(&mut p.bus.inserts, MASTER);
+            place(&mut p.bus.inserts, slots.clone(), 0., Some(&self.made));
             p.master = 1.;
         }
     }
@@ -1518,6 +1864,11 @@ mod checks {
             ("Rise", Some(Effects)),
             ("Instrumental", Some(Backing)),
             ("Take 01", None),
+            ("Ad-libs 2", Some(Adlib)),
+            ("Voz dobra L", Some(Harmony)),
+            ("Backing Vocals", Some(Harmony)),
+            ("Double Bass", Some(Bass)),
+            ("Dark trap beat piano 140", Some(Backing)),
         ] {
             assert_eq!(by_name(name), role, "{name}");
         }
@@ -1668,7 +2019,7 @@ mod checks {
         // An automated fader, effects switched off and a compressor of the user.
         p.tracks[0].native.lanes.push(("Volume".into(), 0., 2., vec![[0., 0.4], [128., 0.4]]));
         p.tracks[1].bypass = true;
-        p.tracks[5].inserts.push(Kind::Fet.insert());
+        p.tracks[5].inserts.push(Kind::Drive.insert());
         // The hats only play in the last bar, far from the part that is measured.
         p.bars = 40;
         p.tracks[2].clips = vec![Clip::new(39. * 16., 16., 0)];
@@ -1714,6 +2065,301 @@ mod checks {
         for p in [Project::blank(), quiet, muted] {
             assert_eq!(mix(&p, &wishes, HZ, 5., &job).err().unwrap(), EMPTY);
             assert_eq!(master(&p, &wishes, HZ, 5., &job).err().unwrap(), EMPTY);
+        }
+    }
+
+    #[test]
+    fn auto_mix_sets_the_effects_that_are_there() {
+        let mut p = Project::arrangement();
+        let at = |p: &Project, name: &str| p.tracks.iter().position(|t| t.name == name).unwrap();
+        let bass = at(&p, "Sub Bass");
+        // An equalizer with a move of the user, and one of everything else, on every track.
+        let mut v = Kind::Eq.values(&[]);
+        bell(&mut v, 2, 0., 700., 4., 2.);
+        let mine = finished(Kind::Eq, "Rustle", &v);
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            let press = [Kind::Compressor, Kind::Opto, Kind::Fet, Kind::Glue][i % 4];
+            let press = if i == bass { Kind::Compressor } else { press };
+            t.inserts = vec![mine.clone(), press.insert(), Kind::Deess.insert()];
+            t.inserts.extend([Kind::Delay.insert(), Kind::Reverb.insert()]);
+        }
+        let (wishes, job) = (Wishes::default(), Job::default());
+        let out = mix(&p, &wishes, HZ, 8., &job).unwrap();
+        show(&out);
+        let mut done = p.clone();
+        out.apply(&mut done, &BTreeSet::new());
+        let kinds = |t: &Track| t.inserts.iter().map(|s| s.native()).collect::<Vec<_>>();
+        let data = |p: &Project| -> Vec<_> {
+            let all = p.tracks.iter().flat_map(|t| &t.inserts);
+            all.map(|s| (s.data.clone(), s.vendor.clone(), s.enabled, s.wet)).collect()
+        };
+        for (a, b) in p.tracks.iter().zip(&done.tracks) {
+            assert_eq!(kinds(a), kinds(b), "{}", a.name);
+            // The band of the user is still there.
+            let v = Kind::Eq.values(&b.inserts[0].data);
+            assert!((0..eq::BANDS).any(|k| v[eq::core(k)..][..4] == [0., 700., 4., 2.]));
+        }
+        let set = done.tracks.iter().flat_map(|t| &t.inserts).filter(|s| ours(s, MIX)).count();
+        println!("{set} effects set");
+        assert!(set > p.tracks.len());
+        assert!((out.after[1] - HEADROOM).abs() < 0.7);
+        let mut work = offline(&done, HZ).unwrap();
+        work.bus.bypass = true;
+        let real = listen(&work, HZ, &[out.part], &job, [0., 1.]).unwrap();
+        for r in out.rows.iter().filter(|r| !real.tracks[r.track].silent()) {
+            let lufs = real.tracks[r.track].lufs;
+            assert!((lufs - r.after).abs() < 1., "{} {lufs} {}", r.name, r.after);
+        }
+        // Saved and taken back: everything as the user had it.
+        let file = std::env::temp_dir().join(format!("rustle-reuse-{}.rustle", std::process::id()));
+        done.save(&file).unwrap();
+        let mut back = Project::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        (0..back.tracks.len()).for_each(|i| strip(&mut back, i));
+        assert!(data(&back) == data(&p));
+        // Settings changed by hand after a run are not thrown away.
+        let t = &mut done.tracks[bass];
+        let mut v = Kind::Eq.values(&t.inserts[0].data);
+        v[28] = 1.25;
+        t.inserts[0].data = native::encode(&v);
+        strip(&mut done, bass);
+        assert_eq!(Kind::Eq.values(&done.tracks[bass].inserts[0].data), v);
+
+        // The same for the master, where the limiter ends up last.
+        let all = [Kind::Limiter, Kind::Eq, Kind::Compressor, Kind::Width, Kind::Tape, Kind::Clip, Kind::Multi];
+        p.bus.inserts = all.map(Kind::insert).to_vec();
+        let old = p.bus.inserts.clone();
+        for style in 0..STYLES.len() {
+            let wishes = Wishes { style, ..Default::default() };
+            let out = master(&p, &wishes, HZ, 8., &job).unwrap();
+            show(&out);
+            out.apply(&mut p, &BTreeSet::new());
+            assert_eq!(p.bus.inserts.len(), all.len());
+            assert_eq!(p.bus.inserts.last().unwrap().native(), Some(Kind::Limiter));
+            let real = output(&p, out.part);
+            assert!((real.lufs - out.after[0]).abs() < 0.5 && real.peak <= CEILING + 0.1);
+        }
+        take_back(&mut p.bus.inserts, MASTER);
+        for s in &old {
+            assert!(p.bus.inserts.iter().any(|t| t.data == s.data && t.path == s.path));
+        }
+    }
+
+    // Something like singing: a sawtooth with open and closed vowels and an S now and then.
+    fn sung(seconds: f32, words: &[(f32, f32, f32)]) -> Vec<Frame> {
+        let hz = 24000.;
+        let (mut phase, mut low, mut seed) = (0f32, 0f32, 7u32);
+        (0..(seconds * hz) as usize)
+            .map(|i| {
+                let x = i as f32 / hz;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 16) as f32 / 32768. - 1.;
+                let Some(w) = words.iter().find(|w| x >= w.0 && x < w.0 + w.1) else {
+                    return [0.; 2];
+                };
+                let u = (x - w.0) / w.1;
+                phase = (phase + 440. * 2f32.powf((w.2 - 69.) / 12.) / hz).fract();
+                low += 0.25 * (phase * 2. - 1. - low);
+                let open = (u * std::f32::consts::PI).sin().sqrt();
+                let s = if x - w.0 < 0.07 { noise * 0.25 } else { 0. };
+                [low * open * 0.4 + s; 2]
+            })
+            .collect()
+    }
+    fn song(up: f32) -> Project {
+        // Verses with words of different lengths, in A minor when nothing is moved.
+        let tune = [57., 60., 64., 62., 60., 59., 57., 55., 57., 64., 65., 64.];
+        let gaps = [0.5, 0.3, 0.7, 0.4, 0.35, 0.6, 0.45, 0.8];
+        let (mut lead, mut guest, mut libs) = (vec![], vec![], vec![]);
+        let (mut at, mut k) = (0.3, 0);
+        while at < 31. {
+            let len = gaps[k % 8];
+            let list = if at < 20. { &mut lead } else { &mut guest };
+            list.push((at, len - 0.04, tune[k % 12] + up));
+            at += len + if k % 7 == 6 { 1.1 } else { 0. };
+            if k % 7 == 6 {
+                libs.push((at - 0.9, 0.5, 69. + up));
+            }
+            k += 1;
+        }
+        let high: Vec<_> = lead.iter().map(|w| (w.0 + 0.02, w.1, w.2 + 12.)).collect();
+        let mut p = Project::blank();
+        (p.bpm, p.bars) = (120., 16);
+        // The beat: the demo song rendered without its voices, moved to the same key.
+        let mut demo = Project::blank();
+        (demo.bpm, demo.bars) = (120., 16);
+        for (sound, name, notes) in [
+            (Sound::Kick, "k", vec![(0., 36., 2.), (4., 36., 2.), (8., 36., 2.), (12., 36., 2.)]),
+            (Sound::Keys, "c", vec![(0., 57., 8.), (0., 60., 8.), (0., 64., 8.), (8., 53., 8.), (8., 57., 8.), (8., 60., 8.)]),
+            (Sound::Hat, "h", vec![(2., 42., 1.), (6., 42., 1.), (10., 42., 1.), (14., 42., 1.)]),
+            (Sound::Bass, "b", vec![(0., 33., 6.), (8., 29., 4.), (12., 31., 4.)]),
+        ] {
+            let mut t = Track::new(sound, 0);
+            t.name = name.into();
+            t.used = true;
+            t.clips = vec![Clip::new(0., 256., 0)];
+            t.patterns = vec![(0..16)
+                .flat_map(|b| {
+                    notes.iter().map(move |n| {
+                        let up = if matches!(sound, Sound::Kick | Sound::Hat) { 0. } else { up };
+                        let mut note = Note::new(b as f32 * 16. + n.0, (n.1 + up) as u8);
+                        note.len = n.2;
+                        note
+                    })
+                })
+                .collect()];
+            demo.tracks.push(t);
+        }
+        let mut e = Engine::new(&demo.offline(24000).unwrap(), 24000);
+        let beat: Vec<Frame> = (0..24000 * 31).map(|i| e.frame(i, false)).collect();
+        for (k, x) in [beat, sung(31., &lead), sung(31., &high), sung(31., &libs), sung(31., &guest)].into_iter().enumerate() {
+            p.tracks.push(Track::sample(format!("Audio {}", k + 1), x, 24000, 120., 0.));
+        }
+        p.bars = 16;
+        p
+    }
+
+    #[test]
+    fn auto_mix_tells_voices_apart_and_tunes_them() {
+        let job = Job::default();
+        for up in [0., 3., -4.] {
+            let p = song(up);
+            let out = mix(&p, &Wishes::default(), HZ, 20., &job).unwrap();
+            show(&out);
+            let roles: Vec<_> = out.rows.iter().map(|r| r.role).collect();
+            assert_eq!(roles, [Backing, Vocal, Harmony, Adlib, Vocal]);
+            let mut done = p.clone();
+            out.apply(&mut done, &BTreeSet::new());
+            done.validate().unwrap();
+            assert!(!done.tracks[0].inserts.iter().any(|s| s.native() == Some(Kind::Tune)));
+            assert_eq!(done.tracks.len(), 7, "a vocal reverb and an echo");
+            assert!(returns::is(&done.tracks[5]) && returns::is(&done.tracks[6]));
+            let reverb = |t: &Track| t.inserts.iter().any(|s| s.native() == Some(Kind::Reverb));
+            assert!(!done.tracks[..5].iter().any(reverb));
+            assert!(done.tracks[0].inserts.iter().any(follows), "the beat steps back");
+            // Twice gives the same tracks, and taking it back leaves no sends.
+            let again = mix(&done, &Wishes::default(), HZ, 20., &job).unwrap();
+            let mut twice = done.clone();
+            again.apply(&mut twice, &BTreeSet::new());
+            for (a, b) in done.tracks.iter().zip(&twice.tracks) {
+                assert_eq!((a.inserts.len(), a.routing.sends.len()), (b.inserts.len(), b.routing.sends.len()));
+            }
+            assert_eq!(twice.tracks.len(), 7);
+            (0..7).for_each(|i| strip(&mut twice, i));
+            assert!(twice.tracks.iter().all(|t| t.routing.sends.is_empty()));
+            for t in &done.tracks[1..5] {
+                assert_eq!(t.inserts[0].native(), Some(Kind::Tune));
+                let v = Kind::Tune.values(&t.inserts[0].data);
+                let open: Vec<i32> = (0..12).filter(|n| native::tune::allowed(&v, *n)).collect();
+                let mut want: Vec<i32> =
+                    [0, 2, 4, 5, 7, 9, 11].iter().map(|n| (n + up as i32).rem_euclid(12)).collect();
+                want.sort();
+                assert_eq!(open, want, "{up}");
+            }
+            // An autotune that is there keeps its speed and gets the key.
+            if up == 3. {
+                let mut p = p.clone();
+                p.tracks[1].inserts.push(slot(Kind::Tune, "Rustle", &[(native::tune::RETUNE, 3.)]));
+                let wishes = Wishes { key: Some(voices::Tonality { key: 7, scale: 0 }), ..Default::default() };
+                let out = mix(&p, &wishes, HZ, 6., &job).unwrap();
+                out.apply(&mut p, &BTreeSet::new());
+                let all: Vec<_> = p.tracks[1].inserts.iter().filter(|s| s.native() == Some(Kind::Tune)).collect();
+                let v = Kind::Tune.values(&all[0].data);
+                assert_eq!((all.len(), v[native::tune::RETUNE], v[0], v[1]), (1, 3., 7., 1.));
+            }
+        }
+        for (name, key) in [
+            ("Dark beat 140bpm C#m", Some((1, 1))),
+            ("beat_Gmin_150", Some((7, 1))),
+            ("Summer Bb major", Some((10, 0))),
+            ("I am a beat", None),
+            ("Beat 140", None),
+        ] {
+            assert_eq!(voices::named(name).map(|k| (k.key, k.scale)), key, "{name}");
+        }
+    }
+
+    // With a plug-in from RUSTLE_TEST_FX on the lead voice, or on the master.
+    #[test]
+    #[ignore]
+    fn outside_plugins_get_their_settings() {
+        let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+        let fx = Insert::load(path.as_ref(), 48000, &[]).unwrap();
+        let want = outside::job(&fx).expect("known");
+        let (old, maker) = (fx.data.clone(), fx.vendor.clone());
+        let job = Job::default();
+        let mut p = song(0.);
+        let bus = want == reuse::Job::Limit;
+        let slots = |p: &Project| if bus { p.bus.inserts.clone() } else { p.tracks[1].inserts.clone() };
+        if bus { &mut p.bus } else { &mut p.tracks[1] }.inserts.push(fx);
+        let start = Instant::now();
+        let run = if bus { master } else { mix };
+        let out = run(&p, &Wishes::default(), 48000, 8., &job).unwrap();
+        println!("took {:.1?}", start.elapsed());
+        show(&out);
+        let mut done = p.clone();
+        let start = Instant::now();
+        out.apply(&mut done, &BTreeSet::new());
+        outside::tell(&p, &done);
+        println!("applied in {:.1?}", start.elapsed());
+        let same = |s: &&Insert| s.native().and_then(reuse::job).or(outside::job(s)) == Some(want);
+        let all = slots(&done);
+        assert_eq!(all.iter().filter(same).count(), 1, "{:?}", all.iter().map(|s| &s.name).collect::<Vec<_>>());
+        let own = all.iter().find(|s| s.native().is_none()).unwrap();
+        assert!(own.data != old && (ours(own, MIX) || ours(own, MASTER)));
+        {
+            let fresh = Insert::load(path.as_ref(), 48000, &old).unwrap();
+            let mut a = fresh.live.as_ref().unwrap().control.lock().unwrap();
+            let mut b = own.live.as_ref().unwrap().control.lock().unwrap();
+            let before = a.get_parameters().unwrap();
+            for (x, y) in before.iter().zip(b.get_parameters().unwrap()) {
+                if (x.value - y.value).abs() > 1e-4 {
+                    let show = |c: &mut crate::host::Control, v| c.format_parameter(y.id, v).unwrap();
+                    println!("   {}: {} -> {}", y.name, show(&mut a, x.value), show(&mut b, y.value));
+                }
+            }
+        }
+        // What the song gives with the settings loaded again is what was promised.
+        if bus {
+            let mut e = Engine::new(&done.offline(48000).unwrap(), 48000);
+            let (a, b) = (spot(&p, 48000, out.part.0), spot(&p, 48000, out.part.1));
+            let lag = e.latency as u64;
+            (a.saturating_sub(96000)..a + lag).for_each(|i| { e.frame(i, false); });
+            let real = measure(48000, &(a + lag..b + lag).map(|i| e.frame(i, false)).collect::<Vec<_>>());
+            println!("really {:.2} LUFS, {:.2} dB", real.lufs, real.peak);
+            assert!((real.lufs - out.after[0]).abs() < 0.7);
+            take_back(&mut done.bus.inserts, MASTER);
+        } else {
+            let work = offline(&done, 48000).unwrap();
+            let real = listen(&work, 48000, &[out.part], &job, [0., 1.]).unwrap();
+            println!("voice really {:.2} LUFS", real.tracks[1].lufs);
+            assert!((real.tracks[1].lufs - out.rows[1].after).abs() < 1.);
+            strip(&mut done, 1);
+        }
+        let back = slots(&done);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].data == old && back[0].vendor == maker);
+    }
+
+    #[test]
+    fn auto_mix_keeps_a_full_equalizer() {
+        let mut v = Kind::Eq.values(&[]);
+        (0..7).for_each(|b| bell(&mut v, b, if b == 0 { 3. } else { 0. }, 100. * (b + 1) as f32, 2., 1.));
+        let mut n = Kind::Eq.values(&[]);
+        bell(&mut n, 0, 3., 130., 0., 0.7);
+        bell(&mut n, 4, 0., 2000., -3., 1.);
+        let mut slots = vec![finished(Kind::Eq, "Rustle", &v)];
+        place(&mut slots, vec![finished(Kind::Eq, MIX, &n)], 0., None);
+        assert_eq!(slots.len(), 1);
+        let got = Kind::Eq.values(&slots[0].data);
+        let none = [0.; eq::BANDS];
+        bell(&mut v, 0, 3., 130., 2., 1.);
+        let mut only = Kind::Eq.values(&[]);
+        bell(&mut only, 4, 0., 2000., -3., 1.);
+        for hz in [60., 130., 500., 2000., 9000.] {
+            let want = eq::curve(&v, &none, hz, 48000.) + eq::curve(&only, &none, hz, 48000.);
+            let real = eq::curve(&got, &none, hz, 48000.);
+            assert!((want - real).abs() < 0.05, "{hz} {want} {real}");
         }
     }
 }

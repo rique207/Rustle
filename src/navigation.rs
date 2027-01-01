@@ -12,6 +12,9 @@ pub struct Navigation {
     pub grab: Option<Pos2>,
     pub drag_home: Option<(usize, usize, bool)>,
     pub gesture: Option<(usize, usize, Clip, usize)>,
+    // A slice that started in this clip, and what the Slice tool shows.
+    pub cut: Option<(usize, usize, f32)>,
+    pub knife: Option<crate::knife::Mark>,
     pub hover: f32,
     pub copy: Vec<(usize, Clip, Vec<Note>)>,
     pub dest: Option<usize>,
@@ -387,6 +390,12 @@ impl Studio {
                 return;
             }
         }
+        if copy && m.ctrl && m.alt {
+            if !self.nav.piano {
+                self.consolidate(m.shift);
+            }
+            return;
+        }
         if copy || cut {
             let mut ids = self.nav.selected.clone();
             if ids.is_empty() {
@@ -575,6 +584,29 @@ impl Studio {
         if !primary && !ui.input(|i| i.pointer.primary_released()) {
             self.nav.gesture = None;
             self.nav.grab = None;
+            self.nav.cut = None;
+        }
+        if let Some((i, j, from)) = self.nav.cut {
+            use crate::knife;
+            let c = self.p.tracks.get(i).and_then(|t| t.clips.get(j));
+            let Some(c) = c.filter(|_| !ui.input(|s| s.key_pressed(Key::Escape))) else {
+                self.nav.cut = None;
+                return;
+            };
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            let mark = if delta.x.abs() > 4. {
+                let (a, b) = knife::range(c, from, at, self.grid, m.alt);
+                knife::Mark { clip: (i, j), from: a, to: Some(b) }
+            } else {
+                knife::Mark { clip: (i, j), from: knife::place(c, from, self.grid, m.alt), to: None }
+            };
+            if primary {
+                self.nav.knife = Some(mark);
+            } else {
+                self.nav.cut = None;
+                self.slice(mark);
+            }
+            return;
         }
         if let Some((i, j, orig, action)) = &self.nav.gesture {
             if let Some(c) = self.p.tracks.get_mut(*i).and_then(|t| t.clips.get_mut(*j)) {
@@ -690,6 +722,14 @@ impl Studio {
             }
         }
         let slice = ui.input(|s| s.key_pressed(Key::Insert)) && !ui.ctx().wants_keyboard_input();
+        if self.tool == 1 {
+            if let Some(j) = j.filter(|_| !primary || press) {
+                let c = &self.p.tracks[i].clips[j];
+                let from = crate::knife::place(c, at, self.grid, m.alt);
+                self.nav.knife = Some(crate::knife::Mark { clip: (i, j), from, to: None });
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
         let erase = b.secondary_clicked() || primary && self.tool == 2;
         let paint =
             primary && (self.tool == 3 || self.tool == 0 && m.shift && self.nav.gesture.is_none());
@@ -729,20 +769,13 @@ impl Studio {
             if self.pattern_mode {
                 self.sync = true
             }
-            if self.tool == 1 || slice {
-                let split = snap(at, self.grid);
-                let c = &mut t.clips[j];
-                if split > c.at && split < c.at + c.len {
-                    let mut b = c.clone();
-                    b.at = split;
-                    b.offset += split - c.at;
-                    b.len -= split - c.at;
-                    c.len = split - c.at;
-                    c.out = 0.;
-                    b.fade = 0.;
-                    t.clips.push(b);
-                    self.changed = true
-                }
+            if slice {
+                let from = crate::knife::place(&t.clips[j], at, self.grid, m.alt);
+                self.slice(crate::knife::Mark { clip: (i, j), from, to: None });
+            } else if self.tool == 1 {
+                // Done when the button comes up, because a drag takes a part out.
+                self.nav.cut = Some((i, j, at));
+                self.nav.grab = Some(origin);
             } else if self.tool == 6 {
                 t.clips[j].muted ^= true;
                 self.changed = true

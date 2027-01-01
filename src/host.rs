@@ -8,7 +8,8 @@ use vst3_host::AudioBuffers;
 mod editor_timer;
 pub use editor_timer::run_helper;
 mod isolated;
-use isolated::{Control, Live, Processor};
+pub use isolated::Control;
+use isolated::{Live, Processor};
 pub const N: usize = 256;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Insert {
@@ -26,6 +27,8 @@ pub struct Insert {
     pub live: Option<Arc<Live>>,
     #[serde(skip)]
     pub errors: Arc<AtomicU32>,
+    #[serde(skip)]
+    pub glide: Arc<AtomicU32>,
     #[serde(skip)]
     pub offline: Arc<std::sync::atomic::AtomicBool>,
     #[serde(skip)]
@@ -60,8 +63,25 @@ impl Insert {
     pub fn loaded(&self) -> bool {
         self.live.is_some() || self.native().is_some()
     }
+    // The automation of the mix knob, or where the knob is.
+    pub fn mix(&self, pos: f32) -> f32 {
+        let lane = self.curves.iter().find(|l| l.0 == crate::automation::MIX && !l.2.is_empty());
+        let Some((_, _, points)) = lane.filter(|l| !crate::project::outside_clip(&l.2, pos)) else {
+            return self.wet;
+        };
+        let k = points.partition_point(|p| p[0] <= pos);
+        let a = points[k.saturating_sub(1)];
+        let b = points[k.min(points.len() - 1)];
+        let u = if a[0] >= b[0] { 0. } else { (pos - a[0]) / (b[0] - a[0]) };
+        (a[1] + (b[1] - a[1]) * u).clamp(0., 1.)
+    }
+    // Nothing of this effect can be heard anywhere in the song.
+    pub fn idle(&self) -> bool {
+        let moves = || self.curves.iter().any(|l| l.0 == crate::automation::MIX && l.2.iter().any(|p| p[1] > 0.));
+        !self.enabled || self.wet <= 0. && !moves()
+    }
     pub fn lag(&self, hz: u32) -> usize {
-        if !self.enabled || self.wet <= 0. {
+        if self.idle() {
             0
         } else if let Some(kind) = self.native() {
             kind.latency(hz)
@@ -161,6 +181,7 @@ impl Insert {
             name,
             vendor,
             wet: 1.,
+            glide: Arc::default(),
             enabled: true,
             offline: live.offline.clone(),
             live: Some(live),
@@ -200,7 +221,7 @@ impl Insert {
         Ok(())
     }
     pub fn process(&self, frames: &mut [Frame; N], buf: &mut AudioBuffers, pos: f32) {
-        if self.offline.load(Relaxed) || !self.enabled || self.wet == 0. {
+        if self.offline.load(Relaxed) || self.idle() {
             return;
         }
         let Some(live) = &self.live else { return };
@@ -220,11 +241,18 @@ impl Insert {
             self.errors.fetch_add(1, Relaxed);
             return;
         }
+        // Every block glides on from the last one. Zero stands for no block yet.
+        let to = self.mix(pos);
+        let from = match self.glide.swap(to.to_bits() + 1, Relaxed) {
+            0 => to,
+            v => f32::from_bits(v - 1),
+        };
         for i in 0..N {
+            let wet = from + (to - from) * (i + 1) as f32 / N as f32;
             for k in 0..2 {
                 let v = buf.outputs[k][i];
                 if v.is_finite() {
-                    frames[i][k] += (v - frames[i][k]) * self.wet
+                    frames[i][k] += (v - frames[i][k]) * wet
                 }
             }
         }
@@ -232,7 +260,7 @@ impl Insert {
     // Send the automation value at this position to the plugin.
     pub fn automate(&self, plug: &mut Processor, pos: f32) {
         for (id, _, points) in &self.curves {
-            if points.is_empty() {
+            if points.is_empty() || *id == crate::automation::MIX {
                 continue;
             }
             let k = points.partition_point(|p| p[0] <= pos);
@@ -857,4 +885,17 @@ fn audio_runs_while_editor_control_is_busy() {
         fx.process(&mut block, &mut buf, 0.);
     }
     assert_eq!(fx.errors.load(Relaxed), 0);
+}
+// Every control of a plug-in with what it shows, to learn how to set it.
+#[test]
+#[ignore]
+fn list_controls() {
+    let path = std::env::var("RUSTLE_TEST_FX").unwrap();
+    let fx = Insert::load(path.as_ref(), 48000, &[]).unwrap();
+    let mut plug = fx.live.as_ref().unwrap().control.lock().unwrap();
+    println!("== {} / {}", plug.info.vendor, plug.info.name);
+    for p in plug.get_parameters().unwrap().iter().take(140) {
+        let texts: Vec<_> = [0., 0.3, 0.5, 0.7, 1.].iter().map(|v| plug.format_parameter(p.id, *v).unwrap_or_default()).collect();
+        println!("{} | {} | {:.3} | {} {} | {}", p.id, p.name, p.value, p.unit, p.step_count, texts.join(" ; "));
+    }
 }

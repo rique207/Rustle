@@ -498,6 +498,8 @@ impl Studio {
     pub fn slots(&mut self, ui: &mut Ui, w: f32) {
         let i = if self.fx.master { usize::MAX } else { self.sel };
         let ac = self.accent();
+        let head = self.head;
+        let mut mixed = None;
 
         let mut load = None;
         let mut remove = None;
@@ -514,7 +516,17 @@ impl Studio {
             .map(|(n, t)| (n, format!("{}  {}", n + 1, t.name)))
             .chain(std::iter::once((usize::MAX, "Master".into())))
             .collect::<Vec<_>>();
+        let waiting = self.fx.loading.is_some();
+        let mut auto = false;
         let t = self.p.channel_mut(i).unwrap();
+        // Older songs can hold gaps between effects.
+        let empty = |s: &Insert| s.path.as_os_str().is_empty();
+        if !waiting && t.inserts.iter().any(empty) {
+            t.inserts.retain(|s| !empty(s));
+            self.fx.panels.open.retain(|o| o.0 != i || o.1 == crate::panels::SYNTH);
+            self.fx.editing = None;
+            self.changed = true;
+        }
         ui.spacing_mut().item_spacing.y = 2.;
         let count = t
             .inserts
@@ -551,6 +563,19 @@ impl Studio {
             sub(ui),
         );
 
+        {
+            let master = i == usize::MAX;
+            let (glyph, name, hint) = if master {
+                (egui_phosphor::regular::GAUGE, "Auto Master", "Makes the whole song loud and balanced, ready to post")
+            } else {
+                (egui_phosphor::regular::FADERS, "Auto Mix", "Mixes the whole song for you: levels, tone, voices and space")
+            };
+            let text = RichText::new(format!("{glyph}  {name}")).size(13.).color(ac);
+            let button = Button::new(text).stroke((1., ac.gamma_multiply(0.6)));
+            ui.add_space(2.);
+            auto = ui.add_sized([w - 20., 30.], button).on_hover_text(hint).clicked() || auto;
+            ui.add_space(3.);
+        }
         let row_h = 32.;
         ScrollArea::vertical().id_salt("slots").show(ui, |ui| {
             for k in 0..capacity {
@@ -678,15 +703,21 @@ impl Studio {
                                 slot.wet = 1.;
                                 self.changed = true;
                             }
+                            res.context_menu(|ui| {
+                                if crate::automation::entry(ui) {
+                                    mixed = Some((j, slot.wet));
+                                }
+                            });
+                            let wet = slot.mix(head);
                             res.on_hover_text(format!(
-                                "Mix {:.0}% • Drag vertically",
-                                slot.wet * 100.
+                                "Mix {:.0}%  ·  Drag vertically  ·  Right-click to automate it",
+                                wet * 100.
                             ));
                             let center = rect.center();
                             let p = ui.painter();
                             p.circle_filled(center, 12., crate::looks::deep(ui));
                             p.circle_stroke(center, 12., (1., sub(ui)));
-                            let angle = 2.35 + 4.72 * slot.wet;
+                            let angle = 2.35 + 4.72 * wet;
                             p.add(Shape::line(
                                 (0..=28)
                                     .map(|k| {
@@ -770,6 +801,9 @@ impl Studio {
                 }
             });
         });
+        if auto {
+            return self.open_auto((i == usize::MAX) as usize);
+        }
         match preset {
             Some(false) => return self.save_preset(i),
             Some(true) => return self.browse_preset(i),
@@ -784,7 +818,14 @@ impl Studio {
             return;
         }
         if let Some(j) = remove {
-            t.inserts[j] = Insert::default();
+            t.inserts.remove(j);
+            // The windows of the effects behind it follow their effect.
+            let synth = crate::panels::SYNTH;
+            self.fx.panels.open = std::mem::take(&mut self.fx.panels.open)
+                .into_iter()
+                .filter(|o| *o != (i, j))
+                .map(|(a, k)| (a, if a == i && k > j && k < synth { k - 1 } else { k }))
+                .collect();
             self.fx.editing = None;
             self.fx.window = None;
             self.changed = true
@@ -810,6 +851,9 @@ impl Studio {
         }
         if let Some((path, j)) = load {
             self.load_insert(path, j)
+        }
+        if let Some((j, wet)) = mixed {
+            self.automate_param(i, j, crate::automation::MIX, "Mix", wet);
         }
     }
     pub fn fx_dialogs(&mut self, ctx: &Context) {
@@ -1041,7 +1085,7 @@ impl Studio {
             let mut editor = std::mem::take(&mut self.fx.original);
             let mut automate = None;
             crate::dialogs::Sheet::new("parameters", egui_phosphor::regular::SLIDERS_HORIZONTAL, &slot.name)
-                .note(format!("{}  ·  Right-click a control to automate it", slot.vendor))
+                .note(format!("{}  ·  Right-click a control to automate it", crate::auto::maker(slot)))
                 .width(460.)
                 .show(ctx, PAL[0], &mut open, |ui| {
                     ui.horizontal(|ui| {

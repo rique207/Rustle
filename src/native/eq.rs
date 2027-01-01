@@ -103,7 +103,7 @@ fn moves(v: &[f32], i: usize) -> bool {
     let shape = v[core(i)] as usize;
     advanced(v) && v[more(i) + RANGE].abs() > 0.05 && !(3..=5).contains(&shape)
 }
-fn active(v: &[f32], i: usize) -> bool {
+pub fn active(v: &[f32], i: usize) -> bool {
     let c = core(i);
     let shapes = (3. ..6.).contains(&v[c]) || v[c + 2].abs() > 0.01;
     is_on(v, i) && (shapes || moves(v, i))

@@ -1751,3 +1751,17 @@ fn perf_start() {
         }
     }
 }
+// The song with every instrument ready, so that the digest does not depend on loading.
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_ready() {
+    let p = crate::demo::song();
+    for t in &p.tracks {
+        if let Some(slot) = t.instrument.as_ref().filter(|i| i.native() == Some(crate::native::Kind::Vault)) {
+            crate::native::vault::fetch(&slot.data).wait();
+        }
+    }
+    for _ in 0..2 {
+        println!("demo song, ready  digest {:016x}", digest(&p, 48000 * 20).0);
+    }
+}

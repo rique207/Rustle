@@ -213,7 +213,7 @@ impl Studio {
         let onto = self.fx.onto.filter(|&i| i < self.p.tracks.len());
         let tall = (ctx.screen_rect().height() - 200.).clamp(200., 470.);
         let (title, note) = match onto {
-            Some(i) => ("Change instrument", format!("on {}", self.p.tracks[i].name)),
+            Some(i) => ("Change instrument", format!("on {}", crate::lang::own(&self.p.tracks[i].name))),
             None => ("Add instrument", "to a new channel".into()),
         };
         let mut built = None;
@@ -436,7 +436,7 @@ impl Studio {
                     return;
                 };
                 self.status = if fx.native().is_some() {
-                    format!("{} added to {}", fx.name, t.name)
+                    format!("{} added to {}", fx.name, crate::lang::own(&t.name))
                 } else {
                     format!("{}  /  {}  /  {} samples", fx.vendor, fx.name, fx.latency)
                 };
@@ -513,7 +513,7 @@ impl Studio {
             .tracks
             .iter()
             .enumerate()
-            .map(|(n, t)| (n, format!("{}  {}", n + 1, t.name)))
+            .map(|(n, t)| (n, format!("{}  {}", n + 1, crate::lang::own(&t.name))))
             .chain(std::iter::once((usize::MAX, "Master".into())))
             .collect::<Vec<_>>();
         let waiting = self.fx.loading.is_some();
@@ -545,7 +545,7 @@ impl Studio {
             Align2::LEFT_CENTER,
             format!(
                 "Effects on {}",
-                t.name.chars().take(20).collect::<String>()
+                crate::lang::own(&t.name).chars().take(20).collect::<String>()
             ),
             FontId::proportional(13.),
             ui.visuals().text_color(),
@@ -908,7 +908,7 @@ impl Studio {
             let owner = if self.fx.master {
                 "Master".to_owned()
             } else {
-                self.p.tracks[self.sel].name.clone()
+                crate::lang::own(&self.p.tracks[self.sel].name)
             };
             let tall = (ctx.screen_rect().height() - 220.).clamp(200., 420.);
             crate::dialogs::Sheet::new("picker", egui_phosphor::regular::PLUG, "Add effect")

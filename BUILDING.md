@@ -29,6 +29,12 @@ cargo test --locked --release tests::realtime_insert_chain -- --ignored --nocapt
 
 The first test feeds a changing signal directly into the plugin for 14 seconds without sending it to the speakers. In Pro-Q, enable Pre or Post and leave bypass off. Watch the spectrum peak move and the output meters change with the editor both focused and unfocused. For an instrument, set `RUSTLE_TEST_FX` to its path and set `RUSTLE_TEST_INSTRUMENT=1` to send notes instead. The timing report counts blocks exceeding 5.33 ms at 48 kHz and 256 frames. Device dropouts depend on the driver and the rest of the session as well.
 
+## Languages
+
+Every language is a text file in `languages`: the English text, a tab and the translation. `{}` stands for a name or a number and has to appear as often in the translation. `languages/list.txt` names them. Rustle reads that list and the files from the main branch, so a new language also reaches copies that are already installed. `cargo test lang::` checks all of them.
+
+`vendor/egui` is egui 0.31.1 with one addition, `src/words.rs`, which looks up every text before it is drawn. Text fields are left alone.
+
 ## Packaging
 
 For packaging, place the release executable one directory above the source/package directory. Provide the plain Windows x64 PortAudio DLL named libportaudio64bit.dll and its license alongside setup.nsi. Run NSIS makensis with /DVERSION=<version> setup.nsi. See Licenses.txt and PortAudio-License.txt. The detached update signature is produced only by the publisher using its private signing key, which is not included. The public verification key is included.

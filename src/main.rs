@@ -10,6 +10,7 @@ mod roll;
 mod automation;
 mod binds;
 mod clips;
+mod lang;
 mod launch;
 mod looks;
 mod catalog;
@@ -39,6 +40,7 @@ mod export;
 mod panels;
 mod navigation;
 mod pitch;
+mod pool;
 mod preset;
 mod project;
 mod shelves;
@@ -105,6 +107,8 @@ struct Prefs {
     fix_timing: usize,
     quiet_plugins: bool,
     skip_updates: bool,
+    // Language of the interface. Empty stands for English.
+    language: String,
     // AI apps cannot connect.
     no_ai: bool,
     // 0 full animations, 1 quick, 2 none.
@@ -596,6 +600,10 @@ impl Studio {
             if state.run.load(Relaxed) {
                 self.stop();
                 return;
+            }
+            // A sound from the browser that still plays would be heard twice, slightly apart.
+            if let Ok(mut preview) = a.audition.lock() {
+                *preview = None;
             }
             let pending = state.seek.load(Relaxed);
             let start = if pending > 0 {
@@ -1327,13 +1335,20 @@ impl Studio {
         );
     }
 }
-pub fn fonts() -> egui::FontDefinitions {
+pub fn fonts(language: &str) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         fonts.font_data.insert("Segoe".into(), egui::FontData::from_owned(bytes).into());
         fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "Segoe".into());
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    let more = lang::letters(language).iter().find_map(|f| fs::read(PathBuf::from(r"C:\Windows\Fonts").join(f)).ok());
+    if let Some(bytes) = more {
+        fonts.font_data.insert("Letters".into(), egui::FontData::from_owned(bytes).into());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.get_mut(&family).unwrap().push("Letters".into());
+        }
+    }
     fonts
 }
 fn main() -> eframe::Result<()> {
@@ -1418,11 +1433,12 @@ fn main() -> eframe::Result<()> {
         "Rustle",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_fonts(fonts());
+            cc.egui_ctx.set_fonts(fonts(""));
             // Colors belong to one of two styles of egui, and windows of their own may start in the other.
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let app = Studio::new(arg.map(PathBuf::from));
             splash::maximize();
+            app.speak(&cc.egui_ctx);
             drop(splash);
             if app.prefs.scale > 0. {
                 cc.egui_ctx

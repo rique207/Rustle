@@ -405,7 +405,7 @@ impl Book {
         ui.scope_builder(UiBuilder::new().max_rect(body.shrink2(vec2(16., 10.))), |ui| {
             if side == 0. {
                 ui.menu_button(
-                    format!("{}  {}", self.pages[self.page].title, icon::CARET_DOWN),
+                    format!("{}  {}", crate::lang::own(&self.pages[self.page].title), icon::CARET_DOWN),
                     |ui| self.sidebar(ui, ac),
                 );
             }

@@ -38,20 +38,20 @@ impl Studio {
         let (head, bpm) = (self.head, self.p.bpm);
         let peak = self.peaks.get(i).copied().unwrap_or(0.);
         let names: Vec<String> =
-            self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, t.name)).collect();
+            self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, crate::lang::own(&t.name))).collect();
         let off: Vec<bool> = self.p.tracks.iter().map(Track::offstage).collect();
         let t = &mut self.p.tracks[i];
         let clip = self.clip.filter(|j| *j < t.clips.len());
         let heard = clip.filter(|j| source(t, *j).sound == Sound::Sample);
         let color = crate::backdrop::hue(t.color);
         let (glyph, title, note) = match heard {
-            Some(j) => (icon::WAVEFORM, source(t, j).name.clone(), t.name.clone()),
-            None => (icon::SLIDERS, t.name.clone(), format!("Track {:02}", i + 1)),
+            Some(j) => (icon::WAVEFORM, crate::lang::own(&source(t, j).name), crate::lang::own(&t.name)),
+            None => (icon::SLIDERS, crate::lang::own(&t.name), format!("Track {:02}", i + 1)),
         };
         let mut ask = Asked::default();
         let (pat, note_at) = (self.pat, self.note);
         Sheet::new(ID, glyph, title)
-            .note(if note == t.name && heard.is_none() { String::new() } else { note })
+            .note(if note == crate::lang::own(&t.name) && heard.is_none() { String::new() } else { note })
             .width(if clip.is_some() { WIDE } else { 440. })
             .show(ctx, color, &mut open, |ui| {
                 ui.add_enabled_ui(!locked, |ui| {

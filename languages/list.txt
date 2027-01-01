@@ -1,0 +1,2 @@
+es	Español	Spanish
+pt-BR	Português (Brasil)	Portuguese (Brazil)

@@ -553,7 +553,7 @@ impl Pitch {
         let screen = ctx.screen_rect().size();
         let accent = ui::PAL[0];
         crate::dialogs::Sheet::new("vocal-tuning", icon::MICROPHONE_STAGE, "Pitch editor")
-            .note(&t.name)
+            .note(crate::lang::own(&t.name))
             .width(1240f32.min(screen.x - 60.))
             .show(ctx, accent, &mut open, |ui| {
                 toggle |= self.toolbar(ui, busy, active, head, bpm);

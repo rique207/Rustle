@@ -494,6 +494,7 @@ impl Studio {
                 }
             });
         }
+        self.language_row(ui);
         field(ui, "Interface size", "", |ui| {
             let now = (ctx.zoom_factor() / 0.9 * 100.).round() as i32;
             ComboBox::from_id_salt("size").width(100.).selected_text(format!("{now}%")).show_ui(ui, |ui| {

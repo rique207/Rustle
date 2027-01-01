@@ -2227,7 +2227,7 @@ impl Studio {
                 .filter(|(k, _)| *k != i)
                 .map(|(k, t)| {
                     let on = t.routing.sends.iter().any(|e| e.0 == i && e.2);
-                    (k, t.name.clone(), on)
+                    (k, crate::lang::own(&t.name), on)
                 })
                 .collect();
             let owner = self.p.channel_mut(i).and_then(|t| {
@@ -2260,7 +2260,7 @@ impl Studio {
             let mut own = std::mem::take(&mut self.prefs.sounds);
             let mut mine = false;
             crate::dialogs::Sheet::new(("native", i, j, kind.info().0), icon_of(kind), kind.info().1)
-                .note(&name)
+                .note(crate::lang::own(&name))
                 .at(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
                 .show(ctx, tint(kind), &mut open, |ui| {
                 ui.horizontal(|ui| {
@@ -2423,8 +2423,10 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             return;
         }
-        if n == 0 {
+        if n == tour_from() {
             self.prefs.light = false;
+            self.prefs.language = std::env::var("RUSTLE_TOUR_LANGUAGE").unwrap_or_default();
+            self.speak(ctx);
             if let Some(dir) = std::env::var_os("RUSTLE_TOUR_FOLDER").map(PathBuf::from) {
                 self.prefs.roots = vec![dir.clone(), dir.join("Loops")];
                 self.import(dir.join("Drums"), 0.);

@@ -18,7 +18,7 @@ pub struct Inputs {
 // Values from here up in the event queue are controls: 128 + controller number.
 pub const CONTROL: u8 = 128;
 pub const BEND: u8 = 255;
-pub const TOUCH: [&str; 4] = ["Normal", "Light", "Heavy", "Always full"];
+pub const TOUCH: [&str; 4] = ["Normal", "Gentle", "Heavy", "Always full"];
 pub const GRIDS: [(&str, f32); 5] = [
     ("Off", 0.),
     ("1/4", 4.),

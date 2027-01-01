@@ -260,7 +260,7 @@ impl Studio {
                             let title = if master {
                                 "Master".into()
                             } else {
-                                self.p.tracks[i - 1].name.clone()
+                                crate::lang::own(&self.p.tracks[i - 1].name)
                             };
                             // Long names end in an ellipsis instead of being cut mid-letter.
                             let mut job = text::LayoutJob::simple_singleline(
@@ -458,7 +458,7 @@ impl Studio {
                                     route = Some((dst, if link || master { 0 } else { 2 }));
                                 }
                                 btn.context_menu(|ui| {
-                                    ui.strong(&source.name);
+                                    ui.strong(crate::lang::own(&source.name));
                                     ui.separator();
                                     if master {
                                         if ui.key_button("Route to Master").clicked() {

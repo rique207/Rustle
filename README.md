@@ -38,6 +38,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 **Make it yours**
 - Choose one of 15 themes, any accent color, or your own picture as the background.
 - Change the keyboard shortcuts.
+- Choose the language of the interface in Settings > Appearance. More languages can be added without a new version, and you can make your own translation.
 
 ## Built-in plugins
 

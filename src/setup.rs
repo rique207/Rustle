@@ -35,7 +35,7 @@ fn font(size: f32) -> FontId {
 }
 // The letters of the opening.
 fn fonts() -> FontDefinitions {
-    let mut f = crate::fonts();
+    let mut f = crate::fonts("");
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\bahnschrift.ttf") {
         f.font_data.insert("Card".into(), FontData::from_owned(bytes).into());
         f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "Card".into());

@@ -1,0 +1,1375 @@
+Track {}	Pista {}
+No empty tracks	No hay pistas vacías
+1 empty track removed	1 pista vacía eliminada
+{} empty tracks removed	{} pistas vacías eliminadas
+Subtrack {}	Subpista {}
+Already on the last track	Ya está en la última pista
+Already on the first track	Ya está en la primera pista
+No instrument track in that direction	No hay pista de instrumento en esa dirección
+Notes moved to {}	Notas movidas a {}
+Kick	Bombo
+Snare, clap	Caja, palmas
+Hats, cymbals	Charles, platos
+Percussion	Percusión
+Drum kit	Batería
+Bass	Bajo
+Lead vocal	Voz principal
+Double, harmony	Doblaje, armonía
+Lead	Melodía principal
+Chords, pad	Acordes, pad
+Sound effect	Efecto de sonido
+Beat	Ritmo
+Other	Otro
+Stopped	Detenido
+Bell	Campana
+Mallets	Percusión melódica
+Keys	Teclas
+Guitar and harp	Guitarra y arpa
+Voices	Voces
+Organ and reeds	Órgano y lengüetas
+Drums	Batería
+Instrument	Instrumento
+The mix goes over 0 dB and will distort. Lower the master or the tracks.	La mezcla pasa de 0 dB y va a distorsionar. Baja el máster o las pistas.
+Nothing plays in this song yet. Add some notes or audio first.	Todavía no suena nada en esta canción. Añade notas o audio primero.
+its effects are switched off	sus efectos están apagados
+panned {}%	paneo al {}%
+autotune in {}	autotune en {}
+no autotune, the key is not clear	sin autotune, la tonalidad no está clara
+panned {}% {}	paneo al {}% {}
+low cut at {}	corte de graves en {}
+{} dB less at {} to clear the low mids	{} dB menos en {} para limpiar los medios graves
+2.5 dB less at 340 Hz, where it sounds like a box	2.5 dB menos en 340 Hz, donde suena a caja
+2.0 dB less at {} for the kick	2.0 dB menos en {} para el bombo
+{} dB less at {} to leave room for the {}	{} dB menos en {} para dejar sitio a {}
+{} dB less at 3.2 kHz, it was harsh	{} dB menos en 3.2 kHz, sonaba áspero
+2.0 dB more air	2.0 dB más de aire
+evened out by about {} dB	nivelado unos {} dB
+softer S sounds	eses más suaves
+steps back {} dB under {}	se retira {} dB bajo {}
+and a quiet echo	y un eco discreto
+Finding the tempo	Buscando el tempo
+Loading instruments and effects	Cargando instrumentos y efectos
+Measuring every track	Midiendo cada pista
+Every track is a folder or a return. There is nothing to balance.	Todas las pistas son carpetas o retornos. No hay nada que equilibrar.
+Every track is left out. Choose at least one.	Todas las pistas quedaron fuera. Elige al menos una.
+Setting levels	Ajustando niveles
+Checking the balance	Comprobando el equilibrio
+Loading your own plug-ins	Cargando tus plugins
+Checking your own plug-ins	Comprobando tus plugins
+Left out	Excluida
+{} dB after the effects	{} dB después de los efectos
+set on your own {}	ajustado en tu {}
+with {}	con {}
+Already fits	Ya encaja
+Shared by the whole song	Compartida por toda la canción
+Muted	Silenciada
+Only collects other tracks, stays as it is	Solo reúne otras pistas, se queda como está
+Does not play, stays as it is	No suena, se queda como está
+The mix is still too loud because of the tracks you left out.	La mezcla sigue demasiado alta por las pistas que dejaste fuera.
+The master was set for the old mix. Run Auto Master again.	El máster se ajustó para la mezcla anterior. Ejecuta Auto Master otra vez.
+-14 LUFS, for Spotify, YouTube and Apple Music	-14 LUFS, para Spotify, YouTube y Apple Music
+Loud	Alto
+-9.5 LUFS, for clubs and modern rap or pop	-9.5 LUFS, para clubes y rap o pop moderno
+Soft	Suave
+-16 LUFS, keeps more dynamics and adds a little tape	-16 LUFS, conserva más dinámica y añade un poco de cinta
+The effects of the master are switched off. Turn on FX there first.	Los efectos del máster están apagados. Enciende FX allí primero.
+Listening to the mix	Escuchando la mezcla
+Shaping the tone	Dando forma al tono
+low mids	medios graves
+Tone: already balanced	Tono: ya equilibrado
+Tone: {}	Tono: {}
+Multiband: lows, mids and highs are held on their own	Multibanda: graves, medios y agudos controlados por separado
+Glue: your own compressors stay as they are	Pegamento: tus compresores se quedan como están
+Glue: about {} dB on the loud moments	Pegamento: unos {} dB en los momentos fuertes
+Tape: light warmth	Cinta: calidez ligera
+Stereo: 20% wider, mono below 110 Hz	Estéreo: 20% más ancho, mono por debajo de 110 Hz
+Stereo: a little narrower to hold up in mono, mono below 110 Hz	Estéreo: un poco más estrecho para aguantar en mono, mono por debajo de 110 Hz
+Stereo: mono below 110 Hz	Estéreo: mono por debajo de 110 Hz
+Soft clip: rounds the highest peaks before the limiter	Soft clip: redondea los picos más altos antes del limitador
+Finding {} LUFS	Buscando {} LUFS
+With your own {}	Con tu {}
+Limiter: {} dB of gain, ceiling {} dB	Limitador: {} dB de ganancia, techo de {} dB
+Set on your own {}	Ajustado en tu {}
+Master fader: moved to 0 dB, the limiter sets the level now	Fader máster: movido a 0 dB, ahora el limitador fija el nivel
+The master volume is automated, so the real loudness follows it.	El volumen del máster está automatizado, así que la sonoridad real lo sigue.
+Vocal Reverb	Reverb de voz
+Room Reverb	Reverb de sala
+Echo	Eco
+Output	Salida
+Level	Nivel
+harmonic minor	menor armónica
+Auto Mix or Auto Master is in use by the user.	El usuario está usando Auto Mix o Auto Master.
+It was stopped.	Se detuvo.
+undo takes all of it back	deshacer lo revierte todo
+The analysis stopped because of a problem in an effect.	El análisis se detuvo por un problema en un efecto.
+The tracks changed in the meantime. Run it again.	Las pistas cambiaron mientras tanto. Ejecútalo otra vez.
+Equalizer and compression	Ecualización y compresión
+Reverb and echo on tracks of their own	Reverb y eco en pistas propias
+Autotune in the key of the song	Autotune en la tonalidad de la canción
+Listens to bars {} to {}, the fullest {} seconds of the song.	Escucha los compases {} a {}, los {} segundos más llenos de la canción.
+Analyse	Analizar
+Stopping	Deteniendo
+Cancel	Cancelar
+Loudness	Sonoridad
+Highest peak	Pico más alto
+Play the part that was measured	Reproducir la parte medida
+Before	Antes
+After	Después
+You changed the result by hand. Your changes stay.	Cambiaste el resultado a mano. Tus cambios se quedan.
+Keep	Conservar
+Undo	Deshacer
+Run again	Ejecutar otra vez
+Uses the roles and the tracks chosen above	Usa los papeles y las pistas elegidos arriba
+Keeps this mix and goes on with the master	Conserva esta mezcla y sigue con el máster
+Use my own plug-ins before the built-in effects	Usar mis plugins antes de los efectos incluidos
+Tempo of the song from the beat	Tempo de la canción a partir del ritmo
+Tempo	Tempo
+{} bpm, kept for the notes you wrote	{} bpm, se mantiene por las notas que escribiste
+{} bpm, no steady beat was found	{} bpm, no se encontró un pulso constante
+{} bpm, already right	{} bpm, ya es correcto
+Half	Mitad
+Double	Doble
+Use {} bpm instead	Usar {} bpm
+Find it by listening	Encontrarlo escuchando
+Change this track	Cambiar esta pista
+New role. Press Run again to use it.	Papel nuevo. Pulsa Ejecutar otra vez para usarlo.
+Volume envelope	Envolvente de volumen
+{}   Create automation clip	{}   Crear clip de automatización
+Last moved	Último movido
+Automation clip created in the Playlist	Clip de automatización creado en la Playlist
+Automation clip deleted  ·  Ctrl Z to undo	Clip de automatización eliminado  ·  Ctrl Z para deshacer
+Delete automation clip	Eliminar clip de automatización
+Drag to move  ·  Right-click for options  ·  Del removes it	Arrastra para mover  ·  Clic derecho para opciones  ·  Supr lo elimina
+Fit to the whole song	Ajustar a toda la canción
+Flip upside down	Invertir verticalmente
+Make it a straight line	Convertir en línea recta
+Cutoff	Corte
+Glass is off: {}	El cristal está apagado: {}
+OpenGL is too old	OpenGL es demasiado antiguo
+The picture could not be copied: {}	No se pudo copiar la imagen: {}
+The file could not be written: {}	No se pudo escribir el archivo: {}
+This file is not a Rustle look.	Este archivo no es un aspecto de Rustle.
+The look came without its picture.	El aspecto llegó sin su imagen.
+Background	Fondo
+Glass	Cristal
+Shape and size	Forma y tamaño
+My looks	Mis aspectos
+File   Edit   View	Archivo   Editar   Ver
+Voice	Voz
+Size	Tamaño
+Damping	Amortiguación
+Drop the picture to use it	Suelta la imagen para usarla
+Drag to move the picture	Arrastra para mover la imagen
+Theme	Tema
+Colors	Colores
+Accent	Acento
+Any other color	Cualquier otro color
+Color of the theme	Color del tema
+Panel tint	Tinte de los paneles
+Track colors	Colores de las pistas
+Grid lines	Líneas de la cuadrícula
+Choose picture…	Elegir imagen…
+jpg, png, bmp or webp. Rustle keeps its own copy.	jpg, png, bmp o webp. Rustle guarda su propia copia.
+or drop one on this window	o suelta una en esta ventana
+None	Ninguno
+Color	Color
+Built in	Incluidos
+Picture	Imagen
+Theme colors	Colores del tema
+Take from picture	Tomar de la imagen
+Sets the accent and the panel tint	Define el acento y el tinte de los paneles
+Fill	Rellenar
+Fit	Ajustar
+Tile	Mosaico
+Center	Centro
+Left to right	De izquierda a derecha
+Top to bottom	De arriba abajo
+Black and white	Blanco y negro
+Blur	Desenfoque
+Saturation	Saturación
+Dim	Atenuar
+Pictures	Imágenes
+Solid	Sólido
+Frosted	Esmerilado
+Liquid glass	Cristal líquido
+Needs a background	Necesita un fondo
+Panels	Paneles
+Work areas	Áreas de trabajo
+Windows and menus	Ventanas y menús
+Glass blur	Desenfoque del cristal
+Liquid edge	Borde líquido
+Needs clear windows	Necesita ventanas transparentes
+The graphics driver cannot blur windows. They use the background instead.	El controlador gráfico no puede desenfocar ventanas. Usan el fondo en su lugar.
+Corners	Esquinas
+Sharp	Rectas
+Standard	Estándar
+Round	Redondas
+Spacing	Espaciado
+Compact	Compacto
+Wide	Ancho
+Animations	Animaciones
+Full	Completas
+Quick	Rápidas
+Interface size	Tamaño de la interfaz
+Delete	Eliminar
+Export	Exportar
+Rename	Renombrar
+Use	Usar
+Save this look	Guardar este aspecto
+Look {}	Aspecto {}
+Import…	Importar…
+Rustle look	Aspecto de Rustle
+Export with the picture	Exportar con la imagen
+Reset appearance	Restablecer apariencia
+Undo reset	Deshacer restablecimiento
+This file cannot be read as a picture.	Este archivo no se puede leer como imagen.
+The picture is missing. Choose it again.	Falta la imagen. Elígela otra vez.
+The picture could not be stored: {}	No se pudo guardar la imagen: {}
+Paper	Papel
+Brushed steel	Acero cepillado
+Linen	Lino
+Street at night	Calle de noche
+Hills	Colinas
+Contours	Contornos
+Plaster	Yeso
+Window light	Luz de ventana
+Play or stop	Reproducir o detener
+Record	Grabar
+Pattern or song	Patrón o canción
+Back to the start	Volver al inicio
+PROJECT	PROYECTO
+New project	Nuevo proyecto
+Open	Abrir
+Save	Guardar
+Close project	Cerrar proyecto
+Redo	Rehacer
+WINDOWS	VENTANAS
+Shortcut list	Lista de atajos
+Playlist only	Solo la Playlist
+Add effect	Añadir efecto
+Settings	Ajustes
+EDITING	EDICIÓN
+Copy	Copiar
+Cut	Cortar
+Paste	Pegar
+Duplicate	Duplicar
+Track name and color	Nombre y color de la pista
+TOOLS	HERRAMIENTAS
+Draw	Dibujar
+Paint	Pintar
+Slice	Dividir
+Erase	Borrar
+Select	Seleccionar
+Slip	Deslizar
+Mute	Silenciar
+Play from here	Reproducir desde aquí
+Click a shortcut, then press the new keys. Esc cancels.	Haz clic en un atajo y pulsa las teclas nuevas. Esc cancela.
+Restore all	Restaurar todos
+Press the keys…	Pulsa las teclas…
+Right-click to leave it without keys	Clic derecho para dejarlo sin teclas
+Back to {}	Volver a {}
+Invalid audio. Check the effects of these clips.	Audio no válido. Revisa los efectos de estos clips.
+These clips make no sound. Check mute and volume.	Estos clips no suenan. Revisa el silencio y el volumen.
+Select the clips to consolidate first. Hold Ctrl and drag over them.	Selecciona primero los clips que quieres consolidar. Mantén Ctrl y arrastra sobre ellos.
+Consolidating…	Consolidando…
+Consolidating was interrupted	La consolidación se interrumpió
+Consolidating cancelled	Consolidación cancelada
+Could not consolidate	No se pudo consolidar
+{} consolidated	{} consolidado
+Consolidated	Consolidado
+Consolidated  ·  The old clips are muted below the new one	Consolidado  ·  Los clips anteriores están silenciados bajo el nuevo
+Consolidating {}%  {}	Consolidando {}%  {}
+Click to cancel	Haz clic para cancelar
+Consolidate	Consolidar
+Make one audio clip of the selected clips, with the effects of their tracks\nThe old clips stay, muted  ·  Ctrl+Alt+C	Crea un clip de audio con los clips seleccionados y los efectos de sus pistas\nLos clips anteriores se quedan, silenciados  ·  Ctrl+Alt+C
+Consolidate selected clips   Ctrl+Alt+C	Consolidar clips seleccionados   Ctrl+Alt+C
+Consolidate from song start   Ctrl+Alt+Shift+C	Consolidar desde el inicio   Ctrl+Alt+Shift+C
+Mixer track	Pista del mezclador
+New track	Nueva pista
+The clip goes through the effects, volume and pan of this track	El clip pasa por los efectos, el volumen y el paneo de esta pista
+THIS CLIP	ESTE CLIP
+Fade in	Fundido de entrada
+Fade out	Fundido de salida
+Curve	Curva
+WHOLE TRACK	TODA LA PISTA
+Pitch	Tono
+SELECTED NOTE	NOTA SELECCIONADA
+Velocity	Velocidad
+Length	Duración
+Repeat	Repetir
+Listen	Escuchar
+Pitch editor	Editor de afinación
+See and tune the notes of a voice	Ver y afinar las notas de una voz
+Replace…	Reemplazar…
+Normalize	Normalizar
+Raise or lower this clip until its highest peak just fits	Sube o baja este clip hasta que su pico más alto encaje justo
+Effects	Efectos
+Reverse	Invertir
+Name of the track	Nombre de la pista
+SOUND	SONIDO
+Felt	Fieltro
+Organ	Órgano
+Start	Inicio
+End	Fin
+This clip has no audio	Este clip no tiene audio
+{} s  of  {} s	{} s  de  {} s
+Drag the marked edges to cut the start or the end	Arrastra los bordes marcados para recortar el inicio o el final
+Width	Anchura
+{}  {}%   ·   Right-click to automate	{}  {}%   ·   Clic derecho para automatizar
+Stereo separation • Left widens, right sums to mono	Separación estéreo • Izquierda ensancha, derecha suma a mono
+Volume  ·  Double-click for 0 dB  ·  Right-click to automate	Volumen  ·  Doble clic para 0 dB  ·  Clic derecho para automatizar
+Master effects  ·  Right-click for Auto Mix and Auto Master	Efectos del máster  ·  Clic derecho para Auto Mix y Auto Master
+Drag to move, or onto another track to put it inside  ·  Double-click to rename	Arrastra para mover, o sobre otra pista para ponerla dentro  ·  Doble clic para renombrar
+Toggle channel effects	Activar o desactivar los efectos del canal
+Send {}% • Drag to adjust, click to disconnect	Envío {}% • Arrastra para ajustar, clic para desconectar
+Main output • right-click to route	Salida principal • clic derecho para enrutar
+Send audio • right-click for routing or sidechain	Enviar audio • clic derecho para rutas o sidechain
+Route to Master	Enviar al máster
+Put inside as a subtrack	Poner dentro como subpista
+Send a copy	Enviar una copia
+Sidechain to this track	Sidechain a esta pista
+Disconnect	Desconectar
+Add subtrack	Añadir subpista
+Out 1/2	Salida 1/2
+Add a track to the Mixer only, for a bus or a reverb	Añade una pista solo al mezclador, para un bus o una reverb
+This track is only in the Mixer now	Esta pista está ahora solo en el mezclador
+Subtracks have one level. A track with subtracks stays on top.	Las subpistas tienen un solo nivel. Una pista con subpistas se queda arriba.
+Connection blocked to prevent feedback.	Conexión bloqueada para evitar realimentación.
+Microphone	Micrófono
+MIDI notes	Notas MIDI
+Both	Ambos
+Recording	Grabación
+Audio	Audio
+Files	Archivos
+Appearance	Apariencia
+Shortcuts	Atajos
+AI	IA
+Close  ·  Esc	Cerrar  ·  Esc
+All release notes	Todas las novedades
+Fixed	Corregido
+Check for updates	Buscar actualizaciones
+Language	Idioma
+English	Inglés
+Find a language	Buscar un idioma
+From your Languages folder	De tu carpeta Languages
+Make your own translation: opens a file with all the words	Haz tu propia traducción: abre un archivo con todas las palabras
+NOW PLAYING THROUGH	SONANDO AHORA POR
+No audio device is open. Choose one below.	No hay ningún dispositivo de audio abierto. Elige uno abajo.
+{} samples, {} ms	{} muestras, {} ms
+Last block rendered in {} ms	Último bloque procesado en {} ms
+{} late blocks, {} dropouts. Try a larger buffer.	{} bloques tardíos, {} cortes. Prueba un búfer mayor.
+DEVICE	DISPOSITIVO
+Look for devices again	Buscar dispositivos otra vez
+No sound comes out. Lasts until Rustle is closed.	No sale sonido. Dura hasta que se cierre Rustle.
+Default	Predeterminado
+A playback device records system audio	Un dispositivo de reproducción graba el audio del sistema
+ASIO uses one device for both	ASIO usa un solo dispositivo para ambos
+Input	Entrada
+Smaller reacts faster, larger is safer	Menor responde antes, mayor es más seguro
+Automatic	Automático
+{} samples	{} muestras
+Stop recording to change the audio device.	Detén la grabación para cambiar el dispositivo de audio.
+{} could not be used: {}	No se pudo usar {}: {}
+RECORD BUTTON	BOTÓN DE GRABAR
+What it records	Qué graba
+Also in the menu next to the button	También en el menú junto al botón
+Play the metronome while recording	Reproducir el metrónomo al grabar
+Put each recording inside the selected track	Poner cada grabación dentro de la pista seleccionada
+MICROPHONE	MICRÓFONO
+Record in stereo	Grabar en estéreo
+Record with the track effects applied	Grabar con los efectos de la pista aplicados
+Shift recordings earlier	Adelantar las grabaciones
+Raise it if takes land late	Súbelo si las tomas llegan tarde
+HEAR YOURSELF	ESCUCHARTE
+Monitor while recording	Monitorizar al grabar
+Use headphones to avoid feedback	Usa auriculares para evitar acoples
+Hear the track effects while monitoring	Oír los efectos de la pista al monitorizar
+CONNECTED	CONECTADO
+No keyboard or controller found	No se encontró ningún teclado ni controlador
+Connect one by USB. It shows up here by itself.	Conecta uno por USB. Aparece aquí solo.
+PLAYING	TOCANDO
+The selected channel	El canal seleccionado
+The selected track has no instrument, so the nearest one plays	La pista seleccionada no tiene instrumento, así que suena la más cercana
+Add an instrument to hear the keyboard	Añade un instrumento para oír el teclado
+Nothing	Nada
+Keyboard plays	El teclado toca
+Last input	Última entrada
+Press a key to test	Pulsa una tecla para probar
+Nothing yet	Nada todavía
+KEYBOARD	TECLADO
+Octave	Octava
+Shifts every key you play	Desplaza cada tecla que tocas
+Touch	Pulsación
+How hard you need to play	Con qué fuerza tienes que tocar
+RECORDED NOTES	NOTAS GRABADAS
+Fix timing	Corregir el tiempo
+Moves recorded notes to the grid	Mueve las notas grabadas a la cuadrícula
+The record button only takes the microphone now.	El botón de grabar solo toma el micrófono ahora.
+Include MIDI	Incluir MIDI
+SAMPLES	SAMPLES
+Not chosen yet	Aún sin elegir
+Browser folder	Carpeta del navegador
+Choose…	Elegir…
+PLUG-INS	PLUGINS
+Effects and VST3	Efectos y VST3
+Search, scan and add folders	Buscar, escanear y añadir carpetas
+Open list	Abrir lista
+Open the plug-in window when I add one	Abrir la ventana del plugin al añadirlo
+MP3 AND VIDEO	MP3 Y VÍDEO
+Installed by Rustle	Instalado por Rustle
+Installed when you first need it	Se instala cuando lo necesites
+FFmpeg converter	Conversor FFmpeg
+Use Rustle's	Usar el de Rustle
+CONTROL	CONTROL
+Let AI apps work in Rustle	Permitir que apps de IA trabajen en Rustle
+An AI app that you connect can make music, mix and use everything here, over MCP. It only works on this computer, and every change can be undone.	Una app de IA que conectes puede hacer música, mezclar y usar todo aquí, mediante MCP. Solo funciona en este ordenador y cada cambio se puede deshacer.
+An AI worked here just now.	Una IA trabajó aquí hace un momento.
+An AI last worked here {} min ago.	Una IA trabajó aquí hace {} min.
+YOUR APPS	TUS APPS
+No known AI app was found. The setup below works in any app that supports MCP.	No se encontró ninguna app de IA conocida. La configuración de abajo sirve en cualquier app compatible con MCP.
+Connected, also when Rustle is closed	Conectada, también con Rustle cerrado
+Connect once, it stays that way	Conecta una vez y queda así
+Connect	Conectar
+Close {} completely and open it again once	Cierra {} por completo y ábrela otra vez
+{} is disconnected	{} está desconectada
+After connecting, close the AI app completely and open it again once.	Después de conectar, cierra la app de IA por completo y ábrela otra vez.
+ANY OTHER APP	CUALQUIER OTRA APP
+Setup as JSON	Configuración en JSON
+For the MCP settings of an app	Para los ajustes MCP de una app
+Command for Claude Code	Comando para Claude Code
+UPDATES	ACTUALIZACIONES
+Look for new versions by itself	Buscar versiones nuevas automáticamente
+Keyboard shortcuts	Atajos de teclado
+Playback	Reproducción
+Windows	Ventanas
+Tools	Herramientas
+Shift + drag	Shift + arrastrar
+Copy notes	Copiar notas
+Ctrl + drag	Ctrl + arrastrar
+Select notes	Seleccionar notas
+Ctrl + click	Ctrl + clic
+Add a note to the selection	Añadir una nota a la selección
+Hold the wheel	Mantener la rueda
+Move the view	Mover la vista
+Up  Down	Arriba  Abajo
+Transpose, Ctrl for an octave	Transponer, Ctrl para una octava
+Shift + Up/Down	Shift + Arriba/Abajo
+Move notes to another track	Mover notas a otra pista
+Alt + wheel	Alt + rueda
+Key height	Altura de las teclas
+Tools menu	Menú Herramientas
+Strum, arpeggio, chop, flip	Rasgueo, arpegio, picado, volteo
+Moving around	Moverse
+Ctrl + wheel	Ctrl + rueda
+Shift + wheel	Shift + rueda
+Scroll sideways, reorder tracks	Desplazar a los lados, reordenar pistas
+Middle drag	Arrastrar (centro)
+Right drag	Arrastrar (derecho)
+Mark a range to loop or export	Marcar un rango para repetir o exportar
+Right-click ruler	Derecho en la regla
+Clear the range	Borrar el rango
+Clips	Clips
+Select several	Seleccionar varios
+Move to another track	Mover a otra pista
+Split at cursor	Dividir en el cursor
+Slice + click	Dividir + clic
+Split a clip	Dividir un clip
+Slice + drag	Dividir + arrastrar
+Cut a part out of a clip	Quitar una parte de un clip
+Consolidate to one audio clip	Consolidar en un clip de audio
+Alt + drag	Alt + arrastrar
+Move freely	Mover libremente
+Top corners	Esquinas superiores
+Fade in and out	Fundido de entrada y salida
+Bottom handle	Tirador inferior
+Clip volume	Volumen del clip
+Double-click	Doble clic
+Open the Inspector or the notes	Abrir el Inspector o las notas
+Tracks	Pistas
+Name and color	Nombre y color
+Open the Inspector	Abrir el Inspector
+Alt + arrows	Alt + flechas
+Reorder	Reordenar
+Remove selected track	Eliminar la pista seleccionada
+Mixer arrow	Flecha del mezclador
+Send, right-click for more	Envío, clic derecho para más
+Automation	Automatización
+Right-click	Clic derecho
+Any knob or fader: create a clip	Cualquier perilla o fader: crear un clip
+Updates	Actualizaciones
+Downloaded and verified. You have {}.	Descargada y verificada. Tienes la {}.
+Downloading. You can keep working.	Descargando. Puedes seguir trabajando.
+Looking for a newer version…	Buscando una versión más nueva…
+Could not update	No se pudo actualizar
+Check again	Buscar otra vez
+Finish the recording first	Termina primero la grabación
+Finish the export first	Termina primero la exportación
+Saving the project…	Guardando el proyecto…
+Save, update and restart	Guardar, actualizar y reiniciar
+Update and restart	Actualizar y reiniciar
+Later	Más tarde
+The Update button stays at the top	El botón Actualizar se queda arriba
+Dummy audio	Audio silencioso
+Output unavailable	Salida no disponible
+Input unavailable	Entrada no disponible
+ASIO needs the same device for input and output	ASIO necesita el mismo dispositivo para entrada y salida
+Dummy Audio has no recording input	El audio silencioso no tiene entrada de grabación
+Choose an input in Audio settings and apply it before recording	Elige una entrada en los ajustes de Audio antes de grabar
+Inspector	Inspector
+Save preset…	Guardar preset…
+Load preset…	Cargar preset…
+Move up	Subir
+Move down	Bajar
+Delete track	Eliminar pista
+Only in the Mixer	Solo en el mezclador
+Show in Playlist	Mostrar en la Playlist
+For a bus or a reverb track, where no clips go	Para una pista de bus o reverb, donde no van clips
+Open instrument	Abrir instrumento
+Shown in the Playlist	Visible en la Playlist
+Only in the Mixer now	Ahora solo en el mezclador
+Audio {}	Audio {}
++ Audio	+ Audio
+New empty audio track	Nueva pista de audio vacía
+Add {}	Añadir {}
+Subtrack	Subpista
+Group	Grupo
+Instrument…	Instrumento…
+Remove empty tracks	Eliminar pistas vacías
+Clear selection	Borrar selección
+BARS	COMPASES
+SNAP	REJILLA
+Drop audio or MIDI here	Suelta audio o MIDI aquí
+Import file…	Importar archivo…
+{} tracks	{} pistas
+REC	GRABAR
+Pattern {}	Patrón {}
+New pattern	Nuevo patrón
+Mixes the whole song for you: levels, tone, voices and space	Mezcla toda la canción por ti: niveles, tono, voces y espacio
+Makes the whole song loud and balanced, ready to post	Deja toda la canción fuerte y equilibrada, lista para publicar
+Your samples	Tus samples
+Change the instrument of this channel	Cambiar el instrumento de este canal
+Parameters	Parámetros
+Every control of this instrument, ready to automate	Todos los controles de este instrumento, listos para automatizar
+Apply to clip	Aplicar al clip
+Add a synthesizer to write notes	Añade un sintetizador para escribir notas
+Add instrument	Añadir instrumento
+Full quality, for mastering	Calidad total, para masterización
+Small, plays anywhere	Pequeño, suena en cualquier sitio
+Small and open	Pequeño y abierto
+Full quality, half the size	Calidad total, mitad de tamaño
+Small, for web and phones	Pequeño, para web y móviles
+For Apple devices	Para dispositivos Apple
+Smallest, for the web	El más pequeño, para la web
+Full quality, for Mac studios	Calidad total, para estudios con Mac
+Full quality, for Apple	Calidad total, para Apple
+Full quality, archive	Calidad total, archivo
+Your video with this mix	Tu vídeo con esta mezcla
+Selected range	Rango seleccionado
+Whole song	Canción completa
+Low	Baja
+Medium	Media
+High	Alta
+Best	Máxima
+For a quick listen	Para escuchar rápido
+Like a CD	Como un CD
+For streaming and friends	Para streaming y amigos
+For mastering and release	Para masterización y lanzamiento
+Less than 1 MB	Menos de 1 MB
+About {} MB	Unos {} MB
+Make it as loud as it can go	Dejarla lo más fuerte posible
+Normalize: raises the whole mix until its peak reaches full level	Normalizar: sube toda la mezcla hasta que su pico llegue al máximo
+Let echoes ring out for 3 s	Dejar sonar los ecos 3 s
+Adds 3 seconds after the last bar	Añade 3 segundos después del último compás
+Save without mixer effects	Guardar sin efectos del mezclador
+Leaves out the effects of every track. Volume and pan stay	Omite los efectos de todas las pistas. Volumen y paneo se quedan
+Save without master effects	Guardar sin efectos del máster
+Leaves out the effects of the Master. Its volume stays	Omite los efectos del máster. Su volumen se queda
+Also save each track separately	Guardar también cada pista por separado
+One WAV per track, next to the mix. With tracks in solo, only those	Un WAV por pista, junto a la mezcla. Con pistas en solo, solo esas
+Also save the video with this audio	Guardar también el vídeo con este audio
+MKV with the original picture	MKV con la imagen original
+Export {}	Exportar {}
+More formats	Más formatos
+Almost there	Ya casi está
+Mixing your song	Mezclando tu canción
+Writing the file	Escribiendo el archivo
+Export finished	Exportación terminada
+Export did not finish	La exportación no terminó
+Show in folder	Mostrar en la carpeta
+Try again	Intentar de nuevo
+Close	Cerrar
+Select a VST3 effect	Selecciona un efecto VST3
+This plugin is an effect, not an instrument. Add it in the mixer.	Este plugin es un efecto, no un instrumento. Añádelo en el mezclador.
+Choose an effect with an audio input	Elige un efecto con entrada de audio
+No restorable plugin settings	No hay ajustes del plugin que restaurar
+Plugin stopped during initialization. Try loading it with playback stopped.	El plugin se detuvo al iniciar. Prueba a cargarlo con la reproducción detenida.
+Melody	Melodía
+Chords	Acordes
+Arpeggio	Arpegio
+Harmonic minor	Menor armónica
+Dorian	Dórico
+Phrygian	Frigio
+Mixolydian	Mixolidio
+Major pentatonic	Pentatónica mayor
+Minor pentatonic	Pentatónica menor
+Neutral	Neutro
+Only what the style does	Solo lo que hace el estilo
+Happy	Alegre
+Bright and light, moving up	Claro y ligero, hacia arriba
+Sad	Triste
+Slow falling lines with room between them	Líneas lentas que caen, con espacio entre ellas
+Love	Amor
+Romantic and warm, with rich chords	Romántico y cálido, con acordes ricos
+Dark	Oscuro
+Low and heavy, close to the root	Grave y pesado, cerca de la tónica
+Epic	Épico
+Big, rising and strong	Grande, creciente y fuerte
+Relaxed, with jazzy chords	Relajado, con acordes de jazz
+Dreamy	Soñador
+High, soft and floating	Agudo, suave y flotante
+Tense	Tenso
+Short notes that never settle	Notas cortas que nunca descansan
+Party	Fiesta
+Busy, loud and easy to sing	Movido, fuerte y fácil de cantar
+Notes changed	Notas cambiadas
+{} inserted	{} insertado
+{} is usually near {} bpm	{} suele estar cerca de {} bpm
+Ideas	Ideas
+Keeps your tune and changes a part of it, in the same channel.	Conserva tu melodía y cambia una parte, en el mismo canal.
+1 bar	1 compás
+2 bars	2 compases
+4 bars	4 compases
+8 bars	8 compases
+Feeling: {}	Ambiente: {}
+Density	Densidad
+How many notes	Cuántas notas
+Change	Cambio
+How much of your tune changes	Cuánto cambia tu melodía
+Variation	Variación
+How far it moves away from the plain pattern	Cuánto se aleja del patrón simple
+Delays every second sixteenth	Retrasa una de cada dos semicorcheas
+Humanize	Humanizar
+Small differences in timing and force	Pequeñas diferencias de tiempo y fuerza
+Keep rhythm	Mantener ritmo
+Changes only which notes play	Cambia solo qué notas suenan
+Keep notes	Mantener notas
+Changes only when they play	Cambia solo cuándo suenan
+Keep kick and snare	Mantener bombo y caja
+Another changes only hats, percussion and fills	Otra cambia solo charles, percusión y remates
+Keep hats and fills	Mantener charles y remates
+Another changes only the kick and the snare	Otra cambia solo el bombo y la caja
+Another changes only the notes	Otra cambia solo las notas
+Another changes only the rhythm. The tune follows its new beats	Otra cambia solo el ritmo. La melodía sigue sus nuevos golpes
+Follow the song	Seguir la canción
+Use the chords that already play in these bars. A bass follows the kick as well	Usa los acordes que ya suenan en estos compases. Un bajo también sigue al bombo
+Octaves up or down	Octavas arriba o abajo
+OCTAVE	OCTAVA
+New channel	Nuevo canal
+My notes	Mis notas
+Replace them	Reemplazarlas
+This pattern	Este patrón
+Drum channels	Canales de batería
+Loading	Cargando
+Changes pattern {} of {}	Cambia el patrón {} de {}
+Replaces	Reemplaza
+Writes to	Escribe en
+{} pattern {} of {}	{} patrón {} de {}
+Replaces pattern {}, bar {}	Reemplaza el patrón {}, compás {}
+Stop	Detener
+Needs an audio output, and no recording running	Necesita una salida de audio y ninguna grabación en curso
+With the song	Con la canción
+Off plays the idea alone	Apagado toca la idea sola
+Apply	Aplicar
+Another	Otra
+Rhythm and notes are both kept	El ritmo y las notas se mantienen ambos
+Back	Atrás
+The idea before this one	La idea anterior a esta
+No.	N.º
+Number of this idea. The same number and settings always give the same notes	Número de esta idea. El mismo número con los mismos ajustes siempre da las mismas notas
+Melody ideas	Ideas de melodía
+Writes melodies, chords, bass and drums, or changes the notes that are already here	Escribe melodías, acordes, bajo y batería, o cambia las notas que ya están aquí
+Dynamics	Dinámica
+Equalizer	Ecualizador
+Movement	Movimiento
+VST3 effect	Efecto VST3
+Soft keys	Teclas suaves
+Bell-like FM	FM con sonido de campana
+Wide pad	Pad ancho
+Round bass	Bajo redondo
+Short pluck	Pluck corto
+Drum	Batería
+Clap	Palmas
+Hat	Charles
+Ready	Listo
+Change instrument	Cambiar instrumento
+on {}	en {}
+to a new channel	a un nuevo canal
+Search instruments	Buscar instrumentos
+Turn an audio file into a channel	Convertir un archivo de audio en canal
+Scan	Escanear
+Look for new plug-ins on this computer	Buscar plugins nuevos en este ordenador
+Other file…	Otro archivo…
+Open a VST3 from an unusual place	Abrir un VST3 desde un lugar poco común
+VST3 instrument	Instrumento VST3
+YOUR PLUG-INS	TUS PLUGINS
+Looking for VST3 instruments…	Buscando instrumentos VST3…
+No VST3 instruments found. Press Scan after installing one.	No se encontraron instrumentos VST3. Pulsa Escanear después de instalar uno.
+Nothing with that name	Nada con ese nombre
+MADE FOR RUSTLE	HECHO PARA RUSTLE
+Synthesizer with over 80 ready sounds	Sintetizador con más de 80 sonidos listos
+117 instruments and drum kits, or your own samples	117 instrumentos y baterías, o tus propios samples
+{} stopped. Starting it again…	{} se detuvo. Iniciándolo otra vez…
+Adding effect…	Añadiendo efecto…
+Opening VST3 in a separate process…	Abriendo VST3 en un proceso separado…
+Track changed while loading	La pista cambió durante la carga
+{} added to {}	{} añadido a {}
+VST3 could not load • {}	No se pudo cargar el VST3 • {}
+Failed to load effect	No se pudo cargar el efecto
+Effects on {}	Efectos en {}
+Move to track	Mover a la pista
+Reload from last snapshot	Recargar desde el último estado
+Parameters and automation	Parámetros y automatización
+Remove	Quitar
+Click to reactivate • Right-click for options	Clic para reactivar • Clic derecho para opciones
+Click to open  ·  Drag to move  ·  Right-click for options	Clic para abrir  ·  Arrastra para mover  ·  Clic derecho para opciones
+Mix {}%  ·  Drag vertically  ·  Right-click to automate it	Mezcla {}%  ·  Arrastra en vertical  ·  Clic derecho para automatizar
+Enable effect	Activar efecto
+Old channel strip	Canal antiguo
+Tone settings from an earlier version still color this track	Los ajustes de tono de una versión anterior aún colorean esta pista
+Save preset	Guardar preset
+Keeps these effects, the mixer settings and the instrument in an .rst file	Guarda estos efectos, los ajustes del mezclador y el instrumento en un archivo .rst
+Load preset	Cargar preset
+You can also drag an .rst file onto the track	También puedes arrastrar un archivo .rst a la pista
+Done	Hecho
+to {}	en {}
+Search effects or vendors	Buscar efectos o fabricantes
+Open VST3…	Abrir VST3…
++ Folder	+ Carpeta
+All	Todos
+Your plug-ins	Tus plugins
+{}  ·  Right-click a control to automate it	{}  ·  Clic derecho en un control para automatizarlo
+Plugin editor	Editor del plugin
+Filter parameters	Filtrar parámetros
+The plugin closed while opening its window. It restarts with its last saved settings.	El plugin se cerró al abrir su ventana. Se reinicia con sus últimos ajustes guardados.
+Light	Claro
+Heavy	Pesado
+Always full	Siempre al máximo
+Modulation {}	Modulación {}
+Control {}: {}	Control {}: {}
+Pedal down	Pedal pisado
+The language file {}.txt is gone.	El archivo de idioma {}.txt ya no está.
+The language could not be loaded. Check your connection and choose it again.	No se pudo cargar el idioma. Comprueba tu conexión y elígelo otra vez.
+This language file has no words in it.	Este archivo de idioma no tiene palabras.
+Today {}:{}	Hoy {}:{}
+Yesterday {}:{}	Ayer {}:{}
+Crab	Cangrejo
+Remove from this list	Quitar de esta lista
+The project itself is not deleted	El proyecto en sí no se elimina
+No project matches "{}".	Ningún proyecto coincide con "{}".
+There is no Rustle project in that folder.	No hay ningún proyecto de Rustle en esa carpeta.
+Demo song	Canción de demostración
+Your first song starts here	Tu primera canción empieza aquí
+A new project asks for a folder. The song, its recordings and its exports are kept there.	Un proyecto nuevo pide una carpeta. La canción, sus grabaciones y sus exportaciones se guardan allí.
+Or drop files here: Rustle and FL Studio projects, audio, MIDI.	O suelta archivos aquí: proyectos de Rustle y FL Studio, audio, MIDI.
+Unsaved work	Trabajo sin guardar
+Unsaved work, one step earlier	Trabajo sin guardar, un paso antes
+Recover	Recuperar
+Projects	Proyectos
+{} of {}	{} de {}
+Search	Buscar
+List	Lista
+Name	Nombre
+Modified	Modificado
+Folder	Carpeta
+File not found	Archivo no encontrado
+{} bars	{} compases
+1 track	1 pista
+No preview until it is opened	Sin vista previa hasta abrirlo
+No audio	Sin audio
+Invalid format	Formato no válido
+Invalid audio	Audio no válido
+The online library does not answer. Trying again…	La biblioteca en línea no responde. Intentando otra vez…
+That is all for now. Freesound has more in {}, other searches work.	Es todo por ahora. Freesound tiene más en {}, otras búsquedas funcionan.
+Invalid response	Respuesta no válida
+Browser	Navegador
+Folders	Carpetas
+For you	Para ti
+{} CC0 previews	{} muestras CC0
+Search interrupted	Búsqueda interrumpida
+Link downloaded sounds…	Enlazar sonidos descargados…
+Choose your local Splice or Pixabay folder	Elige tu carpeta local de Splice o Pixabay
+{}  ·  CC0, free to use	{}  ·  CC0, uso libre
+Where it comes from	De dónde viene
+PLACES	LUGARES
+Add a sample folder	Añadir una carpeta de samples
+Project samples	Samples del proyecto
+Show in Explorer	Mostrar en el Explorador
+Remove from Places	Quitar de Lugares
+Your samples, one click away	Tus samples, a un clic
+Add sample folder	Añadir carpeta de samples
+Import one file…	Importar un archivo…
+Up one folder	Subir una carpeta
+Refresh	Actualizar
+Nothing to show in this folder	Nada que mostrar en esta carpeta
+No match in this folder	Sin coincidencias en esta carpeta
+Add to Channel Rack	Añadir al Channel Rack
+Add to Playlist at the playhead	Añadir a la Playlist en el cursor
+Graphite	Grafito
+Charcoal	Carbón
+Plum	Ciruela
+Midnight	Medianoche
+Ocean	Océano
+Forest	Bosque
+Wine	Vino
+Coffee	Café
+Arctic	Ártico
+Black	Negro
+Rose	Rosa
+Mint	Menta
+AI  ·  {}	IA  ·  {}
+{} is now inside {}	{} está ahora dentro de {}
+{} is a main track again	{} vuelve a ser una pista principal
+Chromatic	Cromática
+Saw	Sierra
+Square	Cuadrada
+Triangle	Triángulo
+Sine	Seno
+Band	Banda
+shape	forma
+frequency	frecuencia
+gain	ganancia
+Knee	Rodilla
+Ceiling	Techo
+Duck above	Atenuar por encima de
+Duck depth	Profundidad de atenuación
+Drive	Saturación
+Softness	Suavidad
+Amount	Cantidad
+Flavor	Sabor
+Warm	Cálido
+Bright	Brillante
+Air	Aire
+Rate	Velocidad
+Depth	Profundidad
+Wave A	Onda A
+Wave B	Onda B
+Tune B	Afinación B
+Blend	Mezcla
+Unison	Unísono
+Detune	Desafinar
+Noise	Ruido
+Resonance	Resonancia
+Filter env	Env. del filtro
+Rhythm	Ritmo
+Tone and color	Tono y color
+Space and movement	Espacio y movimiento
+Seven simple bands, or sixteen with dynamics	Siete bandas simples, o dieciséis con dinámica
+Even out dynamics	Nivela la dinámica
+Lookahead peak control for loud mixes	Control anticipado de picos para mezclas fuertes
+Rounded peaks and gentle saturation	Picos redondeados y saturación suave
+One knob for fuller, brighter sound	Una perilla para un sonido más lleno y brillante
+Pitch correction for solo vocals	Corrección de afinación para voces solistas
+Clean, tape, analog, lo-fi and reverse repeats	Repeticiones limpias, de cinta, analógicas, lo-fi e invertidas
+Seven spaces, from a small room to endless clouds	Siete espacios, de una sala pequeña a nubes sin fin
+Width and movement	Anchura y movimiento
+Jet sweeps, free or locked to the beat	Barridos de jet, libres o al ritmo
+Up to seven moving voices, in the spirit of Flangus	Hasta siete voces en movimiento, al estilo de Flangus
+Filter moved by a rhythm or by the sound itself	Filtro movido por un ritmo o por el propio sonido
+Volume and position that move with the song	Volumen y posición que se mueven con la canción
+Metallic shifts, slow barber poles and ring modulation	Desplazamientos metálicos, espirales lentas y modulación en anillo
+Three compressors for lows, mids and highs	Tres compresores para graves, medios y agudos
+Six kinds of distortion, from tube to fuzz	Seis tipos de distorsión, de válvula a fuzz
+Sharper or softer hits, longer or shorter tails	Golpes más duros o suaves, colas más largas o cortas
+Makes a voice sing chords like a robot	Hace que una voz cante acordes como un robot
+Preset synthesizer	Sintetizador de presets
+Sampled instruments, and your own samples	Instrumentos sampleados y tus propios samples
+Smooth optical tube leveling for vocals	Nivelación óptica suave para voces
+Very fast, aggressive compression	Compresión muy rápida y agresiva
+Holds drums or a whole mix together	Une la batería o toda la mezcla
+Broad, musical lows and air	Graves y aire amplios y musicales
+Warm saturation with gentle wow	Saturación cálida con una leve oscilación
+Softens sharp S sounds	Suaviza las eses ásperas
+Silences noise between phrases	Silencia el ruido entre frases
+Wider sides with solid mono bass	Lados más anchos con graves firmes en mono
+Lo-fi grit from old samplers	Aspereza lo-fi de samplers antiguos
+Slow sweeping movement	Movimiento lento de barrido
+Repeats, half time, stops and gates in time with the song	Repeticiones, medio tiempo, paradas y puertas al ritmo de la canción
+Mid	Medio
+Side	Lados
+Left	Izquierda
+Right	Derecha
+Basic	Básico
+Advanced	Avanzado
+Listen to band	Escuchar la banda
+Auto gain	Ganancia automática
+Fall	Caída
+Rise	Subida
+Random	Aleatorio
+Free	Libre
+Clock	Reloj
+Polarity	Polaridad
+Plus	Más
+Minus	Menos
+Cross	Cruzado
+Type	Tipo
+LFO amount	Cantidad de LFO
+LFO length	Duración del LFO
+LFO shape	Forma del LFO
+Follow	Seguir
+Smooth	Suavizar
+Shift	Desplazar
+Ring	Anillo
+Direction	Dirección
+Up	Arriba
+Down	Abajo
+Low split	División grave
+High split	División aguda
+Lift	Elevar
+Style	Estilo
+Tube	Válvula
+Hard	Duro
+Fold	Pliegue
+Rectify	Rectificar
+Focus	Foco
+Boost	Realce
+Fast	Rápido
+Slow	Lento
+Only above	Solo por encima de
+Carrier	Portadora
+Pulse	Pulso
+Whisper	Susurro
+Chord	Acorde
+One note	Una nota
+Octaves	Octavas
+Fifth	Quinta
+Minor 7	Menor 7
+Major 7	Mayor 7
+Formant	Formante
+Clearness	Claridad
+Room	Habitación
+Chamber	Cámara
+Plate	Placa
+Hall	Sala
+Cathedral	Catedral
+Clean	Limpio
+Tape	Cinta
+Analog	Analógico
+Pre-delay	Predelay
+Diffusion	Difusión
+Mod rate	Vel. de modulación
+Mod depth	Prof. de modulación
+Bass decay	Cola de graves
+Bass below	Graves por debajo de
+Early	Primeras reflexiones
+Freeze	Congelar
+Time	Tiempo
+Milliseconds	Milisegundos
+Retune	Reafinar
+Keep vibrato	Mantener vibrato
+Throat	Garganta
+Any voice	Cualquier voz
+Tracking	Seguimiento
+Classic	Clásico
+Vibrato rate	Velocidad del vibrato
+Vibrato delay	Retardo del vibrato
+Tune	Afinación
+Fine tune	Afinación fina
+Play mode	Modo de tocar
+Sample start	Inicio del sample
+Forward	Normal
+Human	Humano
+Space	Espacio
+Damaged instrument	Instrumento dañado
+No samples in that folder. Vault opens WAV, FLAC, OGG and MP3.	No hay samples en esa carpeta. Vault abre WAV, FLAC, OGG y MP3.
+This SFZ file has no regions that Vault can play.	Este archivo SFZ no tiene regiones que Vault pueda tocar.
+Half time	Medio tiempo
+Half time, long	Medio tiempo, largo
+Repeat beat	Repetir pulso
+Repeat 1/8	Repetir 1/8
+Stutter end	Tartamudeo al final
+Reverse end	Invertir el final
+Tape stop	Parada de cinta
+Chop	Picar
+Cut end	Cortar el final
+Rustle • {} notes	Rustle • {} notas
+Selection exceeds the pattern length limit.	La selección supera el límite de longitud del patrón.
+Rustle • {} clips	Rustle • {} clips
+Selection does not fit here. Choose an earlier track or position.	La selección no cabe aquí. Elige una pista o posición anterior.
+Fade in  {} steps	Fundido de entrada  {} pasos
+Fade out  {} steps	Fundido de salida  {} pasos
+Gain  {} dB	Ganancia  {} dB
+Position  {}	Posición  {}
+Text	Texto
+Heading 1	Título 1
+Heading 2	Título 2
+Heading 3	Título 3
+Bulleted list	Lista con viñetas
+Numbered list	Lista numerada
+To-do	Tarea
+Quote	Cita
+Divider	Separador
+Notes	Notas
+PAGES	PÁGINAS
+Untitled	Sin título
+Duplicate page	Duplicar página
+Delete page	Eliminar página
+New page	Nueva página
+Blank	En blanco
+Song checklist	Lista de tareas de la canción
+Mix notes	Notas de mezcla
+Lyrics	Letra
+Heading	Título
+Write, or press / for blocks	Escribe, o pulsa / para bloques
+TURN INTO	CONVERTIR EN
+Options	Opciones
+Song position	Posición en la canción
+Notes could not be saved: {}	No se pudieron guardar las notas: {}
+Notes  ·  {}	Notas  ·  {}
+Open in a window of its own, for another screen	Abrir en su propia ventana, para otra pantalla
+That sound could not be downloaded.	Ese sonido no se pudo descargar.
+This sound could not be downloaded.	Este sonido no se pudo descargar.
+Preview	Vista previa
+Reset	Restablecer
+Next preset	Preset siguiente
+Yours	Tuyos
+Delete this preset	Eliminar este preset
+Name of your preset	Nombre de tu preset
+Previous preset	Preset anterior
+Band {}	Banda {}
+Drag a point   ·   Wheel: width	Arrastra un punto   ·   Rueda: anchura
+No bands	Sin bandas
+Add a band  ·  Or double-click the graph	Añadir una banda  ·  O doble clic en el gráfico
+Remove this band  ·  Or right-click its point	Quitar esta banda  ·  O clic derecho en su punto
+Hold to hear only this band	Mantén pulsado para oír solo esta banda
+Dynamic	Dinámico
+Automatic threshold	Umbral automático
+The band reacts to what stands out from its usual level	La banda reacciona a lo que sobresale de su nivel habitual
+Keeps the loudness while you equalize	Mantiene la sonoridad mientras ecualizas
+Double-click: new band  ·  Alt + drag: dynamic  ·  Wheel: width	Doble clic: nueva banda  ·  Alt + arrastrar: dinámico  ·  Rueda: anchura
+Holds the tail for as long as this is on	Mantiene la cola mientras esté activado
+TONE	TONO
+SPACE	ESPACIO
+MOVEMENT	MOVIMIENTO
+Repeats what is in the delay for as long as this is on	Repite lo que hay en el delay mientras esté activado
+Use {} {}	Usar {} {}
+The key that fits what was sung so far	La tonalidad que encaja con lo cantado hasta ahora
+Play the vocal to see its notes	Reproduce la voz para ver sus notas
+Click to choose the notes your voice can land on	Haz clic para elegir las notas en las que puede caer tu voz
+Retune speed	Velocidad de afinación
+Add vibrato	Añadir vibrato
+Steps	Pasos
+Drag draws one level per step	Arrastrar dibuja un nivel por paso
+Ramps	Rampas
+Drag draws lines between steps	Arrastrar dibuja líneas entre pasos
+Drag to draw  ·  Right-drag to erase  ·  Shift: fine	Arrastra para dibujar  ·  Botón derecho para borrar  ·  Shift: fino
+Now	Ahora
+{} steps back	{} pasos atrás
+All sounds	Todos los sonidos
+Oscillators	Osciladores
+Filter & amp	Filtro y amp
+That track already receives sound from this one, so it cannot drive it.	Esa pista ya recibe sonido de esta, así que no puede controlarla.
+Turn effect on or off	Activar o desactivar el efecto
+Sidechain from	Sidechain desde
+This effect then reacts to that track, for example the kick. The track keeps playing. Mute it to use it only as a trigger	Este efecto reacciona entonces a esa pista, por ejemplo el bombo. La pista sigue sonando. Siléncala para usarla solo como disparador
+The video has no audio track.	El vídeo no tiene pista de audio.
+Vocal	Voz
+You have the latest version.	Tienes la última versión.
+Drag: cutoff and resonance  ·  Wheel: resonance	Arrastrar: corte y resonancia  ·  Rueda: resonancia
+RHYTHM	RITMO
+FOLLOW THE SOUND	SEGUIR EL SONIDO
+Drag the lines  ·  Wheel: gain of the band	Arrastra las líneas  ·  Rueda: ganancia de la banda
+LOW	GRAVE
+MID	MEDIO
+HIGH	AGUDO
+Soft ceiling	Techo suave
+BEFORE THE DRIVE	ANTES DE LA SATURACIÓN
+Preparing the samples… {}%	Preparando los samples… {}%
+{} not found: {}	{} no encontrado: {}
+Open a folder of samples or an SFZ file	Abre una carpeta de samples o un archivo SFZ
+{} samples, the first 30 minutes of sound	{} samples, los primeros 30 minutos de sonido
+Play	Reproducir
+Folder…	Carpeta…
+Builds an instrument from samples named by note, like Piano C3 v2.wav	Crea un instrumento con samples nombrados por nota, como Piano C3 v2.wav
+Choose a folder of samples	Elige una carpeta de samples
+Files…	Archivos…
+Open samples or an SFZ instrument	Abrir samples o un instrumento SFZ
+Samples and SFZ	Samples y SFZ
+Brightness	Brillo
+Fine	Fino
+Every sample shows here as a block: keys from left to right, loudness upwards	Cada sample aparece aquí como un bloque: teclas de izquierda a derecha, volumen hacia arriba
+Root	Tónica
+Play to the end	Reproducir hasta el final
+All notes	Todas las notas
+Pentatonic major	Pentatónica mayor
+Pentatonic minor	Pentatónica menor
+Listening to the clip…	Escuchando el clip…
+No sung notes were found. Choose a clip with a single, dry voice.	No se encontraron notas cantadas. Elige un clip con una sola voz, sin efectos.
+Play clip	Reproducir clip
+Space  ·  Plays only this clip	Espacio  ·  Reproduce solo este clip
+Hear the recording as it was	Oír la grabación como era
+Tuned	Afinado
+Show all	Mostrar todo
+Fits the whole clip in the window	Encaja todo el clip en la ventana
+Right-click a note	Clic derecho en una nota
+Center on the note	Centrar en la nota
+Flatten	Aplanar
+Back to the original	Volver al original
+In tune	Afinado
+{} cents too high	{} cents por encima
+{} cents too low	{} cents por debajo
+All {} notes	Las {} notas
+{} notes selected	{} notas seleccionadas
+All in tune	Todo afinado
+{} out of tune	{} desafinadas
+Pulls each note to the exact pitch	Lleva cada nota a la afinación exacta
+How much vibrato and movement stays. 0% is flat, 100% is the original	Cuánto vibrato y movimiento queda. 0% es plano, 100% es el original
+Transition	Transición
+How slowly one note slides into the next	Con qué lentitud una nota se desliza a la siguiente
+Puts the notes in tune and keeps the natural movement	Afina las notas y conserva el movimiento natural
+Select all	Seleccionar todo
+Semitones	Semitonos
+Shift + drag: fine  ·  Double-click: cut a note  ·  Hold the wheel: move	Shift + arrastrar: fino  ·  Doble clic: cortar una nota  ·  Mantener la rueda: mover
+Track preset with instrument	Preset de pista con instrumento
+Track preset	Preset de pista
+Rustle track preset	Preset de pista de Rustle
+Preset {} saved	Preset {} guardado
+Loading preset…	Cargando preset…
+This file is not a track preset	Este archivo no es un preset de pista
+The preset could not load • {}	No se pudo cargar el preset • {}
+The preset could not load	No se pudo cargar el preset
+Preset loaded on {}	Preset cargado en {}
+Not available on this PC: {}	No disponible en este PC: {}
+Invalid or incompatible project	Proyecto no válido o incompatible
+Invalid project settings, master or routing	Ajustes, máster o rutas del proyecto no válidos
+Invalid project data on track {}	Datos del proyecto no válidos en la pista {}
+Invalid WAV	WAV no válido
+Empty or invalid audio	Audio vacío o no válido
+Missing instrument: {}	Falta el instrumento: {}
+Cancelled	Cancelado
+{}: missing sample {}	{}: falta el sample {}
+Sample added to the Channel Rack	Sample añadido al Channel Rack
+Add a sound to start a beat	Añade un sonido para empezar un ritmo
+Drop a sample here, or choose one below	Suelta un sample aquí, o elige uno abajo
+Add channel	Añadir canal
+Unmute	Quitar silencio
+Click to select  ·  Double-click for the Piano Roll  ·  Right-click for options	Clic para seleccionar  ·  Doble clic para el Piano Roll  ·  Clic derecho para opciones
+Change instrument…	Cambiar instrumento…
+Load another sample…	Cargar otro sample…
+Fill every {} steps	Rellenar cada {} pasos
+Clear pattern	Vaciar patrón
+Delete channel	Eliminar canal
+Click to open the Piano Roll	Clic para abrir el Piano Roll
+Sample, synthesizer or VST3 instrument	Sample, sintetizador o instrumento VST3
+or drop samples here	o suelta samples aquí
+Export cancelled	Exportación cancelada
+Cannot reserve {}: {}	No se puede reservar {}: {}
+Destination busy. Mix saved to {}	Destino ocupado. Mezcla guardada en {}
+Unsupported WAV depth or sample rate	Profundidad o frecuencia de WAV no compatible
+Invalid audio level after normalization	Nivel de audio no válido después de normalizar
+Silent mix. Check clips, mute and solo.	Mezcla en silencio. Revisa clips, silencio y solo.
+Peak {} dBFS   RMS {} dBFS   Clipped samples {}	Pico {} dBFS   RMS {} dBFS   Muestras saturadas {}
+Selection outside project	Selección fuera del proyecto
+Mix exceeds the 4 GiB WAV limit. Export a shorter selection.	La mezcla supera el límite de 4 GiB de WAV. Exporta una selección más corta.
+Invalid audio sample. Check the mixer and effects.	Muestra de audio no válida. Revisa el mezclador y los efectos.
+Draw  ·  Click to add, drag to move	Dibujar  ·  Clic para añadir, arrastra para mover
+Select  ·  Also Ctrl + drag	Seleccionar  ·  También Ctrl + arrastrar
+Move the view  ·  Also by holding the mouse wheel	Mover la vista  ·  También manteniendo la rueda del ratón
+STEPS	PASOS
+Pattern length	Longitud del patrón
+selected notes	notas seleccionadas
+all notes	todas las notas
+Quantize	Cuantizar
+Snap {} to the grid	Ajustar {} a la cuadrícula
+Stretch {} up to the next one	Estirar {} hasta la siguiente
+Chord {}	Acorde {}
+Build a chord on the selected notes	Crear un acorde sobre las notas seleccionadas
+Tools {}	Herramientas {}
+Show other channels	Mostrar otros canales
+Transpose {}	Transponer {}
+Fit every note in the view	Encajar todas las notas en la vista
+Zoom  ·  Ctrl + wheel for time, Alt + wheel for keys	Zoom  ·  Ctrl + rueda para el tiempo, Alt + rueda para las teclas
+This track holds a recording	Esta pista contiene una grabación
+Select a synth track to write notes, or tune the recording instead	Selecciona una pista de sintetizador para escribir notas, o afina la grabación
+Open the pitch editor	Abrir el editor de afinación
+Drag to move the playhead  ·  Right-drag to scroll	Arrastra para mover el cursor  ·  Arrastra con el botón derecho para desplazarte
+Click to add a note  ·  Drag to move  ·  Right-click to delete	Clic para añadir una nota  ·  Arrastra para mover  ·  Clic derecho para eliminar
+Strum down	Rasgueo hacia abajo
+Chords start with their highest note	Los acordes empiezan por su nota más aguda
+Strum up	Rasgueo hacia arriba
+Chords start with their lowest note	Los acordes empiezan por su nota más grave
+Arpeggio up	Arpegio ascendente
+One note after the other, on the grid	Una nota tras otra, en la cuadrícula
+Arpeggio down	Arpegio descendente
+From the highest note to the lowest	De la nota más aguda a la más grave
+Arpeggio up and down	Arpegio arriba y abajo
+Up, then back down	Sube y luego baja
+Cut notes at every line of the grid	Corta las notas en cada línea de la cuadrícula
+Glue	Pegar
+Join notes of the same key that touch	Une notas de la misma tecla que se tocan
+Small random changes of time and velocity	Pequeños cambios aleatorios de tiempo y velocidad
+Flip	Voltear
+Flip in time	Voltear en el tiempo
+The last note comes first	La última nota va primero
+Flip keys	Voltear teclas
+High notes become low ones	Las notas agudas pasan a graves
+Twice as fast	El doble de rápido
+Half the distance and half the length	Mitad de distancia y mitad de duración
+Half as fast	La mitad de rápido
+Twice the distance and twice the length	Doble de distancia y doble de duración
+the Playlist	la Playlist
+Guitar	Guitarra
+Create automation clip	Crear clip de automatización
+left: {}	izquierda: {}
+The list of sounds has another form.	La lista de sonidos tiene otro formato.
+The list of sounds is empty.	La lista de sonidos está vacía.
+Invalid address	Dirección no válida
+Made for Rustle	Hechos para Rustle
+File	Archivo
+Open…	Abrir…
+Recover autosave	Recuperar autoguardado
+Import audio / MIDI	Importar audio / MIDI
+Save as…	Guardar como…
+Back to the start page with your recent projects	Volver a la página de inicio con tus proyectos recientes
+Export…	Exportar…
+Export MIDI	Exportar MIDI
+MIDI saved	MIDI guardado
+Settings…	Ajustes…
+Insert effect	Insertar efecto
+Edit	Editar
+Rename track	Renombrar pista
+Ideas…	Ideas…
+View	Ver
+Project notes	Notas del proyecto
+Video monitor…	Monitor de vídeo…
+Open reference video	Abrir vídeo de referencia
+Video	Vídeo
+Download video support once? Rustle will download FFmpeg (39 MB from PyPI), verify it and keep it locally for offline use.	¿Descargar el soporte de vídeo una vez? Rustle descargará FFmpeg (39 MB desde PyPI), lo verificará y lo guardará aquí para usarlo sin conexión.
+Library	Biblioteca
+Editors and mixer	Editores y mezclador
+Open in separate window	Abrir en ventana separada
+Swap side panels	Intercambiar paneles laterales
+Editors above Playlist	Editores encima de la Playlist
+Reset layout	Restablecer disposición
+Help	Ayuda
+Update to {}	Actualizar a {}
+Plug-ins	Plugins
+(not saved)	(sin guardar)
+Play / Pause • Space	Reproducir / Pausa • Espacio
+Stop • return to start	Detener • volver al inicio
+Record • Ctrl + R • Right-click to choose what	Grabar • Ctrl + R • Clic derecho para elegir qué
+Records: {}	Graba: {}
+Metronome	Metrónomo
+Pattern	Patrón
+Song	Canción
+Play the open pattern	Reproducir el patrón abierto
+Play the Playlist	Reproducir la Playlist
+Click here in time with the music to set the tempo	Haz clic aquí al ritmo de la música para fijar el tempo
+Time the sound needs of what it has  ·  {} late blocks\nIf it gets close to 100%, raise the buffer in Settings > Audio	Tiempo que el sonido necesita del que tiene  ·  {} bloques tardíos\nSi se acerca al 100%, sube el búfer en Ajustes > Audio
+What to record	Qué grabar
+MIDI keyboard notes	Notas del teclado MIDI
+Metronome while recording	Metrónomo al grabar
+Recording settings…	Ajustes de grabación…
+Drag to detach • Double-click to toggle	Arrastra para separar • Doble clic para alternar
+Preparing video	Preparando el vídeo
+Setting up the video decoder…	Configurando el decodificador de vídeo…
+Video setup interrupted.	Configuración de vídeo interrumpida.
+Exporting   {}%	Exportando   {}%
+Dock Playlist	Acoplar la Playlist
+Dock • {}	Acoplar • {}
+Dock in main window	Acoplar en la ventana principal
+Drag • Shift for fine adjustment • Double-click to reset	Arrastra • Shift para ajuste fino • Doble clic para restablecer
+The download did not finish. Try again.	La descarga no terminó. Inténtalo otra vez.
+GitHub unavailable or release missing	GitHub no disponible o falta la versión
+Signature rejected	Firma rechazada
+Invalid version	Versión no válida
+Unsupported video dimensions	Dimensiones de vídeo no compatibles
+No video frame at this position	No hay fotograma de vídeo en esta posición
+Rustle   /   Video	Rustle   /   Vídeo
+No readable audio stream	No hay audio legible
+Mute video	Silenciar vídeo
+Monitor only • excluded from export	Solo monitor • excluido de la exportación
+No audio output	Sin salida de audio
+Resize to source pixels	Cambiar al tamaño original en píxeles
+Invalid encoder or quality preset	Codificador o calidad no válidos
+Choose a different file from the input.	Elige un archivo distinto de la entrada.
+Temporary output already exists. Choose another filename.	El archivo temporal ya existe. Elige otro nombre.
+Load a video and clear the loop first	Carga un vídeo y borra el bucle primero
+Choose a different file from the source video.	Elige un archivo distinto del vídeo original.
+Encoder returned an empty file. Original output preserved.	El codificador devolvió un archivo vacío. Se conservó el original.
+Saved {}	Guardado {}
+Video mix saved to {}	Mezcla con vídeo guardada en {}
+Video support download failed. Check your connection and reopen the video.	Falló la descarga del soporte de vídeo. Comprueba tu conexión y vuelve a abrir el vídeo.
+Could not verify the video decoder.	No se pudo verificar el decodificador de vídeo.
+Choose a folder	Elige una carpeta
+Track and clips deleted  ·  Ctrl Z to undo	Pista y clips eliminados  ·  Ctrl Z para deshacer
+Save the changes before closing the project?	¿Guardar los cambios antes de cerrar el proyecto?
+Save the changes to "{}" before closing it?	¿Guardar los cambios en "{}" antes de cerrarlo?
+Project closed	Proyecto cerrado
+Choose the project folder	Elige la carpeta del proyecto
+Project	Proyecto
+Save failed. Close with only a recovery copy?	No se pudo guardar. ¿Cerrar solo con una copia de recuperación?
+Gentle	Suave
+Major	Mayor
+Minor	Menor
+Key	Tonalidad
+Scale	Escala
+Mode	Modo
+Off	Apagado
+On	Encendido
+Natural	Natural
+Gain	Ganancia
+Emphasis	Énfasis
+Compress	Comprimir
+Limit	Limitar
+Peak reduction	Reducción de picos
+Bandwidth	Ancho de banda
+Cut frequency	Frec. de corte
+High boost	Realce agudo
+High cut	Corte agudo
+High frequency	Frec. aguda
+Low boost	Realce grave
+Low cut	Corte grave
+Low frequency	Frec. grave
+Hiss	Siseo
+Ignore bass	Ignorar graves
+Makeup	Compensación
+Mono below	Mono por debajo de
+Only the S	Solo la S
+Range	Rango
+Ratio	Proporción
+Reduction	Reducción
+Sample rate	Frec. de muestreo
+Speed	Velocidad
+Spread	Apertura
+Threshold	Umbral
+Tone	Tono
+Tubes	Válvulas
+Frequency	Frecuencia
+Filter decay	Decay del filtro
+LFO rate	Velocidad del LFO
+LFO filter	LFO al filtro
+Low pass	Paso bajo
+High pass	Paso alto
+Band pass	Paso banda
+Low shelf	Shelf grave
+High shelf	Shelf agudo
+Metal	Metal
+Straight	Recto
+Hits	Golpes
+Shape	Forma
+Slope	Pendiente
+Peak	Pico
+Stereo	Estéreo
+Dry	Seco
+Wet	Mojado
+Solo	Solo
+threshold	umbral
+slope	pendiente
+stereo	estéreo
+ratio	proporción
+band	banda
+on	activado
+auto threshold	umbral automático
+dynamic range	rango dinámico
+Take	Toma
+Delay time	Tiempo del delay

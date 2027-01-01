@@ -1398,3 +1398,101 @@ fn closing_a_project_returns_to_the_start_page() {
     assert!(s.landing && s.path.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+// How much of the time a real song needs, on one core and on several, and that both sound
+// the same. RUSTLE_TEST_SONG, RUSTLE_TEST_FROM and RUSTLE_TEST_EXE say what to play.
+#[test]
+#[ignore]
+fn the_cost_of_a_song() {
+    let var = |k: &str| std::env::var(k).ok();
+    let p = Project::load(var("RUSTLE_TEST_SONG").unwrap().as_ref()).unwrap();
+    let hz = 48000;
+    let from: f64 = var("RUSTLE_TEST_FROM").map_or(256., |v| v.parse().unwrap());
+    let n = crate::host::N;
+    let at = (from * hz as f64 * 15. / p.bpm as f64) as u64 / n as u64 * n as u64;
+    let run = |alone: bool, p: &Project| {
+        let mut e = crate::engine::Engine::new(p, hz).live();
+        if alone {
+            e.alone();
+        }
+        e.listen_in();
+        let (mut cost, mut sum) = (vec![], 0f64);
+        let mut each = vec![0f64; p.tracks.len()];
+        for b in 0..2400u64 {
+            let t = std::time::Instant::now();
+            e.frame(at + b * n as u64, false);
+            let us = t.elapsed().as_micros() as f64;
+            for k in 0..n as u64 {
+                sum += e.frame(at + b * n as u64 + k, false).iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+            }
+            for (k, v) in each.iter_mut().enumerate() {
+                *v += e.heard(k).0.iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>();
+            }
+            if b > 300 {
+                cost.push(us * hz as f64 / (n as f64 * 1e6) * 100.);
+            }
+        }
+        cost.sort_by(f64::total_cmp);
+        let q = |u: f64| cost[(u * (cost.len() - 1) as f64) as usize];
+        println!("{} mean {:.1}% median {:.1}% p95 {:.1}% p99 {:.1}% max {:.1}% rms {:.5}", if alone { "one core " } else { "all cores" }, cost.iter().sum::<f64>() / cost.len() as f64, q(0.5), q(0.95), q(0.99), q(1.), (sum / 1e6).sqrt());
+        println!("track {}", p.tracks.iter().zip(&each).map(|(t, v)| format!("{} {:.4}", t.name, v.sqrt())).collect::<Vec<_>>().join(" | "));
+    };
+    let order = var("RUSTLE_TEST_ORDER").unwrap_or("1a".into());
+    for c in order.chars() {
+        run(c == '1', &p.offline(hz).unwrap());
+    }
+}
+// Several cores must not change a single sample, whatever feeds what.
+#[test]
+fn several_cores_sound_like_one() {
+    let mut p = Project::arrangement();
+    let n = p.tracks.len();
+    assert!(n > 4, "{n}");
+    for (i, t) in p.tracks.iter_mut().enumerate() {
+        t.inserts.push([crate::native::Kind::Reverb, crate::native::Kind::Compressor, crate::native::Kind::Delay][i % 3].insert());
+    }
+    // One track ducks another one, and two go through a third.
+    assert!(p.route(0, 1, 3));
+    p.make_bus(n - 1);
+    assert!(p.route(2, n - 1, 2) && p.route(3, n - 1, 2));
+    let p = p.offline(48000).unwrap();
+    let (mut one, mut all) = (crate::engine::Engine::new(&p, 48000), crate::engine::Engine::new(&p, 48000));
+    one.alone();
+    let mut top = 0f32;
+    for i in 0..48000 * 12 {
+        let (a, b) = (one.frame(i, false), all.frame(i, false));
+        assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "sample {i}");
+        top = top.max(a[0].abs());
+    }
+    assert!(top > 0.05, "{top}");
+}
+// A voice without effects has to come out as it was recorded, also while the song is edited.
+#[test]
+fn a_plain_voice_stays_as_it_is() {
+    let hz = 48000;
+    let mut seed = 7u32;
+    let audio: Vec<Frame> = (0..hz * 4)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            [(seed >> 8) as f32 / (1 << 24) as f32 * 0.4 - 0.2; 2]
+        })
+        .collect();
+    let mut p = Project::blank();
+    p.bpm = 112.;
+    p.master = 1.;
+    p.tracks = vec![Track::sample("Voice".into(), audio.clone(), hz, p.bpm, 0.), Track::new(Sound::Keys, 1)];
+    p.tracks[0].level = 0.5;
+    p.tracks[1].clips.clear();
+    let mut e = crate::engine::Engine::new(&p, hz);
+    for f in 0..hz as u64 * 3 {
+        // Every few milliseconds something is changed: the name or another track.
+        if f % 433 == 0 && f > 0 {
+            p.tracks[0].name = format!("Voice {}", f / 1299);
+            p.tracks[1].pan = (f % 5) as f32 * 0.1;
+            let mut new = crate::engine::Engine::new(&p, hz);
+            assert!(new.take_over(&mut e, true, f));
+            e = new;
+        }
+        let (got, want) = (e.frame(f, false)[0], audio[f as usize][0] * 0.5);
+        assert!((got - want).abs() < 1e-5, "{f}: {got} {want}");
+    }
+}

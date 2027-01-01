@@ -116,7 +116,7 @@ impl Studio {
             let t = &mut self.p.tracks[sel];
             ui.add_sized(
                 [120., 24.],
-                Label::new(RichText::new(&t.name).color(crate::backdrop::hue(t.color)).size(15.)).truncate(),
+                Label::new(RichText::new(crate::lang::own(&t.name)).color(crate::backdrop::hue(t.color)).size(15.)).truncate(),
             );
             let ac = crate::backdrop::hue(t.color);
             for (i, (glyph, hint)) in [

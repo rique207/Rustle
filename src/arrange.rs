@@ -367,7 +367,7 @@ impl Studio {
         self.note = Some(first);
         self.nav.piano = true;
         self.changed = true;
-        self.status = format!("Notes moved to {}", self.p.tracks[dst].name);
+        self.status = format!("Notes moved to {}", crate::lang::own(&self.p.tracks[dst].name));
     }
 }
 impl Track {

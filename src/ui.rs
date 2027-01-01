@@ -296,7 +296,7 @@ impl Studio {
               ui.add_space(14.);
               if width > 760. {
                 let star = if self.dirty { "  (not saved)" } else { "" };
-                let name = RichText::new(format!("{}{star}", self.p.title)).color(sub(ui));
+                let name = RichText::new(format!("{}{star}", crate::lang::own(&self.p.title))).color(sub(ui));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(18.);
                     ui.add(Label::new(name).truncate());

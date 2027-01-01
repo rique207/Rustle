@@ -477,6 +477,85 @@ impl Studio {
         }
         self.settings = open;
     }
+    // The language from the settings, with the letters that it needs.
+    pub fn speak(&self, ctx: &Context) {
+        let code = self.prefs.language.clone();
+        let ctx = ctx.clone();
+        // The file may have to come over the network first.
+        std::thread::spawn(move || {
+            let result = crate::lang::set(&code);
+            if result == Ok(false) {
+                return;
+            }
+            if result.is_ok() {
+                ctx.set_fonts(crate::fonts(&code));
+            }
+            ctx.data_mut(|d| d.insert_temp(Id::new("language-problem"), result.err().unwrap_or_default()));
+            ctx.request_repaint();
+        });
+    }
+    pub fn language_row(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let mut chosen = None;
+        let find = Id::new("language-find");
+        field(ui, "Language", "", |ui| {
+            let now = &self.prefs.language;
+            let known = crate::lang::known();
+            let name = known.iter().find(|l| &l.code == now).map_or(now.as_str(), |l| &l.name);
+            ComboBox::from_id_salt("language")
+                .width(220.)
+                .height(320.)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .selected_text(if name.is_empty() { "English" } else { name })
+                .show_ui(ui, |ui| {
+                    static ASKED: std::sync::Once = std::sync::Once::new();
+                    let ctx = ui.ctx().clone();
+                    ASKED.call_once(|| {
+                        std::thread::spawn(move || {
+                            crate::lang::refresh();
+                            ctx.request_repaint();
+                        });
+                    });
+                    let mut query = ui.data(|d| d.get_temp::<String>(find)).unwrap_or_default();
+                    ui.add(TextEdit::singleline(&mut query).hint_text("Find a language").desired_width(f32::INFINITY));
+                    let q = query.to_lowercase();
+                    ui.data_mut(|d| d.insert_temp(find, query));
+                    let mut row = |ui: &mut Ui, code: &str, name: &str, english: &str| {
+                        if !q.is_empty() && !name.to_lowercase().contains(&q) && !english.to_lowercase().contains(&q) {
+                            return;
+                        }
+                        if ui.tab_button(now == code, name).on_hover_text(english).clicked() {
+                            chosen = Some(code.to_owned());
+                            ui.close_menu();
+                        }
+                    };
+                    row(ui, "", "English", "English");
+                    for l in &known {
+                        row(ui, &l.code, &l.name, &l.english);
+                    }
+                    for own in crate::lang::made(&known) {
+                        row(ui, &own, &own, "From your Languages folder");
+                    }
+                });
+            if ui.button(icon::FOLDER_OPEN).on_hover_text("Make your own translation: opens a file with all the words").clicked() {
+                let made = crate::lang::template().and_then(|f| {
+                    std::process::Command::new("explorer").arg(format!("/select,{}", f.display())).spawn().map_err(crate::project::err)
+                });
+                if let Err(e) = made {
+                    self.notice = Some(e);
+                }
+            }
+        });
+        let problem = ui.data(|d| d.get_temp::<String>(Id::new("language-problem"))).unwrap_or_default();
+        if !problem.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, problem);
+        }
+        if let Some(code) = chosen {
+            self.prefs.language = code;
+            self.persist();
+            self.speak(&ctx);
+        }
+    }
     fn audio_page(&mut self, ui: &mut Ui, ac: Color32) {
         group(ui, "NOW PLAYING THROUGH", |ui| {
             let Some(a) = &self.a else {
@@ -748,7 +827,7 @@ impl Studio {
                 Some(_) => "The selected track has no instrument, so the nearest one plays",
                 None => "Add an instrument to hear the keyboard",
             };
-            let to = to.map_or("Nothing".into(), |i| self.p.tracks[i].name.clone());
+            let to = to.map_or("Nothing".into(), |i| crate::lang::own(&self.p.tracks[i].name));
             field(ui, "Keyboard plays", hint, |ui| ui.label(to));
             let recent = self.midi.seen.as_ref().map(|s| s.1.elapsed().as_secs_f32());
             field(ui, "Last input", "Press a key to test", |ui| {

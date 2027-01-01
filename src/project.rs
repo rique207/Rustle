@@ -963,6 +963,7 @@ impl Project {
                     if let Some(file) = samples.wait().missing.first().filter(|_| !silent) {
                         return Err(format!("{}: missing sample {file}", t.name));
                     }
+                    slot.samples = Some(samples);
                 }
             }
             if t.bypass || t.mute {

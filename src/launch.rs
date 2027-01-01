@@ -499,7 +499,7 @@ impl Studio {
         let p = ctx.layer_painter(layer).with_clip_rect(r.with_min_x(x));
         let grown = if a.fresh { ease(a.age / 0.45) } else { 1. };
         song(&p, r, a.face.as_ref(), &l, 1., grown, 0);
-        caption(ctx, &p, r, &a.name, &a.text, &l, grown);
+        caption(ctx, &p, r, &crate::lang::own(&a.name), &a.text, &l, grown);
         if u > 0. {
             beam(&ctx.layer_painter(layer), x, r, ac, 1. - (u - 0.8).max(0.) * 5.);
         }
@@ -996,7 +996,7 @@ impl Studio {
                     let cell = Rect::from_x_y_ranges(x, r.y_range());
                     let f = e.face.as_ref();
                     let (text, font) = match kind {
-                        NAME => (e.name.clone(), word(13.5)),
+                        NAME => (crate::lang::own(&e.name), word(13.5)),
                         MODIFIED => match e.time {
                             Some(t) => (modified(t), figure(12.)),
                             None => ("File not found".into(), word(12.5)),
@@ -1112,7 +1112,7 @@ fn tiles(
                         Rect::from_min_size(pos2(r.left() + 12., r.bottom() - y), vec2(r.width() - 24., 18.))
                     };
                     let (ink, soft) = (ui.visuals().text_color(), sub(ui));
-                    line(&p, at(42.), &e.name, word(13.5), if here { ink } else { soft });
+                    line(&p, at(42.), &crate::lang::own(&e.name), word(13.5), if here { ink } else { soft });
                     let tempo = e.face.as_ref().map_or(String::new(), |f| format!("{:.0} bpm", f.bpm));
                     p.text(at(23.).right_center(), Align2::RIGHT_CENTER, &tempo, word(11.5), soft);
                     let when = e.time.map_or("File not found".into(), modified);
@@ -1164,7 +1164,7 @@ fn hero(ui: &mut Ui, e: Option<&Entry>, state: &State, ac: Color32, todo: &mut O
     let row = |y: f32, h: f32| {
         Rect::from_min_max(pos2(left, r.bottom() - y), pos2(r.right() - buttons - 26., r.bottom() - y + h))
     };
-    line(&p, row(76., 34.), &e.name, word(27.), l.ink);
+    line(&p, row(76., 34.), &crate::lang::own(&e.name), word(27.), l.ink);
     let mut parts = vec![e.time.map_or("File not found".into(), modified)];
     match &e.face {
         Some(f) => {

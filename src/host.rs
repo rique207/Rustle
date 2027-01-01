@@ -31,6 +31,12 @@ pub struct Insert {
     pub glide: Arc<AtomicU32>,
     #[serde(skip)]
     pub offline: Arc<std::sync::atomic::AtomicBool>,
+    // Keeps the recordings of an instrument in memory until the engine has them too.
+    #[serde(skip)]
+    pub samples: Option<Arc<crate::native::vault::Slot>>,
+    // Blocks in a row in which nothing came in and nothing went out.
+    #[serde(skip)]
+    pub rest: Arc<AtomicU32>,
     #[serde(skip)]
     pub latency: u32,
     #[serde(skip)]
@@ -182,6 +188,8 @@ impl Insert {
             vendor,
             wet: 1.,
             glide: Arc::default(),
+            rest: Arc::default(),
+            samples: None,
             enabled: true,
             offline: live.offline.clone(),
             live: Some(live),
@@ -227,6 +235,14 @@ impl Insert {
             return;
         }
         let Some(live) = &self.live else { return };
+        // After ten seconds of silence even the longest echo is over. The plug-in wakes up
+        // with the first sound that comes in.
+        let silent = frames.iter().flatten().all(|v| v.abs() < 1e-7);
+        if !silent {
+            self.rest.store(0, Relaxed);
+        } else if self.rest.load(Relaxed) as usize * N > 10 * 48000 {
+            return;
+        }
         // A second renderer must never block the device callback.
         let Ok(mut plug) = live.audio.try_lock() else {
             self.errors.fetch_add(1, Relaxed);
@@ -249,6 +265,10 @@ impl Insert {
             0 => to,
             v => f32::from_bits(v - 1),
         };
+        if silent {
+            let over = buf.outputs.iter().flatten().all(|v| v.abs() < 1e-6);
+            self.rest.store(if over { self.rest.load(Relaxed) + 1 } else { 0 }, Relaxed);
+        }
         for i in 0..N {
             let wet = from + (to - from) * (i + 1) as f32 / N as f32;
             for k in 0..2 {

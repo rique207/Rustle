@@ -433,7 +433,7 @@ impl Studio {
                     let r = row(
                         ui,
                         &p,
-                        &item.title,
+                        &crate::lang::own(&item.title),
                         self.browser.selected.as_ref() == Some(&p),
                         ac,
                     );
@@ -554,7 +554,7 @@ impl Studio {
                     p.text(
                         r.left_center() + vec2(31., 0.),
                         Align2::LEFT_CENTER,
-                        name,
+                        crate::lang::own(name),
                         FontId::proportional(13.),
                         ui.visuals().text_color(),
                     );
@@ -634,7 +634,7 @@ impl Studio {
                         ui.weak(icon::CARET_RIGHT);
                     }
                     let name = path.file_name().unwrap_or(path.as_os_str());
-                    let text = RichText::new(name.to_string_lossy()).size(13.);
+                    let text = RichText::new(crate::lang::own(&name.to_string_lossy())).size(13.);
                     let last = k + 1 == trail.len();
                     let link = ui
                         .add(
@@ -706,7 +706,7 @@ impl Studio {
                     .to_string_lossy();
                     let r = ui
                         .push_id(j, |ui| {
-                            row(ui, x, &n, self.browser.selected.as_ref() == Some(x), ac)
+                            row(ui, x, &crate::lang::own(&n), self.browser.selected.as_ref() == Some(x), ac)
                         })
                         .inner;
                     if r.clicked() || r.double_clicked() {

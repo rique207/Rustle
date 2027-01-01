@@ -645,7 +645,7 @@ impl Studio {
             label(
                 &p,
                 pos2(x + 62. + indent, title_y),
-                t.name
+                crate::lang::own(&t.name)
                     .chars()
                     .take(((136. - indent) / 7.) as usize)
                     .collect::<String>(),
@@ -724,7 +724,7 @@ impl Studio {
                     if cr.width() > 95. {
                         format!(
                             "{}  ·  {}",
-                            src.name
+                            crate::lang::own(&src.name)
                                 .chars()
                                 .take(((cr.width() - 29.) / 6.) as usize)
                                 .collect::<String>(),
@@ -733,7 +733,7 @@ impl Studio {
                     } else if cr.width() > 49. {
                         format!(
                             "{} {}",
-                            src.name
+                            crate::lang::own(&src.name)
                                 .split_whitespace()
                                 .next()
                                 .unwrap_or("")

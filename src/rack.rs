@@ -259,7 +259,7 @@ impl Studio {
                         c,
                     );
                     let mut text = text::LayoutJob::simple_singleline(
-                        t.name.clone(),
+                        crate::lang::own(&t.name),
                         FontId::proportional(13.),
                         if t.mute { muted } else { fg },
                     );

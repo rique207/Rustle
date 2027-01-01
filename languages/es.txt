@@ -1145,6 +1145,10 @@ The owner of the song is gone. This is your own copy until they are back	El due�
 Receiving the samples of a friend… {} left	Recibiendo los samples de un amigo… faltan {}
 Your sound device is gone. Rustle plays through the one of Windows	Tu dispositivo de sonido desapareció. Rustle suena por el predeterminado de Windows
 The sound is back	El sonido volvió
+This is a recording channel. Turn its red button off to delete it	Este es un canal de grabación. Apaga su botón rojo para eliminarlo
+No longer a recording channel	Ya no es un canal de grabación
+Recordings now go inside this track, and it always stays	Las grabaciones ahora entran dentro de esta pista, y se queda siempre
+Recording channel: recordings go inside it, and it stays when it is empty	Canal de grabación: las grabaciones entran dentro de él, y se queda aunque esté vacío
 Track of this clip	Pista de este clip
 Moves only this clip to another track	Mueve solo este clip a otra pista
 Mixer channel	Canal del Mixer

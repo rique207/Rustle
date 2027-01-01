@@ -168,11 +168,13 @@ fn two_ways_never_close_a_circle() {
     a[0].p.tracks[0].routing.sends = vec![(1, 0.5, false)];
     a[1].p.tracks[1].routing.sends = vec![(0, 0.5, false)];
     a[1].p.tracks[2].routing.cut = true;
+    a[1].p.tracks[2].rec = true;
     a[1].p.tracks[2].icon = crate::badge::find("rocket");
     a.iter_mut().for_each(done);
     run(&mut a, "the ways", |a| a.iter().all(|s| !s.co.due && s.co.pending.is_empty()) && a[0].co.truth == a[1].co.truth && doc::sum(&a[0].co.mirror) == doc::sum(&a[1].co.mirror));
     a.iter().for_each(|s| s.p.validate().unwrap());
     assert_eq!(crate::badge::name(a[0].p.tracks[2].icon), "rocket");
+    assert!(a[0].p.tracks[2].rec && !a[0].p.tracks[3].rec && a[0].p.tracks[2].native.lanes == a[1].p.tracks[2].native.lanes);
     assert!(a[0].p.tracks[2].routing.cut && !a[0].p.tracks[3].routing.cut);
 }
 #[test]

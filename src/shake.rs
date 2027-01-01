@@ -413,3 +413,49 @@ fn the_mix_of_an_effect_has_automation() {
     s.delete_automation(keys[0]);
     assert!(s.p.automation(0).is_empty());
 }
+
+#[test]
+fn the_red_button_of_a_track_makes_a_recording_channel() {
+    let mut s = bare();
+    (s.demo, s.landing) = (false, false);
+    s.p = Project::blank();
+    for name in ["Beat", "Rik"] {
+        let mut t = Track::new(Sound::Keys, 0);
+        t.name = name.into();
+        t.clips.clear();
+        s.p.tracks.push(t);
+    }
+    let n = s.p.tracks.len();
+    let ctx = Context::default();
+    let mut own = eframe::Frame::_new_kittest();
+    let mut time = 1.;
+    let mut run = |s: &mut Studio, events: Vec<Event>| {
+        time += 0.5;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.)));
+        ctx.run(RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| s.update(ctx, &mut own)).shapes
+    };
+    for _ in 0..12 {
+        run(&mut s, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The rings of the buttons, from top to bottom.
+    let rings: Vec<Pos2> = run(&mut s, vec![])
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Circle(c) if c.radius == 7. && c.stroke.width == 1.2 => Some(c.center),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rings.len(), n, "{rings:?}");
+    let mut click = |s: &mut Studio, at: Pos2| {
+        run(s, vec![Event::PointerMoved(at)]);
+        run(s, vec![press(at, PointerButton::Primary, true, Modifiers::NONE)]);
+        run(s, vec![press(at, PointerButton::Primary, false, Modifiers::NONE)]);
+        run(s, vec![]);
+    };
+    click(&mut s, rings[n - 1]);
+    assert!(s.p.tracks[n - 1].rec && s.p.tracks[..n - 1].iter().all(|t| !t.rec));
+    assert_eq!(s.rec_channel(), Some(n - 1));
+    click(&mut s, rings[n - 1]);
+    assert!(!s.p.tracks[n - 1].rec && s.p.tracks.len() == n);
+}

@@ -157,6 +157,10 @@ impl Studio {
         if self.recording() || self.p.tracks.is_empty() {
             return;
         }
+        if self.p.tracks.get(self.sel).is_some_and(|t| t.rec) {
+            self.status = "This is a recording channel. Turn its red button off to delete it".into();
+            return;
+        }
         self.fx.window = None;
 
         self.nav.auto = None;

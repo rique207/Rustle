@@ -207,6 +207,8 @@ struct Studio {
     )>,
 
     recording_lane: usize,
+    // The recording channel used last, by the name it has in a shared song.
+    rec_home: u64,
     opening_name: String,
     arrive: Option<launch::Arrive>,
     record_peaks: Vec<[f32; 2]>,
@@ -347,6 +349,7 @@ impl Studio {
             last_sync: Instant::now(),
             opening: None,
             recording_lane: 0,
+            rec_home: 0,
             opening_name: String::new(),
             arrive: None,
             record_peaks: vec![],
@@ -713,6 +716,7 @@ impl Studio {
             self.pattern_mode = false;
             self.sync = true;
         }
+        let home = self.rec_channel();
         if let Some(a) = &mut self.a {
             a.state.origin.store(a.state.pos.load(Relaxed), Relaxed);
             if !a.state.run.load(Relaxed) {
@@ -725,7 +729,7 @@ impl Studio {
                 &self.prefs.input,
                 !self.prefs.stereo,
                 self.head,
-                self.p.tracks.get(self.sel).unwrap_or(&self.p.bus),
+                self.p.tracks.get(home.unwrap_or(self.sel)).unwrap_or(&self.p.bus),
                 self.p.bpm,
                 self.prefs.wet,
                 self.prefs.print,
@@ -754,7 +758,11 @@ impl Studio {
     }
     fn new_take(&mut self) {
         // Recording on a subtrack adds a take next to it, never inside it.
-        let parent = self.prefs.nested.then(|| self.p.root(self.sel));
+        let home = self.rec_channel();
+        if let Some(i) = home {
+            self.rec_home = self.p.tracks[i].id;
+        }
+        let parent = home.or_else(|| self.prefs.nested.then(|| self.p.root(self.sel)));
         let color = match parent {
             Some(i) => self.p.tracks[i].color,
             None => self.p.tracks.len() % ui::PAL.len(),

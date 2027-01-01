@@ -181,7 +181,7 @@ pub fn of(p: &Project, names: &mut Names, old: &Doc, sums: Sums) -> Option<Doc> 
         field("icon", json(&crate::badge::name(t.icon)));
         field("bands", json(&(t.native.bands, t.native.pulse)));
         let mut lanes: HashMap<&str, usize> = HashMap::new();
-        for l in &t.native.lanes {
+        for l in t.native.lanes.iter().chain(&t.rec_lane()) {
             let n = lanes.entry(&l.0).or_default();
             field(&format!("lane{n}/{}", l.0), json(l));
             *n += 1;
@@ -458,6 +458,9 @@ fn build(
     if let Some((bands, pulse)) = field("bands").and_then(|v| read(v)) {
         (t.native.bands, t.native.pulse) = (bands, pulse);
     }
+    let many = lanes.len();
+    lanes.retain(|l| l.0 != crate::project::REC);
+    t.rec = lanes.len() < many;
     // In the order they had.
     if let Some(old) = old {
         let place = |n: &str| old.native.lanes.iter().position(|l| l.0 == n).unwrap_or(usize::MAX);

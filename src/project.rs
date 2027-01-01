@@ -8,6 +8,8 @@ const SYNTH_LANE: &str = "\u{1}synth/";
 const PLACE: [&str; 2] = ["\u{1}place/playlist", "\u{1}place/mixer"];
 // A track without a way to the master.
 const CUT: &str = "\u{1}place/no master";
+// It carries a point, because versions before 1.6.5 only leave a track alone that has one.
+pub const REC: &str = "\u{1}place/recordings";
 const ICON: &str = "\u{1}place/icon/";
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
 pub enum Sound {
@@ -109,7 +111,10 @@ pub struct Track {
     // The symbol somebody chose, see badge.rs.
     #[serde(skip)]
     pub icon: u8,
-    // Has held a clip in this session, so losing the last one may remove the track.
+    // Made for recordings: they go inside it, and it stays when it is empty.
+    #[serde(skip)]
+    pub rec: bool,
+    // Made by Rustle for a recording, and still without one.
     #[serde(skip)]
     pub used: bool,
     pub name: String,
@@ -162,6 +167,7 @@ impl Track {
             used: false,
             bus: None,
             icon: 0,
+            rec: false,
             native: Default::default(),
             instrument: None,
             sound: s,
@@ -442,6 +448,7 @@ impl Project {
                 if t.icon > 0 {
                     native.lanes.push((format!("{ICON}{}", crate::badge::name(t.icon)), 0., 1., vec![]));
                 }
+                native.lanes.extend(t.rec_lane());
                 if t.routing.cut {
                     native.lanes.push((CUT.into(), 0., 1., vec![]));
                 }
@@ -601,6 +608,10 @@ impl Project {
                     }
                     if let Some(name) = lane.0.strip_prefix(ICON) {
                         t.icon = crate::badge::find(name);
+                        continue;
+                    }
+                    if lane.0 == REC {
+                        t.rec = true;
                         continue;
                     }
                     if lane.0 == CUT {

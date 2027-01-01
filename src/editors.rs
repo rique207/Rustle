@@ -182,7 +182,7 @@ impl Studio {
                 }
                 let mut t = t.clone();
                 t.name.push_str(" copy");
-                t.used = false;
+                (t.used, t.rec) = (false, false);
                 t.instrument.iter_mut().chain(&mut t.inserts).for_each(host::Insert::part);
                 self.push(t);
                 self.fx.wake = true;
@@ -646,10 +646,23 @@ impl Studio {
             if let Some(g) = own {
                 p.text(pos2(x + 69. + indent, title_y), Align2::CENTER_CENTER, g, FontId::proportional(16.), col);
             }
-            let room = if own.is_some() { 20. } else { 0. };
+            // Only a track of its own can hold recordings.
+            let main = t.routing.parent.is_none();
+            let room = if own.is_some() { 20. } else { 0. } + if main { 20. } else { 0. };
+            if main {
+                let c = pos2(x + 212., title_y);
+                let red = Color32::from_rgb(232, 48, 56);
+                if t.rec {
+                    p.circle_filled(c, 7., red);
+                    p.circle_stroke(c, 9., (1., red.gamma_multiply(0.6)));
+                } else {
+                    p.circle_stroke(c, 7., (1.2, muted.gamma_multiply(0.8)));
+                    p.circle_filled(c, 3., red.gamma_multiply(0.7));
+                }
+            }
             label(
                 &p,
-                pos2(x + 62. + indent + room, title_y),
+                pos2(x + 62. + indent + if own.is_some() { 20. } else { 0. }, title_y),
                 crate::lang::own(&t.name)
                     .chars()
                     .take(((136. - indent - room) / 7.) as usize)
@@ -658,7 +671,7 @@ impl Studio {
                 14.,
             );
             p.text(
-                pos2(x + 210., title_y),
+                pos2(x + if main { 192. } else { 210. }, title_y),
                 Align2::CENTER_CENTER,
                 format!("{:02}", i + 1),
                 FontId::monospace(11.),
@@ -1086,6 +1099,19 @@ impl Studio {
                 } else {
                     format!("Pan  {:+.0}%", 100. * t.pan)
                 });
+            }
+            if self.p.tracks[i].routing.parent.is_none() {
+                let title = cy - if row < 54. { 8. } else { 13. };
+                let spot = Rect::from_center_size(pos2(o.x + 212., title), vec2(20., 20.)).intersect(rect);
+                if spot.is_positive() {
+                    let b = ui
+                        .interact(spot, ui.id().with(("record-here", i)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Recording channel: recordings go inside it, and it stays when it is empty");
+                    if b.clicked() {
+                        self.arm_track(i);
+                    }
+                }
             }
             if let Some(cmd) = track_menu(&head, self.recording(), self.p.stage(i)) {
                 action = Some((i, cmd))

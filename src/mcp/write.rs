@@ -194,6 +194,9 @@ pub fn delete_track(s: &mut Studio, a: Args) -> Result<Step> {
     let i = s.ai_song_track(&a, "track")?;
     s.select(i);
     let name = s.p.tracks[i].name.clone();
+    if s.p.tracks[i].rec {
+        return Err("This is a recording channel, which stays. Only the user can turn off its red button in the Playlist.".into());
+    }
     s.delete_track();
     let left: Vec<_> = s.p.tracks.iter().map(|t| t.name.as_str()).collect();
     Ok(Step::Done(json!({"deleted": name, "tracks": left})))

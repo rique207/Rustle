@@ -65,8 +65,12 @@ impl Track {
         });
         lane
     }
+    pub fn rec_lane(&self) -> Option<(String, f32, f32, Vec<[f32; 2]>)> {
+        self.rec.then(|| (crate::project::REC.into(), 0., 1., vec![[0., 1.]]))
+    }
     fn bare(&self) -> bool {
-        self.clips.is_empty()
+        !self.rec
+            && self.clips.is_empty()
             && self.instrument.is_none()
             && self.auto.is_empty()
             && self.native.lanes.iter().all(|l| l.3.is_empty())
@@ -99,7 +103,7 @@ impl Project {
         let Some(t) = self.tracks.get_mut(i) else {
             return false;
         };
-        let new = t.bus.is_none() && t.vacant() && !folder;
+        let new = t.bus.is_none() && t.vacant() && !folder && !t.rec;
         if new {
             t.bus = Some(true);
         }
@@ -196,6 +200,32 @@ impl Studio {
             1 => "1 empty track removed".into(),
             n => format!("{n} empty tracks removed"),
         };
+    }
+    // The red button of a track in the Playlist.
+    pub fn arm_track(&mut self, i: usize) {
+        if self.recording() || i >= self.p.tracks.len() {
+            return;
+        }
+        if self.p.tracks[i].id <= crate::co::doc::BUS {
+            crate::co::name(&mut self.p);
+        }
+        let t = &mut self.p.tracks[i];
+        t.rec = !t.rec;
+        if t.rec {
+            self.rec_home = t.id;
+        }
+        self.status = if t.rec { "Recordings now go inside this track, and it always stays" } else { "No longer a recording channel" }.into();
+        self.changed = true;
+    }
+    // The recording channel the next take goes into: the selected one, else the one this person
+    // used last, else the only one there is. Friends in the song have their own.
+    pub fn rec_channel(&self) -> Option<usize> {
+        let fits = |i: &usize| self.p.tracks.get(*i).is_some_and(|t| t.rec && t.routing.parent.is_none());
+        let mut all = (0..self.p.tracks.len()).filter(fits);
+        Some(self.p.root(self.sel))
+            .filter(fits)
+            .or_else(|| self.p.tracks.iter().position(|t| t.id == self.rec_home).filter(fits))
+            .or_else(|| all.next().filter(|_| all.next().is_none()))
     }
     pub fn add_child(&mut self, i: usize) {
         let parent = self.p.root(i);
@@ -472,6 +502,40 @@ mod tests {
         s.p.tracks[2].clips.clear();
         // Only when somebody asks for it.
         s.remove_empty_tracks();
+        assert_eq!(s.p.tracks.len(), 2);
+    }
+    #[test]
+    fn a_recording_channel_stays_and_holds_the_takes() {
+        let mut s = studio(vec![voice("Beat", 60), voice("Rik", 60), voice("Kin", 60)]);
+        s.p.tracks[1].clips.clear();
+        s.p.tracks[2].clips.clear();
+        s.arm_track(1);
+        s.sel = 0;
+        s.new_take();
+        assert_eq!(s.p.tracks[3].routing.parent, Some(1));
+        // Nothing was recorded: the take goes, the channel stays.
+        assert!(s.tidy_tracks());
+        assert_eq!(s.p.tracks.len(), 3);
+        // A friend has one too. Mine is still the one I used last, unless I select theirs.
+        s.p.tracks[2].rec = true;
+        assert_eq!(s.rec_channel(), Some(1));
+        s.sel = 2;
+        assert_eq!(s.rec_channel(), Some(2));
+        (s.sel, s.rec_home) = (0, 0);
+        assert_eq!(s.rec_channel(), None);
+        s.remove_empty_tracks();
+        assert_eq!(s.p.tracks.len(), 3);
+        s.sel = 1;
+        s.delete_track();
+        assert_eq!(s.p.tracks.len(), 3, "the Delete key does not take it");
+        // It is saved with the song.
+        let file = std::env::temp_dir().join(format!("rustle-rec-{}.rustle", std::process::id()));
+        s.p.save(&file).unwrap();
+        let q = Project::load(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(q.tracks[1].rec && !q.tracks[0].rec && q.tracks[1].native.lanes.is_empty());
+        s.arm_track(1);
+        s.delete_track();
         assert_eq!(s.p.tracks.len(), 2);
     }
     #[test]

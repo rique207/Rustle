@@ -218,14 +218,13 @@ impl Studio {
         self.changed = true;
     }
     // The recording channel the next take goes into: the selected one, else the one this person
-    // used last, else the only one there is. Friends in the song have their own.
+    // used last, else the first. As long as there is one, no take ends up outside.
     pub fn rec_channel(&self) -> Option<usize> {
         let fits = |i: &usize| self.p.tracks.get(*i).is_some_and(|t| t.rec && t.routing.parent.is_none());
-        let mut all = (0..self.p.tracks.len()).filter(fits);
         Some(self.p.root(self.sel))
             .filter(fits)
             .or_else(|| self.p.tracks.iter().position(|t| t.id == self.rec_home).filter(fits))
-            .or_else(|| all.next().filter(|_| all.next().is_none()))
+            .or_else(|| (0..self.p.tracks.len()).find(fits))
     }
     pub fn add_child(&mut self, i: usize) {
         let parent = self.p.root(i);
@@ -522,7 +521,7 @@ mod tests {
         s.sel = 2;
         assert_eq!(s.rec_channel(), Some(2));
         (s.sel, s.rec_home) = (0, 0);
-        assert_eq!(s.rec_channel(), None);
+        assert_eq!(s.rec_channel(), Some(1), "a song that was just opened");
         s.remove_empty_tracks();
         assert_eq!(s.p.tracks.len(), 3);
         s.sel = 1;

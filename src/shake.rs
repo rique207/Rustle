@@ -249,3 +249,48 @@ fn a_double_click_on_a_vocal_opens_the_inspector() {
     });
     assert!(hit.is_some());
 }
+
+#[test]
+fn several_files_become_several_tracks() {
+    let dir = std::env::temp_dir().join(format!("rustle-drop-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let files: Vec<PathBuf> = ["Lead", "Double", "Ad libs"].iter().map(|n| dir.join(format!("{n}.wav"))).collect();
+    for f in &files {
+        let spec = hound::WavSpec { channels: 1, sample_rate: 8000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(f, spec).unwrap();
+        (0..16000).for_each(|i| w.write_sample((i % 80 * 100) as i16).unwrap());
+        w.finalize().unwrap();
+    }
+    let mut s = bare();
+    s.landing = false;
+    let ctx = Context::default();
+    let mut own = eframe::Frame::_new_kittest();
+    let mut time = 1.;
+    let mut run = |s: &mut Studio, events: Vec<Event>, files: &[PathBuf]| {
+        time += 0.05;
+        let dropped_files = files.iter().map(|f| DroppedFile { path: Some(f.clone()), ..Default::default() }).collect();
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.)));
+        let input = RawInput { screen_rect, time: Some(time), events, dropped_files, ..Default::default() };
+        let _ = ctx.run(input, |ctx| s.update(ctx, &mut own));
+    };
+    let shape = |s: &Studio| s.p.tracks.iter().map(|t| (t.name.clone(), t.clips.len())).collect::<Vec<_>>();
+    for _ in 0..12 {
+        run(&mut s, vec![], &[]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Into an empty Playlist, and then over the first track of it.
+    let at = pos2(700., 160.);
+    run(&mut s, vec![Event::PointerMoved(at)], &files[..2]);
+    assert_eq!(shape(&s), [("Lead".into(), 1), ("Double".into(), 1)]);
+    run(&mut s, vec![], &[]);
+    run(&mut s, vec![Event::PointerMoved(at)], &files);
+    assert_eq!(shape(&s).len(), 5, "{:?}", shape(&s));
+    assert!(s.p.tracks.iter().all(|t| t.clips.len() == 1 && t.routing.parent.is_none()));
+    // One file still joins the track it is dropped on, and the menu makes a new one.
+    run(&mut s, vec![], &[]);
+    run(&mut s, vec![Event::PointerMoved(at)], &files[2..]);
+    assert_eq!((s.p.tracks.len(), s.p.tracks.iter().map(|t| t.clips.len()).sum::<usize>()), (5, 6));
+    s.import(files[0].clone(), 0.);
+    assert_eq!(s.p.tracks.len(), 6);
+    fs::remove_dir_all(&dir).unwrap();
+}

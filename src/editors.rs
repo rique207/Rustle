@@ -377,11 +377,8 @@ impl Studio {
                 self.import((*path).clone(), at);
                 return;
             }
-            for x in ui.input(|i| i.raw.dropped_files.clone()) {
-                if let Some(path) = x.path {
-                    self.import(path, at);
-                }
-            }
+            let files = ui.input(|i| i.raw.dropped_files.clone());
+            self.import_all(files.into_iter().filter_map(|f| f.path).collect(), at, None);
             return;
         }
         let size = ui.available_size().max(vec2(300., 90.));
@@ -1259,20 +1256,10 @@ impl Studio {
                 target,
             )
         }
-        for f in ui.ctx().input(|i| {
-            if body.contains(mouse) {
-                i.raw.dropped_files.clone()
-            } else {
-                vec![]
-            }
-        }) {
-            if let Some(x) = f.path {
-                self.import_at(
-                    x,
-                    snap(((mouse.x - body.left() + ox) / step).max(0.), self.grid),
-                    target,
-                )
-            }
+        let files = ui.input(|i| i.raw.dropped_files.clone());
+        if body.contains(mouse) && !files.is_empty() {
+            let at = snap(((mouse.x - body.left() + ox) / step).max(0.), self.grid);
+            self.import_all(files.into_iter().filter_map(|f| f.path).collect(), at, target);
         }
     }
     // Patterns have the same number on every channel.

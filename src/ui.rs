@@ -601,6 +601,26 @@ impl eframe::App for Studio {
         }
         self.persist()
     }
+    // Windows sends no mouse movement while files are dragged in from another program, so the
+    // place where they are dropped has to be asked for.
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(at: *mut [i32; 2]) -> i32;
+        }
+        if raw.dropped_files.is_empty() {
+            return;
+        }
+        let view = raw.viewport();
+        let mut at = [0; 2];
+        if let (Some(inner), Some(px)) = (view.inner_rect, view.native_pixels_per_point) {
+            let k = px * ctx.zoom_factor();
+            if unsafe { GetCursorPos(&mut at) } != 0 {
+                let pos = (pos2(at[0] as f32, at[1] as f32) / k - inner.min).to_pos2();
+                raw.events.push(Event::PointerMoved(pos));
+            }
+        }
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if matches!(ctx.cumulative_pass_nr(), 1 | 4) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));

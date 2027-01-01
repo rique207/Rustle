@@ -878,9 +878,19 @@ impl Studio {
             self.push(t)
         }
     }
+    // Audio gets a track of its own. A preset goes to the selected one.
     fn import(&mut self, x: PathBuf, at: f32) {
-        let dst = (!self.p.tracks.is_empty()).then_some(self.sel);
+        let dst = (preset::is_preset(&x) && !self.p.tracks.is_empty()).then_some(self.sel);
         self.import_at(x, at, dst);
+    }
+    // One sound can join the track it is dropped on. Several become a track each, because
+    // in one track they would lie on top of each other.
+    fn import_all(&mut self, files: Vec<PathBuf>, at: f32, dst: Option<usize>) {
+        let several = files.len() > 1;
+        for x in files {
+            let own = several && !preset::is_preset(&x);
+            self.import_at(x, at, dst.filter(|_| !own));
+        }
     }
     fn import_at(&mut self, x: PathBuf, at: f32, dst: Option<usize>) {
         if x.is_dir() {
@@ -930,9 +940,9 @@ impl Studio {
                 "Audio and MIDI",
                 &["wav", "mp3", "ogg", "flac", "mid", "midi"],
             )
-            .pick_file()
+            .pick_files()
         {
-            self.import(x, 0.)
+            self.import_all(x, 0., None)
         }
     }
     fn undo(&mut self, redo: bool) {

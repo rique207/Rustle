@@ -696,8 +696,23 @@ impl Track {
 pub fn err(e: impl ToString) -> String {
     e.to_string()
 }
-pub fn wav(path: &Path, bpm: f32, at: f32) -> Result<Track> {
-    let mut w = hound::WavReader::open(path).map_err(err)?;
+#[test]
+fn a_wave_that_is_still_arriving_plays() {
+    let mut out = std::io::Cursor::new(vec![]);
+    let spec = hound::WavSpec { channels: 2, sample_rate: 44100, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::new(&mut out, spec).unwrap();
+    (0..2000).for_each(|i| w.write_sample(i * 1000).unwrap());
+    w.finalize().unwrap();
+    let all = out.into_inner();
+    assert_eq!(waves(&all[..], false).unwrap().0.len(), 1000);
+    let part = &all[..all.len() / 2];
+    assert!(waves(part, false).is_err());
+    let n = waves(part, true).unwrap().0.len();
+    assert!((450..=500).contains(&n), "{n}");
+}
+// With `early`, a file that is not complete ends where its data ends.
+pub fn waves(input: impl std::io::Read, early: bool) -> Result<(Vec<Frame>, u32)> {
+    let mut w = hound::WavReader::new(input).map_err(err)?;
     let s = w.spec();
     if s.channels == 0 || s.sample_rate == 0 {
         return Err("Invalid WAV".into());
@@ -722,26 +737,37 @@ pub fn wav(path: &Path, bpm: f32, at: f32) -> Result<Track> {
     match s.sample_format {
         hound::SampleFormat::Float => {
             for (i, v) in w.samples::<f32>().enumerate() {
-                put(i, v.map_err(err)?)?;
+                match v {
+                    Err(_) if early => break,
+                    v => put(i, v.map_err(err)?)?,
+                }
             }
         }
         _ => {
             let scale = 2f32.powi(1 - s.bits_per_sample as i32);
             for (i, v) in w.samples::<i32>().enumerate() {
-                put(i, v.map_err(err)? as f32 * scale)?;
+                match v {
+                    Err(_) if early => break,
+                    v => put(i, v.map_err(err)? as f32 * scale)?,
+                }
             }
         }
     }
     if frames.is_empty() {
         return Err("Empty or invalid audio".into());
     }
+    Ok((frames, s.sample_rate))
+}
+pub fn wav(path: &Path, bpm: f32, at: f32) -> Result<Track> {
+    let file = fs::File::open(path).map_err(err)?;
+    let (frames, hz) = waves(std::io::BufReader::new(file), false)?;
     Ok(Track::sample(
         path.file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .into(),
         frames,
-        s.sample_rate,
+        hz,
         bpm,
         at,
     ))

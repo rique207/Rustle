@@ -21,6 +21,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 
 **Write**
 - Click beats in the Channel Rack, or drop your own samples on it.
+- Search more than 13,000 free sounds in the **Online** tab of the browser: drums, instruments, voices and effects from over 50 public domain (CC0) collections, without a search limit. Results from [Lots of Sounds](https://www.lotsofsounds.com) and [Freesound](https://freesound.org) (through [Openverse](https://openverse.org)) are added. Search in English or with common Portuguese words.
 - Play and draw notes in the Piano Roll, with chords, quantize, strum, arpeggio, chop and more.
 - Ask Ideas for melodies, chords, bass and drums in 47 styles, from funk, samba and piseiro to Afrobeats, trap, house and jazz. Each idea is worked out at that moment, not picked from a list. It runs on your computer, without internet.
 
@@ -98,7 +99,7 @@ Any other app that can start a local (stdio) MCP server works too. **Settings > 
 |---|---|
 | **Songs** | Start, open and save songs, set the tempo, swing and length, read everything that is in them |
 | **Notes** | Write patterns as notes or as drum grids, with velocity, chance and rolls. Ask Ideas for parts in 47 styles |
-| **Sounds** | Use all 117 instruments and kits, the synthesizer presets, your VST3 instruments, your sample folders and free sounds from Freesound |
+| **Sounds** | Use all 117 instruments and kits, the synthesizer presets, your VST3 instruments, your sample folders and the free online sounds |
 | **Arrangement** | Place, move, trim, fade, split and copy clips, also audio. Turn clips into audio |
 | **Mixing** | Levels, panning, groups, sends, sidechain, all effects with every setting, and the parameters of your VST3 plug-ins by name. Automation for all of them. Auto Mix and Auto Master |
 | **Checking** | Measure loudness, peaks, stereo and tone of the mix and of every track |
@@ -129,6 +130,8 @@ Bug reports, ideas and code are welcome in [Issues](https://github.com/rique207/
 ## License
 
 Rustle is open source under the [MIT License](LICENSE). Bundled components keep their own licenses: see [Licenses.txt](Licenses.txt) and [PortAudio-License.txt](PortAudio-License.txt).
+
+The online sounds are listed in [sounds/catalogue.txt](sounds/catalogue.txt) with the page of every collection. Do you know another CC0 collection? Tell us in an issue.
 
 The recorded drums come from [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums) by Versilian Studios, which is in the public domain (CC0). Thank you!
 

@@ -18,6 +18,9 @@ pub struct Item {
     pub creator: Option<String>,
     pub license: String,
     pub foreign_landing_url: String,
+    // In thousands of bytes, zero when it is not known.
+    #[serde(default)]
+    pub size: u32,
 }
 // Sounds that were played stay. The others make room after a week.
 fn kept() -> PathBuf {
@@ -32,26 +35,44 @@ fn ready() -> PathBuf {
 impl Item {
     // Its place on this computer, also when it is not there yet.
     pub fn path(&self) -> PathBuf {
-        let file = format!("{}.mp3", self.id);
+        let file = format!("{}.{}", self.id, self.kind().unwrap_or("mp3"));
         let path = kept().join(&file);
         if path.exists() { path } else { ready().join(file) }
     }
+    // What kind of file it is. The services only have one.
+    fn kind(&self) -> Option<&'static str> {
+        let end = self.url.split('?').next()?.rsplit('.').next()?.to_ascii_lowercase();
+        ["mp3", "wav", "flac", "ogg"].into_iter().find(|k| *k == end)
+    }
+    // Its real address has to be asked for.
+    fn hidden(&self) -> bool {
+        self.url.starts_with(crate::shelves::LOTS)
+    }
     pub fn good(&self) -> bool {
+        const FROM: [&str; 4] = [
+            "https://cdn.freesound.org/previews/", "https://raw.githubusercontent.com/", "https://archive.org/download/",
+            "https://files.lotsofsounds.com/sounds/",
+        ];
         self.license == "cc0"
-            && self.url.starts_with("https://cdn.freesound.org/previews/")
-            && self.url.ends_with(".mp3")
+            && (self.hidden() || self.kind().is_some() && FROM.iter().any(|f| self.url.starts_with(f)))
             && !self.url.contains(|c: char| c.is_whitespace() || c.is_control() || "[]{}".contains(c))
             && self.id.len() == 36
             && self.id.bytes().all(|v| v == b'-' || v.is_ascii_hexdigit())
     }
 }
-static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static SEEN: Mutex<Option<HashMap<String, Item>>> = Mutex::new(None);
+static ASKED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+fn note(items: &[Item]) {
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.get_or_insert_default().extend(items.iter().map(|i| (i.id.clone(), i.clone())));
+    }
+}
 fn id(path: &Path) -> Option<&str> {
     path.starts_with(kept()).then(|| path.file_stem()?.to_str()).flatten()
 }
 // The title of an online sound, whose file only has a number.
 pub fn title(path: &Path) -> Option<String> {
-    NAMES.lock().ok()?.as_ref()?.get(id(path)?).cloned()
+    Some(SEEN.lock().ok()?.as_ref()?.get(id(path)?)?.title.clone())
 }
 // A sound may have moved from the waiting ones to the kept ones since its path was taken.
 pub fn settle(path: &Path) -> PathBuf {
@@ -72,8 +93,9 @@ pub fn wait(path: &Path) -> PathBuf {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-fn part(id: &str, first: bool) -> PathBuf {
-    ready().join(format!("{id}.{}{}.part", std::process::id(), if first { "a" } else { "b" }))
+fn part(item: &Item, first: bool) -> PathBuf {
+    let (id, kind) = (&item.id, item.kind().unwrap_or("mp3"));
+    ready().join(format!("{id}.{}{}.{kind}.part", std::process::id(), if first { "a" } else { "b" }))
 }
 // One program brings all of them, six at a time, and keeps its connections open.
 fn fetch(items: &[Item], first: bool) -> Option<Child> {
@@ -81,12 +103,12 @@ fn fetch(items: &[Item], first: bool) -> Option<Child> {
     let curl = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/curl.exe");
     let mut c = Command::new(curl);
     c.creation_flags(0x08000000).args([
-        "-q", "--proto", "=https", "-fs", "--max-filesize", "12582912", "--connect-timeout", "8",
+        "-q", "--proto", "=https", "-fsL", "--proto-redir", "=https", "--max-filesize", "12582912", "--connect-timeout", "8",
         "--max-time", "60", "--parallel", "--parallel-max", "6",
         "-w", "%{stderr}%{exitcode} %{filename_effective}\\n",
     ]);
     for item in items {
-        c.arg("-o").arg(part(&item.id, first)).arg(&item.url);
+        c.arg("-o").arg(part(item, first)).arg(&item.url);
     }
     let mut job = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ok()?;
     let lines = std::io::BufReader::new(job.stderr.take()?);
@@ -97,7 +119,8 @@ fn fetch(items: &[Item], first: bool) -> Option<Child> {
             };
             let from = PathBuf::from(path);
             let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let to = ready().join(format!("{}.mp3", name.split('.').next().unwrap_or_default()));
+            let words: Vec<&str> = name.split('.').collect();
+            let to = ready().join(format!("{}.{}", words[0], words.get(2).unwrap_or(&"mp3")));
             if code != "0" {
                 let _ = fs::remove_file(&from);
                 continue;
@@ -145,12 +168,11 @@ impl Loader {
     }
     // Brings the sounds of a list in the background, in the order in which they are shown.
     pub fn ahead(&mut self, items: &[Item]) {
-        if let Ok(mut names) = NAMES.lock() {
-            let names = names.get_or_insert_default();
-            names.extend(items.iter().map(|i| (i.id.clone(), i.title.clone())));
-        }
+        note(items);
         self.ahead.retain_mut(|j| matches!(j.try_wait(), Ok(None)));
-        let missing: Vec<Item> = items.iter().filter(|i| !i.path().exists()).cloned().collect();
+        // Large ones and hidden ones wait until someone wants them.
+        let near = |i: &&Item| !i.hidden() && i.size < 1500 && !i.path().exists();
+        let missing: Vec<Item> = items.iter().filter(near).cloned().collect();
         if !missing.is_empty() {
             self.ahead.extend(fetch(&missing, true));
         }
@@ -160,14 +182,37 @@ impl Loader {
     }
     // A sound that is needed now does not wait for its turn.
     fn hurry(item: &Item) -> Option<Child> {
-        let there = item.path().exists() || part(&item.id, true).exists();
+        let there = item.path().exists() || part(item, true).exists();
+        if !there && item.hidden() {
+            if ASKED.lock().is_ok_and(|mut a| a.get_or_insert_default().insert(item.id.clone())) {
+                let item = item.clone();
+                std::thread::spawn(move || {
+                    if let Some(mut job) = crate::shelves::resolve(&item).ok().and_then(|i| fetch(&[i], false)) {
+                        let _ = job.wait();
+                    }
+                    if let Ok(mut a) = ASKED.lock() {
+                        a.get_or_insert_default().remove(&item.id);
+                    }
+                });
+            }
+            return None;
+        }
         (!there).then(|| fetch(std::slice::from_ref(item), false)).flatten()
+    }
+    // Brings one sound that is wanted now, whatever its size.
+    pub fn bring(&mut self, item: &Item) {
+        note(std::slice::from_ref(item));
+        self.ahead.extend(Self::hurry(item));
     }
     pub fn play(&mut self, item: Item) {
         let job = Self::hurry(&item);
         self.wanted = Some(Wanted { item, since: Instant::now(), heard: 0, job });
     }
     pub fn later(&mut self, path: PathBuf, at: f32, dst: Option<usize>) {
+        let item = id(&path).and_then(|id| SEEN.lock().ok()?.as_ref()?.get(id).cloned());
+        if let Some(item) = item {
+            self.bring(&item);
+        }
         self.dropped.push((path, at, dst, Instant::now()));
     }
 }
@@ -185,7 +230,7 @@ impl Studio {
         for (path, at, dst, since) in list {
             if !waits(&path) {
                 self.import_at(settle(&path), at, dst);
-            } else if since.elapsed().as_secs() < 20 {
+            } else if since.elapsed().as_secs() < 40 {
                 self.browser.loader.dropped.push((path, at, dst, since));
             } else {
                 self.notice = Some("That sound could not be downloaded.".into());
@@ -212,7 +257,7 @@ impl Studio {
         }
         let early = [true, false]
             .into_iter()
-            .filter_map(|first| fs::read(part(&w.item.id, first)).ok())
+            .filter_map(|first| fs::read(part(&w.item, first)).ok())
             .max_by_key(Vec::len)
             .unwrap_or_default();
         // About a second of sound to begin with, then in growing steps.
@@ -224,11 +269,11 @@ impl Studio {
             }
         }
         let over = w.job.as_mut().is_some_and(|j| matches!(j.try_wait(), Ok(Some(_))));
-        if w.since.elapsed().as_secs() > 20 || over && w.since.elapsed().as_secs() > 2 {
+        if w.since.elapsed().as_secs() > 40 || over && w.since.elapsed().as_secs() > 2 {
             self.browser.message = "This sound could not be downloaded.".into();
             return;
         }
-        if w.job.is_none() && !part(&w.item.id, true).exists() && !w.item.path().exists() {
+        if w.job.is_none() && !part(&w.item, true).exists() && !w.item.hidden() && !w.item.path().exists() {
             w.job = Loader::hurry(&w.item);
         }
         self.browser.loader.wanted = Some(w);
@@ -268,7 +313,7 @@ pub fn tidy() {
         let name = f.file_name().to_string_lossy().into_owned();
         let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         let days = if name.ends_with(".part") { 1 } else { 7 };
-        if (name.ends_with(".mp3") || name.ends_with(".part"))
+        if [".mp3", ".wav", ".flac", ".ogg", ".part"].iter().any(|e| name.ends_with(e))
             && age.is_some_and(|a| a.as_secs() > days * 86400)
         {
             let _ = fs::remove_file(f.path());
@@ -286,13 +331,14 @@ fn online_sounds_are_checked_and_found() {
         creator: None,
         license: "cc0".into(),
         foreign_landing_url: String::new(),
+        size: 0,
     };
     let good = item("https://cdn.freesound.org/previews/1/1_1-hq.mp3");
     assert!(good.good());
     assert!(!item("https://cdn.freesound.org/previews/1 -o x.mp3").good());
     assert!(!item("http://elsewhere.org/a.mp3").good());
     Loader::default().ahead(&[]);
-    NAMES.lock().unwrap().get_or_insert_default().insert(id.into(), "Kick".into());
+    note(std::slice::from_ref(&good));
     assert_eq!(title(&good.path()).as_deref(), Some("Kick"));
     assert!(waits(&good.path()));
     // A file of the user is never waited for.

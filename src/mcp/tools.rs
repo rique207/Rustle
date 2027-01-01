@@ -180,7 +180,7 @@ static TOOLS: [Tool; 41] = [
     },
     Tool {
         name: "find_sounds", title: "Find sounds and effects", edits: false, needs: &["kind"], run: read::find,
-        about: "What can be used. 'instruments': built-in instruments, drum kits, synth presets and VST3 instruments. 'drum_keys': which key plays which drum. 'effects': built-in effects and VST3 effects. 'styles': styles, feelings and scales for make_idea. 'files': audio and MIDI in the sample folders of the user. 'online': free CC0 sounds from Freesound.",
+        about: "What can be used. 'instruments': built-in instruments, drum kits, synth presets and VST3 instruments. 'drum_keys': which key plays which drum. 'effects': built-in effects and VST3 effects. 'styles': styles, feelings and scales for make_idea. 'files': audio and MIDI in the sample folders of the user. 'online': more than 13 000 free CC0 sounds of many collections, and what Freesound and Lots of Sounds have.",
         takes: || json!({
             "kind": one(&["instruments", "drum_keys", "effects", "styles", "files", "online"], ""),
             "search": s("Words to look for. Needed for 'online'. For 'drum_keys', the name of a kit."),

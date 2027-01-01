@@ -41,6 +41,7 @@ mod navigation;
 mod pitch;
 mod preset;
 mod project;
+mod shelves;
 mod render;
 mod splash;
 #[cfg(test)]

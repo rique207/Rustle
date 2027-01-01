@@ -18,18 +18,47 @@ pub fn decode(path: &Path, bpm: f32, at: f32) -> Result<Track> {
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
     {
-        return wav(path, bpm, at);
+        let here = online::wait(path);
+        let Some(name) = online::title(&here) else {
+            return wav(&here, bpm, at);
+        };
+        let (mut frames, hz) = project::waves(std::io::BufReader::new(fs::File::open(&here).map_err(err)?), false)?;
+        lift(&mut frames);
+        return Ok(Track::sample(name, frames, hz, bpm, at));
     }
     let path = &online::wait(path);
     let input = Box::new(fs::File::open(path).map_err(err)?);
-    let (frames, rate) = read(input, path.extension().and_then(|x| x.to_str()), false)?;
+    let (mut frames, rate) = read(input, path.extension().and_then(|x| x.to_str()), false)?;
+    if online::title(path).is_some() {
+        lift(&mut frames);
+    }
     let name = online::title(path)
         .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into());
     Ok(Track::sample(name, frames, rate, bpm, at))
 }
-// An MP3 in memory. One that is still arriving ends where its data ends.
+// Many free recordings are very quiet. Their peaks come up to about -3 dB, by 36 dB at most.
+fn lift(frames: &mut [Frame]) {
+    let top = frames.iter().flatten().fold(0f32, |a, v| a.max(v.abs()));
+    let gain = (0.7 / top.max(1e-6)).min(63.);
+    if top > 0.0005 && gain > 1. {
+        frames.iter_mut().flatten().for_each(|v| *v *= gain);
+    }
+}
+// An online sound in memory. What is still arriving ends where its data ends.
 pub fn decode_bytes(data: Vec<u8>, early: bool) -> Result<(Vec<Frame>, u32)> {
-    read(Box::new(std::io::Cursor::new(data)), Some("mp3"), early)
+    if data.starts_with(b"RIFF") {
+        let (mut frames, hz) = project::waves(std::io::Cursor::new(data), early)?;
+        lift(&mut frames);
+        return Ok((frames, hz));
+    }
+    let kind = match data.get(..4) {
+        Some(b"fLaC") => "flac",
+        Some(b"OggS") => "ogg",
+        _ => "mp3",
+    };
+    let (mut frames, hz) = read(Box::new(std::io::Cursor::new(data)), Some(kind), early)?;
+    lift(&mut frames);
+    Ok((frames, hz))
 }
 fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(Vec<Frame>, u32)> {
     let input = MediaSourceStream::new(input, Default::default());
@@ -96,13 +125,15 @@ fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(
 // How far below the visible part the next sounds are fetched (every page counts against a
 // daily limit of the service, so not too early), and the seconds before a page
 // that failed is asked for again.
-const AHEAD: f32 = 200.;
+const AHEAD: f32 = 400.;
 const AGAIN: f32 = 8.;
 
 #[derive(Default)]
 pub struct Browser {
     online: bool,
     featured: bool,
+    // Mixes what is shown before a search, differently at every start.
+    seed: u64,
     pub selected: Option<PathBuf>,
     pub loader: online::Loader,
     items: Vec<Item>,
@@ -118,7 +149,7 @@ pub struct Browser {
 enum Reply {
     List(Vec<Item>, Option<usize>),
 }
-fn get(url: &str, q: Option<&str>) -> Result<Vec<u8>> {
+pub fn get(url: &str, q: Option<&str>) -> Result<Vec<u8>> {
     let mut c = std::process::Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows")?).join("System32/curl.exe"),
     );
@@ -141,7 +172,8 @@ fn get(url: &str, q: Option<&str>) -> Result<Vec<u8>> {
     let out = c.arg(url).output().map_err(err)?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
-        if let Some(s) = said.split("wait=").nth(1).and_then(|s| s.split(';').next()?.trim().parse::<u64>().ok()) {
+        let counted = url.contains("api.openverse.org");
+        if let Some(s) = said.split("wait=").filter(|_| counted).nth(1).and_then(|s| s.split(';').next()?.trim().parse::<u64>().ok()) {
             let until = std::time::Instant::now() + Duration::from_secs(s.clamp(1, 86400));
             *LIMIT.lock().unwrap() = Some(until);
             return Err(full(s));
@@ -158,26 +190,19 @@ fn limited() -> Option<u64> {
 }
 fn full(seconds: u64) -> String {
     let time = if seconds > 5400 { format!("{} h", seconds.div_ceil(3600)) } else { format!("{} min", seconds.div_ceil(60)) };
-    format!("The free online library gives no more new sounds today. It goes on in {time}. Searches you already made still work.")
+    format!("That is all for now. Freesound has more in {time}, other searches work.")
 }
 const KEEP: u64 = 30 * 86400;
-fn page(query: &str, page: usize) -> Result<Vec<u8>> {
-    let url = format!("https://api.openverse.org/v1/audio/?license=cc0&source=freesound&page_size=20&page={page}");
-    let query = query.trim().to_lowercase();
-    // The name has to be the same at every start.
-    let name = query.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+// What a service answered to this question in the last weeks, or what it answers now.
+pub fn kept(question: &str, ask: impl FnOnce() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
     let dir = online::lists();
-    let file = dir.join(format!("{name:016x}-{page}.json"));
+    let file = dir.join(format!("{:016x}.json", shelves::number(question)));
     let age = fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    let old = fs::read(&file).ok().filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok_and(|v| v["results"].is_array()));
+    let old = fs::read(&file).ok().filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok());
     if let Some(b) = old.clone().filter(|_| age.is_some_and(|a| a.as_secs() < KEEP)) {
         return Ok(b);
     }
-    let new = match limited() {
-        Some(s) => Err(full(s)),
-        None => get(&url, Some(&query)),
-    };
-    match (new, old) {
+    match (ask(), old) {
         (Ok(b), _) => {
             let _ = fs::create_dir_all(&dir);
             let _ = fs::write(&file, &b);
@@ -188,8 +213,12 @@ fn page(query: &str, page: usize) -> Result<Vec<u8>> {
         (e, None) => e,
     }
 }
-fn search(query: &str, page: usize) -> Result<Reply> {
-    let b = self::page(query, page)?;
+pub fn openverse(query: &str, page: usize) -> Result<(Vec<Item>, Option<usize>)> {
+    let url = format!("https://api.openverse.org/v1/audio/?license=cc0&source=freesound&page_size=20&page={page}");
+    let b = kept(&format!("openverse {page} {query}"), || match limited() {
+        Some(s) => Err(full(s)),
+        None => get(&url, Some(query)),
+    })?;
     let obj: serde_json::Value = serde_json::from_slice(&b).map_err(err)?;
     let items = obj["results"]
         .as_array()
@@ -197,16 +226,22 @@ fn search(query: &str, page: usize) -> Result<Reply> {
         .iter()
         .filter_map(|x| serde_json::from_value::<Item>(x.clone()).ok())
         .filter(Item::good)
+        .map(|mut i| {
+            // Many are named after their file.
+            for end in [".wav", ".WAV", ".mp3", ".flac", ".aif", ".aiff", ".ogg"] {
+                i.title = i.title.strip_suffix(end).unwrap_or(&i.title).to_owned();
+            }
+            i
+        })
         .collect();
-    Ok(Reply::List(
-        items,
-        (page < obj["page_count"].as_u64().unwrap_or_default() as usize).then_some(page + 1),
-    ))
+    Ok((items, (page < obj["page_count"].as_u64().unwrap_or_default() as usize).then_some(page + 1)))
+}
+fn search(query: &str, page: usize, seed: u64) -> Result<Reply> {
+    shelves::search(query, page, seed).map(|(v, next)| Reply::List(v, next))
 }
 // For those who ask without the browser.
 pub fn online(query: &str, page: usize) -> Result<Vec<Item>> {
-    let Reply::List(items, _) = search(query, page)?;
-    Ok(items)
+    shelves::search(query, page.max(1), 0).map(|r| r.0)
 }
 impl Browser {
     fn run(&mut self, job: impl FnOnce() -> Result<Reply> + Send + 'static) {
@@ -320,28 +355,16 @@ impl Studio {
                 .hint_text("Search"),
         );
         if self.browser.online {
-            if self.browser.term.is_empty() && self.browser.request.is_none() {
-                let terms = [
-                    "rain",
-                    "impact",
-                    "whoosh",
-                    "ambient wind",
-                    "footsteps",
-                    "ocean waves",
-                ];
-                let seed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as usize;
-                let query = terms[seed % terms.len()].to_owned();
-                self.browser.term = query.clone();
+            if !self.browser.featured && self.browser.term.is_empty() && self.browser.request.is_none() {
+                let seed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() as u64;
+                self.browser.seed = seed;
                 self.browser.featured = true;
                 self.browser.next = Some(1);
                 std::thread::spawn(online::tidy);
                 self.browser.items = online::remembered();
                 let here = self.browser.items.clone();
                 self.browser.loader.ahead(&here);
-                self.browser.run(move || search(&query, 1));
+                self.browser.run(move || search("", 1, seed));
             }
             if self.browser.featured {
                 ui.strong("For you");
@@ -371,7 +394,7 @@ impl Studio {
                     _ => self.browser.message = "Search interrupted".into(),
                 }
             }
-            if (ui.key_button("Search Openverse").clicked()
+            if (ui.key_button("Search").clicked()
                 || input.lost_focus() && ui.input(|s| s.key_pressed(Key::Enter)))
                 && !self.query.trim().is_empty()
             {
@@ -385,7 +408,7 @@ impl Studio {
                 self.browser.term = q.clone();
                 self.browser.next = Some(1);
                 self.browser.failed = None;
-                self.browser.run(move || search(&q, 1));
+                self.browser.run(move || search(&q, 1, 0));
             }
             ui.horizontal(|ui| {
                 if ui
@@ -420,14 +443,11 @@ impl Studio {
                     }
                     r.context_menu(|ui| {
                         ui.label(format!(
-                            "{}  ·  CC0",
+                            "{}  ·  CC0, free to use",
                             item.creator.as_deref().unwrap_or("Freesound")
                         ));
-                        if item
-                            .foreign_landing_url
-                            .starts_with("https://freesound.org/")
-                        {
-                            ui.hyperlink_to("Source on Freesound", &item.foreign_landing_url);
+                        if item.foreign_landing_url.starts_with("https://") {
+                            ui.hyperlink_to("Where it comes from", &item.foreign_landing_url);
                         }
                     });
                 }
@@ -440,17 +460,18 @@ impl Studio {
                 if let Some(page) = self.browser.next {
                     let left = ui.cursor().top() - ui.clip_rect().bottom();
                     let wait = self.browser.failed.map_or(0., |t| {
+                        // Nothing more today, unless other collections go on.
                         limited().map_or(AGAIN - t.elapsed().as_secs_f32(), |s| s as f32)
                     });
                     if self.browser.request.is_none() && left < AHEAD {
                         if wait <= 0. {
-                            let q = self.browser.term.clone();
-                            self.browser.run(move || search(&q, page));
+                            let (q, seed) = (self.browser.term.clone(), self.browser.seed);
+                            self.browser.run(move || search(&q, page, seed));
                         } else {
                             ui.ctx().request_repaint_after(Duration::from_secs_f32(wait));
                         }
                     }
-                    if !self.browser.items.is_empty() && limited().is_none() {
+                    if !self.browser.items.is_empty() && self.browser.request.is_some() {
                         ui.add_space(6.);
                         ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(16.)));
                         ui.add_space(6.);
@@ -755,32 +776,42 @@ pub fn reveal(path: &Path) {
 
 #[cfg(test)]
 pub fn found(word: &str) -> Vec<Item> {
-    match search(word, 1).unwrap() {
+    match search(word, 1, 0).unwrap() {
         Reply::List(rows, _) => rows,
     }
 }
 #[test]
 #[ignore = "Live metadata only"]
 fn openverse_search() {
-    let Reply::List(rows, next) = search("rain", 1).unwrap();
+    let Reply::List(rows, next) = search("rain", 1, 0).unwrap();
     assert!(!rows.is_empty());
-    let Reply::List(other, _) = search("rain", next.unwrap()).unwrap();
+    let Reply::List(other, _) = search("rain", next.unwrap(), 0).unwrap();
     assert!(other.iter().any(|a| !rows.iter().any(|b| a.id == b.id)));
 }
 
 #[test]
+fn quiet_recordings_come_up() {
+    let mut a = vec![[0.01, -0.02], [0., 0.]];
+    lift(&mut a);
+    assert!((a[0][1] + 0.7).abs() < 1e-5 && a[1] == [0.; 2]);
+    // Loud ones and silence stay as they are.
+    let mut b = vec![[0.9, -0.1]];
+    lift(&mut b);
+    assert_eq!(b, [[0.9, -0.1]]);
+    let mut c = vec![[0.0001, 0.]];
+    lift(&mut c);
+    assert_eq!(c, [[0.0001, 0.]]);
+}
+#[test]
 fn lists_are_kept_and_the_limit_is_told() {
-    let (q, _) = ("rustle test words", 1);
-    let list = br#"{"results":[],"page_count":3}"#;
-    let name = q.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    let file = online::lists().join(format!("{name:016x}-1.json"));
-    fs::create_dir_all(online::lists()).unwrap();
-    fs::write(&file, list).unwrap();
+    let ask = |v: &'static str| move || Ok(v.as_bytes().to_vec());
+    let word = format!("test {}", std::process::id());
+    assert_eq!(kept(&word, ask("[1]")).unwrap(), b"[1]");
+    // Not asked again, and no answer does not take away the old one.
+    assert_eq!(kept(&word, ask("[2]")).unwrap(), b"[1]");
+    fs::remove_file(online::lists().join(format!("{:016x}.json", shelves::number(&word)))).unwrap();
+    assert!(kept(&word, || Err("No".into())).is_err());
     *LIMIT.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_secs(7200));
-    // Without the network, in any spelling.
-    let Reply::List(v, next) = search(" Rustle TEST words ", 1).unwrap();
-    assert!(v.is_empty() && next == Some(2));
-    assert!(search(q, 2).err().unwrap().contains("2 h"));
+    assert!(openverse(&word, 2).err().unwrap().contains("2 h"));
     *LIMIT.lock().unwrap() = None;
-    fs::remove_file(file).unwrap();
 }

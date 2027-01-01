@@ -502,7 +502,7 @@ pub fn add_audio(s: &mut Studio, a: Args) -> Result<Step> {
     }
     let k = a.place("online")?.ok_or("'path' or 'online' is missing.")?;
     let item = s.ai.found.get(k).cloned().ok_or("Look for online sounds with find_sounds first.")?;
-    s.browser.loader.ahead(std::slice::from_ref(&item));
+    s.browser.loader.bring(&item);
     let name = name.or(Some(item.title.clone()));
     let start = Instant::now();
     Ok(Step::Later(Box::new(move |s| {

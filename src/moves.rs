@@ -263,6 +263,10 @@ impl Studio {
             .into_iter()
             .map(|(a, j)| (a, if a == i { map(j) } else { j }))
             .collect();
+        // The marked automation stays the one of the same effect.
+        if let Some(key) = self.nav.auto.as_mut().filter(|k| k.0 == i) {
+            key.1 = map(key.1);
+        }
         self.fx.editing = None;
         self.changed = true;
     }
@@ -281,6 +285,7 @@ impl Studio {
             None => list.push(fx),
         }
         self.fx.panels.open.retain(|k| *k != (i, j));
+        self.nav.auto = self.nav.auto.filter(|k| (k.0, k.1) != (i, j));
         self.fx.editing = None;
         self.changed = true;
     }
@@ -362,7 +367,9 @@ mod tests {
         };
         let old = list(&s, 0);
         s.fx.panels.open.push((0, 0));
+        s.nav.auto = Some((0, 0, 5));
         s.place_slot(0, 0, 3);
+        assert_eq!(s.nav.auto, Some((0, 2, 5)));
         assert_eq!(list(&s, 0), [&old[1], &old[2], &old[0]].map(|x| x.clone()));
         assert!(s.fx.panels.open.contains(&(0, 2)));
         s.send_slot(0, 0, 1);

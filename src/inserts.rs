@@ -40,6 +40,8 @@ pub struct Rack {
     pub checked: Option<Instant>,
     // Recent restarts per file.
     pub restarts: std::collections::HashMap<PathBuf, (u8, Instant)>,
+    // Files that would not start by themselves. They wait for a click.
+    refused: std::collections::HashSet<PathBuf>,
 }
 fn card(ui: &mut Ui, kind: crate::native::Kind, w: f32) -> Response {
     let (_, name, hint) = kind.info();
@@ -407,7 +409,7 @@ impl Studio {
         let next = (0..self.p.tracks.len()).chain([usize::MAX]).find_map(|i| {
             let t = self.p.channel(i)?;
             let slots = t.inserts.iter().enumerate().chain(t.instrument.iter().map(|s| (crate::panels::SYNTH, s)));
-            let asleep = |s: &Insert| !s.loaded() && !s.path.as_os_str().is_empty() && s.path.exists();
+            let asleep = |s: &Insert| !s.loaded() && !s.path.as_os_str().is_empty() && !self.fx.refused.contains(&s.path) && s.path.exists();
             slots.filter(|(_, s)| asleep(s)).map(|(j, s)| (i, j, s.path.clone())).next()
         });
         self.fx.wake = next.is_some();
@@ -526,8 +528,14 @@ impl Studio {
             Ok(Err(e)) => {
                 let text = format!("VST3 could not load • {e}");
                 // Nobody asked for this one, so it only gets a line.
-                if std::mem::take(&mut self.fx.wake) {
+                if self.fx.wake {
                     self.status = text;
+                    // The others still get their turn.
+                    let slot = j.and_then(|j| self.p.channel_mut(i)?.slot_mut(j).map(|s| s.path.clone()));
+                    match slot {
+                        Some(path) => drop(self.fx.refused.insert(path)),
+                        None => self.fx.wake = false,
+                    }
                 } else {
                     self.notice = Some(text);
                 }
@@ -863,6 +871,7 @@ impl Studio {
                 .filter(|o| *o != (i, j))
                 .map(|(a, k)| (a, if a == i && k > j && k < synth { k - 1 } else { k }))
                 .collect();
+            self.nav.auto = None;
             self.fx.editing = None;
             self.fx.window = None;
             self.changed = true
@@ -1225,6 +1234,34 @@ fn a_copied_track_has_plugins_of_its_own() {
     assert!(s.fx.wake);
     s.wake_plugin();
     assert!(!s.fx.wake && s.fx.loading.is_none());
+}
+
+#[test]
+fn one_plugin_that_fails_does_not_keep_the_others_asleep() {
+    // Files that are there, but hold no plug-in.
+    let file = |n: &str| std::env::temp_dir().join(format!("rustle-{n}-{}.vst3", std::process::id()));
+    let (a, b) = (file("a"), file("b"));
+    [&a, &b].iter().for_each(|f| std::fs::write(f, "none").unwrap());
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    let slot = |path: &PathBuf| Insert { path: path.clone(), enabled: true, ..Default::default() };
+    s.p.tracks[0].inserts = vec![slot(&a), slot(&b)];
+    s.fx.wake = true;
+    let fail = |s: &mut Studio| {
+        s.wake_plugin();
+        let j = s.fx.loading.as_ref().and_then(|l| l.2);
+        if j.is_some() {
+            let (tx, rx) = channel();
+            tx.send(Err("No".into())).unwrap();
+            s.fx.loading.as_mut().unwrap().3 = rx;
+            s.collect_insert();
+        }
+        (j, s.fx.wake)
+    };
+    assert_eq!([fail(&mut s), fail(&mut s), fail(&mut s)], [(Some(0), true), (Some(1), true), (None, false)]);
+    assert!(s.notice.is_none());
+    [&a, &b].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }
 
 #[test]

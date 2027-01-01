@@ -138,6 +138,9 @@ fn write_mix(
     validate_size(len, bits, mono)?;
     let offset = e.latency as u64 + begin;
     for i in 0..offset {
+        if i % 8192 == 0 {
+            progress(0.)?;
+        }
         e.frame(i, false);
     }
 
@@ -167,6 +170,9 @@ fn write_mix(
         if !keep {
             e = Engine::new(&p.offline(hz)?, hz);
             for i in 0..offset {
+                if i % 8192 == 0 {
+                    progress(0.5)?;
+                }
                 e.frame(i, false);
             }
         }

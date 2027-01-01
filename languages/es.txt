@@ -704,6 +704,7 @@ Drum	Batería
 Clap	Palmas
 Hat	Charles
 Ready	Listo
+Recovered	Recuperado
 Change instrument	Cambiar instrumento
 on {}	en {}
 to a new channel	a un nuevo canal

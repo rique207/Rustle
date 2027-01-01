@@ -210,6 +210,8 @@ pub fn fetch(data: &[u8]) -> Arc<Slot> {
     open.insert(key.clone(), slot.clone());
     let job = slot.clone();
     let made = std::thread::Builder::new().name("vault".into()).spawn(move || {
+        // A song opens many of these at once, and it may already be playing.
+        crate::pool::calm();
         let step = |u: f32| job.step.store(u.to_bits(), Relaxed);
         let make = || {
             if own {

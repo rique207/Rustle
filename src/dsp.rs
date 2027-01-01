@@ -476,6 +476,9 @@ impl Fx {
             self.env = snap(peak.max(self.env * self.release));
             let gain = if self.env < t.gate {
                 0.
+            } else if t.comp == 0. {
+                // The same result as below, without a root for every sample.
+                1.
             } else {
                 (1. + t.comp * (self.env * 6. - 1.).max(0.)).recip().sqrt()
             };

@@ -60,13 +60,21 @@ fn start(slot: &'static OnceLock<Pool>, urgent: bool) -> &'static Pool {
     pool
 }
 fn hurry() {
+    const TIME_CRITICAL: i32 = 15;
+    priority(TIME_CRITICAL);
+}
+// For long work that nobody hears: the sound and the window go first.
+pub fn calm() {
+    const BELOW_NORMAL: i32 = -1;
+    priority(BELOW_NORMAL);
+}
+fn priority(level: i32) {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThread() -> isize;
         fn SetThreadPriority(thread: isize, priority: i32) -> i32;
     }
-    const TIME_CRITICAL: i32 = 15;
-    unsafe { SetThreadPriority(GetCurrentThread(), TIME_CRITICAL) };
+    unsafe { SetThreadPriority(GetCurrentThread(), level) };
 }
 impl Pool {
     fn take(&self) -> Option<usize> {

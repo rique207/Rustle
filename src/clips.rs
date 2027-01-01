@@ -333,7 +333,7 @@ fn wave(ui: &mut Ui, t: &mut Track, j: usize, head: f32, bpm: f32, color: Color3
         return false;
     }
     let c = &t.clips[j];
-    let (start, end, rev) = (src.start, src.end, src.rev);
+    let (start, end) = (src.start, src.end);
     // Steps of the song for the whole recording.
     let whole = count as f32 / src.hz as f32 * bpm / 15.;
     let from = start + c.offset / whole;
@@ -348,7 +348,7 @@ fn wave(ui: &mut Ui, t: &mut Track, j: usize, head: f32, bpm: f32, color: Color3
         let u = k as f32 / columns as f32;
         let a = ((u * count as f32) as usize).min(count - 1);
         let z = (((k + 1) as f32 / columns as f32 * count as f32) as usize).clamp(a + 1, count);
-        let (a, z) = if rev { (count - z, count - a) } else { (a, z) };
+        // A reversed sound is turned around in there.
         let [lo, hi] = src.range(a, z);
         let inside = u >= from && u < to;
         let shape = if inside {
@@ -432,4 +432,31 @@ fn wave(ui: &mut Ui, t: &mut Track, j: usize, head: f32, bpm: f32, color: Color3
     }
     b.on_hover_text("Drag the marked edges to cut the start or the end");
     change
+}
+
+#[test]
+fn a_reversed_clip_is_drawn_the_way_it_sounds() {
+    // Loud at first, then quiet.
+    let x: Vec<[f32; 2]> = (0..48000).map(|i| [if i < 12000 { 0.9 } else { 0.05 }; 2]).collect();
+    for back in [false, true] {
+        let mut t = Track::sample("Voice".into(), x.clone(), 48000, 120., 0.);
+        t.rev = back;
+        let out = Context::default().run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| wave(ui, &mut t, 0, -1., 120., PAL[0]));
+        });
+        let mut loud = vec![];
+        let mut all = vec![];
+        for s in &out.shapes {
+            if let Shape::LineSegment { points: [a, b], stroke } = &s.shape {
+                if a.x == b.x && stroke.width == 1.5 {
+                    all.push(a.x);
+                    if (b.y - a.y).abs() > 80. {
+                        loud.push(a.x);
+                    }
+                }
+            }
+        }
+        let mid = (all[0] + all[all.len() - 1]) / 2.;
+        assert!(loud.len() > 20 && loud.iter().all(|x| (*x > mid) == back), "{back} {}", loud.len());
+    }
 }

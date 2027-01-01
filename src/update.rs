@@ -19,7 +19,12 @@ pub static NOTES: Mutex<String> = Mutex::new(String::new());
 // Fetches a large file and tells how far it is.
 fn fetch(url: &str, size: u64) -> Result<Vec<u8>> {
     let part = home().join(format!("Setup-{}.part", std::process::id()));
-    let mut job = curl(url)?.arg("-o").arg(&part).spawn().map_err(err)?;
+    // A slow connection may take its time, as long as something arrives.
+    let mut job = curl(url)?
+        .args(["--max-time", "3600", "--speed-limit", "500", "--speed-time", "40", "-o"])
+        .arg(&part)
+        .spawn()
+        .map_err(err)?;
     let end = loop {
         if let Some(end) = job.try_wait().map_err(err)? {
             break end;
@@ -86,6 +91,16 @@ pub fn check() -> Result<Option<Ready>> {
     if VERSION.contains('-'){return Ok(None)}
     check_from(VERSION)
 }
+// Installers that Rustle fetched for versions that are here by now.
+fn tidy(dir: &std::path::Path, current: &str) {
+    for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let version = name.strip_prefix("Setup-").and_then(|n| n.strip_suffix(".exe").or(n.strip_suffix(".sig"))).and_then(parts);
+        if version.is_some_and(|v| Some(v) <= parts(current)) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
+}
 fn check_from(current: &str) -> Result<Option<Ready>> {
     let json: serde_json::Value = serde_json::from_slice(&get(
         "https://api.github.com/repos/rique207/Rustle/releases/latest",
@@ -99,6 +114,7 @@ fn check_from(current: &str) -> Result<Option<Ready>> {
         *NOTES.lock().unwrap() = json["body"].as_str().unwrap_or_default().to_owned();
     }
     if parts(version).ok_or("Invalid version")? <= parts(current).unwrap() {
+        tidy(&home(), current);
         return Ok(None);
     }
     let url = format!(
@@ -129,6 +145,17 @@ pub fn install(v: &str, path: &PathBuf) -> Result<()> {
         .spawn()
         .map_err(err)?;
     Ok(())
+}
+#[test]
+fn old_installers_leave() {
+    let dir = std::env::temp_dir().join(format!("rustle-setups-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let all = ["Setup-1.2.0.exe", "Setup-1.2.0.sig", "Setup-1.10.0.exe", "Setup-1.10.1.exe", "Setup-77.part", "Setup-mine.exe", "prefs.json"];
+    all.iter().for_each(|f| fs::write(dir.join(f), "x").unwrap());
+    tidy(&dir, "1.10.0");
+    let left: Vec<_> = all.iter().filter(|f| dir.join(f).exists()).collect();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(left, [&"Setup-1.10.1.exe", &"Setup-77.part", &"Setup-mine.exe", &"prefs.json"]);
 }
 #[test]
 fn reject() {

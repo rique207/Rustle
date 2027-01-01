@@ -672,6 +672,7 @@ pub fn set_effect(s: &mut Studio, a: Args) -> Result<Step> {
         let name = if j == SYNTH { t.instrument.take() } else { Some(t.inserts.remove(j)) }.map(|s| s.name);
         s.fx.panels.open.clear();
         s.fx.editing = None;
+        s.nav.auto = None;
         s.changed = true;
         return Ok(Step::Done(json!({"removed": name})));
     }

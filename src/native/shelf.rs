@@ -1467,18 +1467,24 @@ pub fn build(i: usize, step: &(dyn Fn(f32) + Sync)) -> Bank {
     let count = jobs.len();
     let queue = std::sync::Mutex::new(jobs.into_iter().enumerate().collect::<Vec<_>>());
     let done = std::sync::Mutex::new(Vec::with_capacity(count));
-    // Leaves processors for the song that may be playing.
+    // Leaves processors for the song that may be playing. That only holds when the instruments
+    // of a song wait for each other, and the first ones are ready sooner this way.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let hands = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 8);
     std::thread::scope(|s| {
         for _ in 0..hands {
-            s.spawn(|| loop {
-                let Some((k, job)) = queue.lock().unwrap().pop() else {
-                    break;
-                };
-                let zone = play(m, job);
-                let mut done = done.lock().unwrap();
-                done.push((k, zone));
-                step(done.len() as f32 / count as f32);
+            s.spawn(|| {
+                crate::pool::calm();
+                loop {
+                    let Some((k, job)) = queue.lock().unwrap().pop() else {
+                        break;
+                    };
+                    let zone = play(m, job);
+                    let mut done = done.lock().unwrap();
+                    done.push((k, zone));
+                    step(done.len() as f32 / count as f32);
+                }
             });
         }
     });

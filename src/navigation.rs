@@ -187,7 +187,7 @@ pub fn edit(
         4 => c.offset = snap(orig.offset - dx).max(0.),
         5 => c.len = snap(orig.len + dx).max(0.0625),
         _ => {
-            let shift = snap(dx).clamp(-orig.offset, (orig.len - 0.0625).max(0.));
+            let shift = snap(dx).clamp(-orig.offset.min(orig.at), (orig.len - 0.0625).max(0.));
             c.at = orig.at + shift;
             c.offset = orig.offset + shift;
             c.len = orig.len - shift;
@@ -762,9 +762,10 @@ impl Studio {
             return;
         }
         if self.tool == 7 && press {
-            self.zoom = (self.zoom * 1.6).min(64.);
-            self.nav.offset.x = (self.nav.offset.x + local.x - left - self.nav.offset.x) * 1.6
-                - (local.x - left - self.nav.offset.x);
+            let old = self.zoom;
+            self.zoom = (old * 1.6).min(128.);
+            let x = local.x - left;
+            self.nav.offset.x = x * self.zoom / old - (x - self.nav.offset.x);
             return;
         }
         let t = &mut self.p.tracks[i];
@@ -903,4 +904,13 @@ fn live_channel_crossings() {
     assert_eq!(s.p.tracks.len(), 2);
     assert_eq!(s.p.tracks[0].clips[0].pat, 0);
     assert!(s.p.tracks[0].clips[0].source.is_none());
+}
+#[test]
+fn a_clip_never_begins_before_the_song() {
+    let mut orig = Clip::new(4., 16., 0);
+    orig.offset = 40.;
+    let mut c = orig.clone();
+    // The left edge, pulled far to the left: it stops at the start of the song.
+    edit(&mut c, &orig, 6, vec2(-400., 0.), 8., 1., false);
+    assert_eq!((c.at, c.offset, c.len), (0., 36., 20.));
 }

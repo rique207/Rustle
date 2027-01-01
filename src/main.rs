@@ -890,11 +890,8 @@ impl Studio {
         self.sync = true;
         self.changed = false;
         self.dirty = self.path.is_none();
-        if self.dirty {
-            self.status = "Recovered".into();
-        }
         self.zoom = 1.;
-        self.status = "Ready".into()
+        self.status = if self.dirty { "Recovered" } else { "Ready" }.into();
     }
     fn put_audio(&mut self, mut t: Track, dst: Option<usize>) {
         if let Some(i) = dst.filter(|&i| i < self.p.tracks.len()) {

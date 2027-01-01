@@ -61,6 +61,16 @@ const LENGTH: usize = 3;
 const TRACKS: usize = 4;
 const FOLDER: usize = 5;
 
+// The buttons at the side. Each row carries its own, so that their order is free.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Go {
+    New,
+    Open,
+    Friend,
+    Demo,
+    Settings,
+    Updates,
+}
 enum Do {
     Open(PathBuf),
     Show(PathBuf),
@@ -517,7 +527,7 @@ impl Studio {
         let id = Id::new("launch");
         let mut state = ctx.data(|d| d.get_temp::<State>(id)).unwrap_or_default();
         let mut todo = None;
-        let busy = self.settings || self.updates || self.notice.is_some();
+        let busy = self.launch_busy();
         self.launch_keys(ctx, busy);
         self.launch_drop(ctx);
         self.launch_rail(ctx, ac);
@@ -601,7 +611,9 @@ impl Studio {
                         state.pick = list.get(to as usize).map(|e| e.path.clone());
                         state.follow = true;
                     }
-                    if ctx.input(|i| i.key_pressed(Key::Enter)) {
+                    // On a button that was reached with Tab, Enter presses that button only.
+                    let free = ctx.memory(|m| m.focused().is_none_or(|f| f == Id::new("launch-find")));
+                    if free && ctx.input(|i| i.key_pressed(Key::Enter)) {
                         if let Some(e) = at(&state).map(|i| &list[i]).filter(|e| e.time.is_some()) {
                             todo = Some(Do::Open(e.path.clone()));
                         }
@@ -635,6 +647,10 @@ impl Studio {
         }
         self.notice_window(ctx);
         self.dialogs(ctx);
+    }
+    // A window is open above this screen, and the keyboard belongs to it.
+    fn launch_busy(&self) -> bool {
+        self.settings || self.updates || self.co.open || self.nav.guide || self.notice.is_some() || self.question.is_some()
     }
     fn launch_keys(&mut self, ctx: &Context, busy: bool) {
         if self.rebind.is_some() {
@@ -719,21 +735,21 @@ impl Studio {
                 };
                 let ready = self.ready.as_ref().map(|r| r.0.clone());
                 let rows = [
-                    (icon::PLUS, "New project", keys("new")),
-                    (icon::FOLDER_OPEN, "Open", keys("open")),
-                    (icon::USERS_THREE, "Enter a friend's song", String::new()),
-                    (icon::MUSIC_NOTES, "Demo song", String::new()),
-                    (icon::GEAR_SIX, "Settings", keys("settings")),
-                    (icon::DOWNLOAD_SIMPLE, "Updates", ready.clone().unwrap_or_default()),
+                    (Go::New, icon::PLUS, "New project", keys("new")),
+                    (Go::Open, icon::FOLDER_OPEN, "Open", keys("open")),
+                    (Go::Friend, icon::USERS_THREE, "Enter a friend's song", String::new()),
+                    (Go::Demo, icon::MUSIC_NOTES, "Demo song", String::new()),
+                    (Go::Settings, icon::GEAR_SIX, "Settings", keys("settings")),
+                    (Go::Updates, icon::DOWNLOAD_SIMPLE, "Updates", ready.clone().unwrap_or_default()),
                 ];
-                for (i, (glyph, name, side)) in rows.into_iter().enumerate() {
-                    if i == 4 {
+                for (go, glyph, name, side) in rows {
+                    if go == Go::Settings {
                         ui.add_space(8.);
                         let (r, _) = ui.allocate_exact_size(vec2(RAIL, 1.), Sense::hover());
                         rule(ui, r.shrink2(vec2(16., 0.)));
                         ui.add_space(8.);
                     }
-                    let first = i == 0;
+                    let first = go == Go::New;
                     let (r, b) =
                         ui.allocate_exact_size(vec2(RAIL, if first { 46. } else { 36. }), Sense::click());
                     let r = r.shrink2(vec2(12., if first { 3. } else { 1. }));
@@ -750,7 +766,7 @@ impl Studio {
                     let mark = if first { tone } else { sub(ui).lerp_to_gamma(ac, hot) };
                     p.text(r.left_center() + vec2(20., 0.), Align2::CENTER_CENTER, glyph, word(17.), mark);
                     line(p, r.with_min_x(r.left() + 40.), name, word(13.5), tone);
-                    let fresh = i == 5 && ready.is_some();
+                    let fresh = go == Go::Updates && ready.is_some();
                     p.text(
                         r.right_center() - vec2(12., 0.),
                         Align2::RIGHT_CENTER,
@@ -760,12 +776,13 @@ impl Studio {
                     );
                     let b = b.on_hover_cursor(CursorIcon::PointingHand);
                     if b.clicked() {
-                        match i {
-                            0 => self.create_project(false),
-                            1 => self.launch_open(),
-                            2 => self.create_project(true),
-                            3 => self.settings = true,
-                            _ => self.updates = true,
+                        match go {
+                            Go::New => self.create_project(false),
+                            Go::Open => self.launch_open(),
+                            Go::Friend => self.co.open = true,
+                            Go::Demo => self.create_project(true),
+                            Go::Settings => self.settings = true,
+                            Go::Updates => self.open_updates(),
                         }
                     }
                 }
@@ -876,7 +893,7 @@ impl Studio {
         );
         // Typing anywhere searches.
         let quiet = ui.ctx().memory(|m| m.focused().is_none());
-        if quiet && !(self.settings || self.updates || self.notice.is_some()) {
+        if quiet && !self.launch_busy() {
             let typed: String = ui.input(|i| {
                 i.events
                     .iter()
@@ -1289,4 +1306,75 @@ fn the_first_screen_works_with_the_keyboard() {
     assert_eq!((state.find.as_str(), name(&state).as_str()), ("tw", "two"));
     assert_eq!(show(&mut s, small, vec![Event::Text("x".into())]).find, "twx");
     assert_eq!(show(&mut s, small, vec![press(Key::Escape)]).find, "");
+}
+#[test]
+fn every_button_at_the_side_does_what_it_says() {
+    fn place(shape: &Shape, name: &str) -> Option<Pos2> {
+        match shape {
+            Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.size() / 2.),
+            Shape::Vec(all) => all.iter().find_map(|s| place(s, name)),
+            _ => None,
+        }
+    }
+    // New project and Open ask Windows for a place, so they are not pressed here.
+    for (name, want) in [("Enter a friend's song", Go::Friend), ("Demo song", Go::Demo), ("Settings", Go::Settings), ("Updates", Go::Updates)] {
+        let mut s = Studio::new(None);
+        s.landing = true;
+        // With a project in the list there is only one "Demo song" on the screen.
+        s.prefs.recent = vec!["one.rustle".into()];
+        // With an update at hand, nobody asks the network for one.
+        s.ready = Some(("9.9.9".into(), PathBuf::new(), String::new()));
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut show = |s: &mut Studio, events: Vec<Event>| {
+            time += 0.1;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 700.)));
+            ctx.run(RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| s.welcome(ctx))
+        };
+        show(&mut s, vec![]);
+        let out = show(&mut s, vec![]);
+        let at = out.shapes.iter().find_map(|c| place(&c.shape, name)).unwrap_or_else(|| panic!("no {name}"));
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        show(&mut s, vec![Event::PointerMoved(at)]);
+        show(&mut s, vec![button(true)]);
+        show(&mut s, vec![button(false)]);
+        let got = [(s.co.open, Go::Friend), (s.demo, Go::Demo), (s.settings, Go::Settings), (s.updates, Go::Updates)];
+        let got: Vec<Go> = got.into_iter().filter(|g| g.0).map(|g| g.1).collect();
+        assert_eq!(got, [want], "{name}");
+    }
+}
+#[test]
+fn keys_belong_to_the_window_in_front() {
+    let mut s = Studio::new(None);
+    s.landing = true;
+    assert!(!s.launch_busy());
+    s.co.open = true;
+    assert!(s.launch_busy());
+}
+#[test]
+fn enter_on_a_button_does_not_open_the_song_as_well() {
+    let file = std::env::temp_dir().join(format!("rustle-enter-{}.rustle", std::process::id()));
+    fs::write(&file, "").unwrap();
+    for (tabs, settings) in [(5, true), (0, false)] {
+        let mut s = Studio::new(None);
+        s.landing = true;
+        s.prefs.recent = vec![file.clone()];
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut show = |s: &mut Studio, key: Option<Key>| {
+            time += 0.1;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 700.)));
+            let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            let events = key.map(press).into_iter().collect();
+            let _ = ctx.run(RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| s.welcome(ctx));
+        };
+        show(&mut s, None);
+        for _ in 0..tabs {
+            show(&mut s, Some(Key::Tab));
+        }
+        show(&mut s, Some(Key::Enter));
+        let opened = s.opening.is_some() || s.notice.is_some();
+        assert_eq!((s.settings, opened), (settings, !settings), "{tabs} tabs");
+    }
+    let _ = fs::remove_file(file);
 }

@@ -704,6 +704,7 @@ Drum	Bateria
 Clap	Palma
 Hat	Chimbal
 Ready	Pronto
+Recovered	Recuperado
 Change instrument	Trocar instrumento
 on {}	em {}
 to a new channel	em um novo canal

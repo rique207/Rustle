@@ -1716,3 +1716,38 @@ fn ctrl_and_a_click_select_several() {
     assert_eq!(s.nav.note_ids.iter().copied().collect::<Vec<_>>(), [2]);
     assert_eq!(s.p.tracks[0].patterns[0].len(), 3);
 }
+// What the first seconds after opening a song cost, and again when everything is warm.
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_start() {
+    let p = crate::demo::song();
+    for round in 0..3 {
+        let start = std::time::Instant::now();
+        let mut e = Engine::new(&p, 48000);
+        let made = start.elapsed();
+        if round == 2 {
+            e.alone();
+        }
+        let n = crate::host::N as u64;
+        let mut each = vec![];
+        for b in 0..1900u64 {
+            let start = std::time::Instant::now();
+            (0..n).for_each(|i| drop(e.frame(b * n + i, false)));
+            each.push((start.elapsed(), b));
+        }
+        let all: std::time::Duration = each.iter().map(|e| e.0).sum();
+        let thirds: Vec<_> = each.chunks(190).map(|c| c.iter().map(|e| e.0).sum::<std::time::Duration>()).collect();
+        each.sort();
+        println!("round {round}: made in {made:.1?}, 10 s in {all:.1?}, middle {:.1?}, slowest {:.1?}", each[950].0, &each[1892..]);
+        println!("  by second {thirds:.1?}");
+        if round == 0 {
+            let start = std::time::Instant::now();
+            for t in &p.tracks {
+                if let Some(slot) = t.instrument.as_ref().filter(|i| i.native() == Some(crate::native::Kind::Vault)) {
+                    crate::native::vault::fetch(&slot.data).wait();
+                }
+            }
+            println!("  all instruments ready {:.1?} after that", start.elapsed());
+        }
+    }
+}

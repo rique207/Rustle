@@ -482,9 +482,13 @@ impl Screen {
             (s.native, s.error.clone())
         };
         let mut close = false;
+        let mut builder = ViewportBuilder::default();
+        if let Some(at) = crate::dialogs::middle(ctx, Id::new("monitor"), [896., 539.]) {
+            builder = builder.with_position(at);
+        }
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("monitor"),
-            ViewportBuilder::default()
+            builder
                 .with_title("Rustle   /   Video")
                 .with_always_on_top()
                 .with_inner_size([896., 539.]),

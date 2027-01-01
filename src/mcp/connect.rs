@@ -13,7 +13,8 @@ enum Form {
 pub struct App {
     pub name: &'static str,
     form: Form,
-    file: PathBuf,
+    // One app can have several, when more than one version of it was here.
+    files: Vec<PathBuf>,
     pub on: bool,
 }
 const NAME: &str = "rustle";
@@ -43,13 +44,21 @@ fn places() -> Vec<(&'static str, Form, PathBuf)> {
     all
 }
 pub fn apps() -> Vec<App> {
-    places()
-        .into_iter()
-        .map(|(name, form, file)| {
-            let text = fs::read_to_string(&file).unwrap_or_default();
-            App { name, form, on: has(form, &text), file }
-        })
-        .collect()
+    gather(places())
+}
+fn gather(places: Vec<(&'static str, Form, PathBuf)>) -> Vec<App> {
+    let mut all: Vec<App> = vec![];
+    for (name, form, file) in places {
+        let on = has(form, &fs::read_to_string(&file).unwrap_or_default());
+        match all.iter_mut().find(|a| a.name == name) {
+            Some(a) => {
+                a.on &= on;
+                a.files.push(file);
+            }
+            None => all.push(App { name, form, on, files: vec![file] }),
+        }
+    }
+    all
 }
 fn group(form: Form) -> &'static str {
     if form == Form::Code { "servers" } else { "mcpServers" }
@@ -99,7 +108,13 @@ fn edit(form: Form, text: &str, exe: &std::path::Path, on: bool) -> Result<Strin
 }
 impl App {
     pub fn set(&mut self, on: bool) -> Result<()> {
-        let text = match fs::read_to_string(&self.file) {
+        let done: Vec<_> = self.files.iter().map(|f| self.write(f, on)).collect();
+        done.into_iter().collect::<Result<()>>()?;
+        self.on = on;
+        Ok(())
+    }
+    fn write(&self, file: &std::path::Path, on: bool) -> Result<()> {
+        let text = match fs::read_to_string(file) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.to_string()),
@@ -107,21 +122,35 @@ impl App {
         let exe = std::env::current_exe().map_err(project::err)?;
         let new = edit(self.form, &text, &exe, on)?;
         if !text.is_empty() {
-            let mut copy = self.file.clone().into_os_string();
+            let mut copy = file.as_os_str().to_owned();
             copy.push(".before-rustle");
             fs::write(copy, &text).map_err(project::err)?;
         }
         // Whole or not at all.
-        let mut part = self.file.clone().into_os_string();
+        let mut part = file.as_os_str().to_owned();
         part.push(format!(".{}.part", std::process::id()));
         fs::write(&part, new).map_err(project::err)?;
-        fs::rename(&part, &self.file).map_err(|e| {
+        fs::rename(&part, file).map_err(|e| {
             let _ = fs::remove_file(&part);
             e.to_string()
-        })?;
-        self.on = on;
-        Ok(())
+        })
     }
+}
+#[test]
+fn one_app_is_one_row() {
+    let dir = std::env::temp_dir().join(format!("rustle-apps-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let files = [dir.join("a.json"), dir.join("b.json")];
+    fs::write(&files[0], "{\"theme\":1}").unwrap();
+    let list = || gather(files.iter().map(|f| ("Claude", Form::Usual, f.clone())).chain([("Cursor", Form::Usual, dir.join("c.json"))]).collect());
+    let mut all = list();
+    assert!(all.len() == 2 && !all[0].on);
+    all[0].set(true).unwrap();
+    assert!(files.iter().all(|f| has(Form::Usual, &fs::read_to_string(f).unwrap())));
+    assert!(list()[0].on && !list()[1].on);
+    all[0].set(false).unwrap();
+    assert!(!list()[0].on);
+    let _ = fs::remove_dir_all(&dir);
 }
 #[test]
 fn other_settings_stay() {

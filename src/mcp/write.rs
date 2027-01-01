@@ -124,14 +124,14 @@ fn mixer(s: &mut Studio, mut i: usize, a: &Args) -> Result<(usize, Option<PathBu
     Ok((i, plugin))
 }
 // Opens a plug-in and waits for it, without showing its window.
-fn open(s: &mut Studio, i: usize, path: PathBuf, slot: Option<usize>, then: impl Fn(&mut Studio, usize) -> Result<Value> + 'static) -> Result<Step> {
+fn open(s: &mut Studio, i: usize, path: PathBuf, slot: Option<usize>, then: impl Fn(&mut Studio, usize, usize) -> Result<Value> + 'static) -> Result<Step> {
     if s.fx.loading.is_some() {
         return Err("Another plug-in is being opened. Try again in a moment.".into());
     }
-    let name = s.p.channel(i).map(|t| t.name.clone()).unwrap_or_default();
     s.notice = None;
     s.load_for(i, path.clone(), slot);
     s.fx.quiet = true;
+    s.ai.held = Some(i);
     let start = Instant::now();
     Ok(Step::Later(Box::new(move |s| {
         if s.fx.loading.is_some() {
@@ -141,13 +141,16 @@ fn open(s: &mut Studio, i: usize, path: PathBuf, slot: Option<usize>, then: impl
             }
             return None;
         }
-        let t = s.p.channel(i).filter(|t| t.name == name);
+        let Some(i) = s.ai.held.take() else {
+            return Some(Err("The track was removed meanwhile.".into()));
+        };
+        let t = s.p.channel(i);
         let found = t.and_then(|t| match slot {
             Some(_) => t.instrument.as_ref().filter(|x| x.path == path).map(|_| SYNTH),
             None => t.inserts.iter().rposition(|x| x.path == path),
         });
         Some(match found {
-            Some(k) => then(s, k),
+            Some(k) => then(s, i, k),
             None => Err(refused(s, "The plug-in could not be opened.")),
         })
     })))
@@ -165,7 +168,7 @@ pub fn add_track(s: &mut Studio, a: Args) -> Result<Step> {
     s.push(t);
     let (i, plugin) = mixer(s, s.p.tracks.len() - 1, &a)?;
     match plugin {
-        Some(path) => open(s, i, path, Some(SYNTH), move |s, _| Ok(brief(&s.p, i))),
+        Some(path) => open(s, i, path, Some(SYNTH), |s, i, _| Ok(brief(&s.p, i))),
         None => tell(s, i),
     }
 }
@@ -183,7 +186,7 @@ pub fn edit_track(s: &mut Studio, a: Args) -> Result<Step> {
     }
     s.changed = true;
     match plugin {
-        Some(path) => open(s, i, path, Some(SYNTH), move |s, _| Ok(brief(&s.p, i))),
+        Some(path) => open(s, i, path, Some(SYNTH), |s, i, _| Ok(brief(&s.p, i))),
         None => tell(s, i),
     }
 }
@@ -505,10 +508,12 @@ pub fn add_audio(s: &mut Studio, a: Args) -> Result<Step> {
     s.browser.loader.bring(&item);
     let name = name.or(Some(item.title.clone()));
     let start = Instant::now();
+    s.ai.held = dst;
     Ok(Step::Later(Box::new(move |s| {
         let path = crate::online::settle(&item.path());
         if path.exists() {
-            return Some(put(s, &path, at, dst.filter(|i| *i < s.p.tracks.len()), name.clone(), sampler));
+            let dst = s.ai.held.take();
+            return Some(put(s, &path, at, dst, name.clone(), sampler));
         }
         (start.elapsed().as_secs() > 40).then(|| Err("The sound could not be downloaded.".into()))
     })))
@@ -657,7 +662,7 @@ pub fn add_effect(s: &mut Studio, a: Args) -> Result<Step> {
         return Ok(Step::Done(v));
     }
     let path = other[k - EFFECTS.len()].clone();
-    open(s, i, path, None, move |s, j| shape(s, i, j, settings.as_ref(), mix, position))
+    open(s, i, path, None, move |s, i, j| shape(s, i, j, settings.as_ref(), mix, position))
 }
 pub fn set_effect(s: &mut Studio, a: Args) -> Result<Step> {
     let i = s.ai_track(&a, "track")?;

@@ -142,15 +142,28 @@ pub fn undo(s: &mut Studio, a: Args) -> Result<Step> {
         return Err("The user is recording right now.".into());
     }
     let redo = a.flag("redo") == Some(true);
-    let mut done = 0;
+    let left = |s: &Studio| s.co_steps().unwrap_or((s.undo.len(), s.redo.len()));
+    let (mut done, mut skipped) = (0, 0);
     for _ in 0..a.within("steps", 1., 30.)?.unwrap_or(1.) as usize {
-        if if redo { s.redo.is_empty() } else { s.undo.is_empty() } {
+        let (back, on) = left(s);
+        if if redo { on == 0 } else { back == 0 } {
             break;
         }
+        let other = std::mem::take(&mut s.status);
         s.undo(redo);
-        done += 1;
+        // With friends a step is skipped when one of them has changed the same thing since.
+        let (b, o) = left(s);
+        if if redo { b > back } else { o > on } {
+            done += 1;
+        } else {
+            skipped += 1;
+        }
+        if s.status.is_empty() {
+            s.status = other;
+        }
     }
-    Ok(Step::Done(json!({"steps": done, "left": if redo { s.redo.len() } else { s.undo.len() }, "tracks": s.p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()})))
+    let (back, on) = left(s);
+    Ok(Step::Done(json!({"steps": done, "changed_by_a_friend_since": skipped, "left": if redo { on } else { back }, "tracks": s.p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()})))
 }
 
 // ---- Files ----
@@ -162,6 +175,10 @@ fn leave(s: &mut Studio, a: &Args) -> Result<()> {
     }
     if s.job.is_some() {
         return Err("An export is running.".into());
+    }
+    let friends = s.co_friends();
+    if !friends.is_empty() && a.flag("leave_friends") != Some(true) {
+        return Err(format!("The user is making this song together with {}. Another song would end that. Ask the user first, then pass 'leave_friends'.", friends.join(", ")));
     }
     s.fx.window = None;
     if s.path.is_some() || s.demo {

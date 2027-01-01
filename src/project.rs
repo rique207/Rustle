@@ -8,6 +8,7 @@ const SYNTH_LANE: &str = "\u{1}synth/";
 const PLACE: [&str; 2] = ["\u{1}place/playlist", "\u{1}place/mixer"];
 // A track without a way to the master.
 const CUT: &str = "\u{1}place/no master";
+const ICON: &str = "\u{1}place/icon/";
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
 pub enum Sound {
     Kick,
@@ -105,6 +106,9 @@ pub struct Track {
     // Chosen or found out: only in the Mixer, or also in the Playlist.
     #[serde(skip)]
     pub bus: Option<bool>,
+    // The symbol somebody chose, see badge.rs.
+    #[serde(skip)]
+    pub icon: u8,
     // Has held a clip in this session, so losing the last one may remove the track.
     #[serde(skip)]
     pub used: bool,
@@ -157,6 +161,7 @@ impl Track {
             routing: Default::default(),
             used: false,
             bus: None,
+            icon: 0,
             native: Default::default(),
             instrument: None,
             sound: s,
@@ -434,6 +439,9 @@ impl Project {
                 if let Some(bus) = t.bus {
                     native.lanes.push((PLACE[bus as usize].into(), 0., 1., vec![]));
                 }
+                if t.icon > 0 {
+                    native.lanes.push((format!("{ICON}{}", crate::badge::name(t.icon)), 0., 1., vec![]));
+                }
                 if t.routing.cut {
                     native.lanes.push((CUT.into(), 0., 1., vec![]));
                 }
@@ -589,6 +597,10 @@ impl Project {
                 for lane in lanes {
                     if let Some(k) = PLACE.iter().position(|n| *n == lane.0) {
                         t.bus = Some(k == 1);
+                        continue;
+                    }
+                    if let Some(name) = lane.0.strip_prefix(ICON) {
+                        t.icon = crate::badge::find(name);
                         continue;
                     }
                     if lane.0 == CUT {

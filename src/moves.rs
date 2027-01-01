@@ -96,6 +96,11 @@ impl Studio {
             .loading
             .take()
             .and_then(|(i, name, j, rx)| Some((map(i)?, name, j, rx)));
+        fx.preset = fx.preset.take().and_then(|(i, name, rx)| Some((map(i)?, name, rx)));
+        if let Some(b) = &mut self.bounce {
+            b.clips = std::mem::take(&mut b.clips).into_iter().filter_map(|(i, c)| Some((map(i)?, c))).collect();
+        }
+        self.ai.held = self.ai.held.and_then(&map);
         let nav = &mut self.nav;
         nav.folded = nav.folded.iter().filter_map(|&i| map(i)).collect();
         nav.selected = nav

@@ -57,6 +57,12 @@ pub struct Desk {
     found: Vec<crate::online::Item>,
     pub hands: app::Hands,
     pub last: Option<Instant>,
+    // A friend in the song gave the tracks other numbers since the AI last saw them.
+    pub moved: std::cell::Cell<bool>,
+    // Tracks in which a friend did the same to clips or patterns.
+    pub stale: std::cell::RefCell<std::collections::HashSet<u64>>,
+    // The track that a longer piece of work is about.
+    pub held: Option<usize>,
 }
 impl Drop for Desk {
     fn drop(&mut self) {

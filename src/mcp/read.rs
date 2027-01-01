@@ -14,6 +14,11 @@ impl Studio {
             let names: Vec<_> = self.p.tracks.iter().enumerate().map(|(i, t)| format!("{} {}", i + 1, t.name)).collect();
             format!("There is no track {v}. Tracks: {}.", if names.is_empty() { "none yet".into() } else { names.join(", ") })
         };
+        let digits = v.is_number() || v.as_str().is_some_and(|s| s.trim().parse::<usize>().is_ok());
+        if digits && self.ai.moved.replace(false) {
+            let names: Vec<_> = self.p.tracks.iter().enumerate().map(|(i, t)| format!("{} {}", i + 1, t.name)).collect();
+            return Err(format!("A friend in the song has just added, removed or moved tracks, so nothing was done. The numbers are now: {}.", names.join(", ")));
+        }
         let number = |k: f64| (k >= 1. && k <= n as f64 && k.fract() == 0.).then(|| k as usize - 1);
         let found = match v {
             Value::String(s) if s.trim().eq_ignore_ascii_case("master") => Some(MASTER),
@@ -21,7 +26,15 @@ impl Studio {
                 .or_else(|| number(s.trim().parse().ok()?)),
             v => v.as_f64().and_then(number),
         };
-        found.ok_or_else(list)
+        let i = found.ok_or_else(list)?;
+        if let Some(t) = self.p.tracks.get(i) {
+            let whole = ["clip", "clips", "pattern", "notes", "grid", "play_at", "play_until"];
+            if whole.iter().any(|k| a.get(k).is_some()) && self.ai.stale.borrow_mut().remove(&t.id) {
+                let who = self.co_author(t.id).map_or("A friend in the song".into(), |w| w.0);
+                return Err(format!("{who} has just changed the notes or clips of {}, so nothing was done. Read it again with get_track and keep that work, or use another pattern or track.", t.name));
+            }
+        }
+        Ok(i)
     }
     pub(super) fn ai_song_track(&self, a: &Args, key: &str) -> Result<usize> {
         match self.ai_track(a, key)? {
@@ -128,13 +141,28 @@ pub fn summary(s: &Studio) -> Value {
         "playing": s.playing(), "playhead": round(s.head), "loop": s.zone.map(|z| [round(z.0), round(z.1)]),
         "tracks": (0..p.tracks.len()).map(|i| brief(p, i)).collect::<Vec<_>>(),
         "master": brief(p, MASTER),
+        // They change the song at the same time.
+        "friends": s.co_friends(),
+        "friends_work_on": p.tracks.iter().enumerate().filter_map(|(i, t)| {
+            let (name, ago) = s.co_author(t.id).filter(|w| w.1 < 300)?;
+            Some(json!({"track": i + 1, "name": t.name, "friend": name, "seconds_ago": ago}))
+        }).collect::<Vec<_>>(),
     })
 }
 pub fn song(s: &mut Studio, _: Args) -> Result<Step> {
+    s.ai.moved.set(false);
+    s.ai.stale.borrow_mut().clear();
     Ok(Step::Done(summary(s)))
 }
 pub fn track(s: &mut Studio, a: Args) -> Result<Step> {
-    let i = s.ai_track(&a, "track")?;
+    // Reading it is what brings the AI up to date.
+    let mut stale = s.ai.stale.take();
+    let found = s.ai_track(&a, "track");
+    if let Some(t) = found.as_ref().ok().and_then(|i| s.p.tracks.get(*i)) {
+        stale.remove(&t.id);
+    }
+    s.ai.stale.replace(stale);
+    let i = found?;
     let only = a.place("pattern")?;
     let mut v = brief(&s.p, i);
     let curves: Vec<_> = s.p.automation(i).into_iter().filter_map(|k| {

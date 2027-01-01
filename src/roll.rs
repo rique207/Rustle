@@ -811,10 +811,10 @@ impl Studio {
             bars.vline(x, y..=lane.bottom(), (2.5, ink.gamma_multiply(0.75)));
             bars.circle_filled(pos2(x, y), 3.6, ink);
         }
-        if let Some(start) = self.nav.note_box {
-            let area = Rect::from_two_pos(start, mouse).intersect(grid);
-            p.rect_filled(area, 1, col.gamma_multiply(0.16));
-            p.rect_stroke(area, 1, (1., col), StrokeKind::Inside);
+        let drawn = self.nav.note_box.map(|start| Rect::from_two_pos(start, mouse).intersect(grid));
+        if let Some((area, k)) = crate::dialogs::lasso(ui.ctx(), Id::new("roll"), drawn) {
+            p.rect_filled(area, 1, col.gamma_multiply(0.16 * k));
+            p.rect_stroke(area, 1, (1., col.gamma_multiply(k)), StrokeKind::Inside);
         }
         if notes.is_empty() {
             p.text(

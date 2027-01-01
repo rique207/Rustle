@@ -155,7 +155,14 @@ fn fader(
             let k = stops.windows(2).find(|w| x <= w[1].0).map_or(1., |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0));
             crate::ui::level_color(0.).lerp_to_gamma(crate::ui::level_color(0.7), (k / 0.7).min(1.)).lerp_to_gamma(crate::ui::level_color(1.), ((k - 0.7) / 0.3).clamp(0., 1.))
         };
-        for x in stops.iter().map(|s| s.0).filter(|x| *x < level).chain([level]) {
+        // Both ends are round, and the colors run between them.
+        let cap = inner.width() / 2.;
+        let top = inner.bottom() - (inner.height() * level).max(cap * 2.);
+        let end = |y: f32, c: Color32| p.rect_filled(Rect::from_center_size(pos2(inner.center().x, y), Vec2::splat(cap * 2.)), 3, c);
+        end(inner.bottom() - cap, tone(0.));
+        end(top + cap, tone(level));
+        let (from, to) = (cap / inner.height(), (inner.bottom() - top - cap) / inner.height());
+        for x in [from].into_iter().chain(stops.iter().map(|s| s.0).filter(|x| *x > from && *x < to)).chain([to]) {
             let y = inner.bottom() - inner.height() * x;
             let n = mesh.vertices.len() as u32;
             mesh.colored_vertex(pos2(inner.left(), y), tone(x));
@@ -178,10 +185,10 @@ fn fader(
         }
         ui.data_mut(|d| d.insert_temp(key, (held, since)));
     }
-    if held > 0.02 {
-        let y = bar.bottom() - 1. - (bar.height() - 2.) * held;
+    if held > level + 0.01 {
+        let y = (bar.bottom() - 1. - (bar.height() - 2.) * held).clamp(bar.top() + 3., bar.bottom() - 3.);
         let c = if held > 0.965 { crate::ui::level_color(1.) } else { ink.gamma_multiply(0.8) };
-        p.hline(bar.x_range().shrink(1.), y, (1.5, c));
+        p.rect_filled(Rect::from_center_size(pos2(bar.center().x, y), vec2(bar.width() - 2., 2.)), 1, c);
     }
     resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
@@ -264,11 +271,12 @@ impl Studio {
                             );
                             let edge = fg.gamma_multiply(0.07 + 0.05 * over).lerp_to_gamma(c, focus);
                             p.rect_stroke(body, 9, (1. + 0.6 * focus, edge), StrokeKind::Inside);
-                            p.rect_filled(Rect::from_min_size(body.min + vec2(10., 3.), vec2(body.width() - 20., 3.)), 2, c);
                             let title = if master {
                                 "Master".into()
                             } else {
-                                crate::lang::own(&self.p.tracks[i - 1].name)
+                                let t = &self.p.tracks[i - 1];
+                                let name = crate::lang::own(&t.name);
+                                crate::badge::glyph(t.icon).map_or(name.clone(), |g| format!("{g}  {name}"))
                             };
                             // Long names end in an ellipsis instead of being cut mid-letter.
                             let mut job = text::LayoutJob::simple_singleline(
@@ -279,7 +287,7 @@ impl Studio {
                             job.wrap = text::TextWrapping::truncate_at_width(r.width() - 12.);
                             let name = p.layout_job(job);
                             p.galley(
-                                pos2(x, y + 19.) - name.size() / 2.,
+                                pos2(x, y + 16.5) - name.size() / 2.,
                                 name,
                                 fg,
                             );

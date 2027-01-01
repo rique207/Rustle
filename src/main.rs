@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod arrange;
 mod ask;
+mod badge;
+mod question;
 mod setup;
 mod bounce;
 mod backdrop;
@@ -221,6 +223,7 @@ struct Studio {
     audio_error: Option<String>,
     auto_size: dialogs::AutoSize,
     notice: Option<String>,
+    question: Option<question::Question>,
     outcome: Option<Result<String>>,
     export_path: PathBuf,
     landing: bool,
@@ -295,17 +298,6 @@ fn open_dialog() -> FileDialog {
 fn dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle", &["rustle"])
 }
-fn confirm(text: &str) -> bool {
-    if let Some(yes) = ask::answer(text) {
-        return yes == Some(true);
-    }
-    rfd::MessageDialog::new()
-        .set_title("Rustle")
-        .set_description(text)
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show()
-        == rfd::MessageDialogResult::Yes
-}
 impl Studio {
     fn new(path: Option<PathBuf>) -> Self {
         let mut prefs: Prefs = fs::read(home().join("prefs.json"))
@@ -374,6 +366,7 @@ impl Studio {
                 prefs.buf,
             ),
             notice: None,
+            question: None,
             outcome: None,
             export_path: PathBuf::new(),
             prev: p.clone(),
@@ -1022,9 +1015,7 @@ impl Studio {
             self.notice = Some(e);
             return;
         }
-        let kind = self.format;
-        let quality = self.quality;
-        let (label, ext, _) = video::FORMATS[kind];
+        let (label, ext, _) = video::FORMATS[self.format];
         let Some(mut path) = FileDialog::new()
             .add_filter(label, &[ext])
             .set_file_name(format!("{}.{ext}", self.p.title))
@@ -1039,10 +1030,14 @@ impl Studio {
             let mut filename = path.into_os_string();
             filename.push(format!(".{ext}"));
             path = PathBuf::from(filename);
-            if path.exists() && !confirm("Replace the existing export?") {
-                return;
+            if path.exists() {
+                return self.ask("Replace the existing export?".into(), "Replace", None, question::Then::Export(path, 0));
             }
         }
+        self.render_to(path, 0);
+    }
+    fn render_to(&mut self, path: PathBuf, agreed: u8) {
+        let (kind, quality) = (self.format, self.quality);
         let encoder = self.prefs.ffmpeg.clone();
         let source = self.video.as_ref().map(|v| v.file.clone());
         if kind == 10 && (source.is_none() || self.zone.is_some()) {
@@ -1051,9 +1046,10 @@ impl Studio {
         if kind != 0
             && !encoder.is_file()
             && !video::backend().is_file()
-            && !confirm("Download and verify FFmpeg for this format? The download is about 39 MB.")
+            && agreed < 1
         {
-            return;
+            let text = "Download and verify FFmpeg for this format? The download is about 39 MB.";
+            return self.ask(text.into(), "Download", None, question::Then::Export(path, 1));
         }
 
         let mut p = self.p.clone();
@@ -1065,9 +1061,10 @@ impl Studio {
             .filter(|t| !t.bypass)
             .flat_map(|t| &t.inserts)
             .any(|s| s.enabled && !s.path.as_os_str().is_empty() && !s.loaded())
-            && !confirm("Some effects are inactive. Export without them?")
+            && agreed < 2
         {
-            return;
+            let text = "Some effects are inactive. Export without them?";
+            return self.ask(text.into(), "Export anyway", None, question::Then::Export(path, 2));
         }
         let (hz, bits, mono, norm, tail, stems) = (
             self.hz,
@@ -1328,12 +1325,12 @@ impl Studio {
             if self.fx.window.is_some() && self.p.capture_changes().unwrap_or(true) {
                 self.dirty = true;
             }
-            if self.job.is_some()
-                || self.dirty
-                    && !self.save(false)
-                    && !confirm("Save failed. Close with only a recovery copy?")
-            {
+            if self.job.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
+            } else if self.dirty && !self.save(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                let text = "Save failed. Close with only a recovery copy?";
+                self.ask(text.into(), "Close anyway", None, question::Then::Quit);
             } else if self.dirty {
                 self.backup()
             }

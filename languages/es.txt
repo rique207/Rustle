@@ -1165,9 +1165,9 @@ Leave the song? Your copy stays open and is no longer updated.	¿Salir de la can
 Goes to the Master  ·  Click to disconnect	Va al Master  ·  Clic para desconectar
 Not connected to the Master  ·  Click to connect	No va al Master  ·  Clic para conectar
 This track no longer goes to the Master	Esta pista ya no va al Master
-1.  Copy the invite and send it to your friend	1.  Copia la invitación y envíasela a tu amigo
-2.  Your friend pastes it here, in their Rustle	2.  Tu amigo la pega aquí, en su Rustle
-3.  You say yes, and you are both in the song	3.  Aceptas, y los dos están en la canción
+Copy the invite and send it to your friend	Copia la invitación y envíasela a tu amigo
+Your friend pastes it here, in their Rustle	Tu amigo la pega aquí, en su Rustle
+You say yes, and you are both in the song	Aceptas, y los dos están en la canción
 Chopped	Cortado
 New points are joined by a soft curve	Los puntos nuevos se unen con una curva suave
 New points are joined by a straight line	Los puntos nuevos se unen con una línea recta
@@ -1175,6 +1175,26 @@ Every point holds its height up to the next one	Cada punto mantiene su altura ha
 Click to add a point	Clic para añadir un punto
 Drag the small ring to bend	Arrastra el anillo pequeño para curvar
 Right-click to delete	Clic derecho para borrar
+Connected. Only the yes of your friend is missing	Conectado. Solo falta el sí de tu amigo
+About {} s left	Faltan unos {} s
+This takes longer than usual…	Tarda más de lo normal…
+Looking around	Mirando por ahí
+This song is full. Up to 4 people can be in it.	Esta canción está llena. Caben hasta 4 personas.
+This plug-in is not installed on this computer, so it makes no sound here. The rest of the song plays.	Este plug-in no está instalado en este ordenador, así que aquí no hace efecto. El resto de la canción suena normal.
+Icon	Icono
+Track	Pista
+No icon of its own	Sin icono propio
+{} enters as soon as the connection is back	{} entrará en cuanto vuelva la conexión
+Playing the song	Reproduciendo la canción
+Leave	Salir
+Replace	Reemplazar
+Download	Descargar
+Export anyway	Exportar así
+Close anyway	Cerrar así
+Don't save	No guardar
+Replace the existing export?	¿Reemplazar el archivo que ya existe?
+Download and verify FFmpeg for this format? The download is about 39 MB.	¿Descargar y comprobar FFmpeg para este formato? Son unos 39 MB.
+Some effects are inactive. Export without them?	Algunos efectos están apagados. ¿Exportar sin ellos?
 Show all	Mostrar todo
 Fits the whole clip in the window	Encaja todo el clip en la ventana
 Right-click a note	Clic derecho en una nota

@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 
 pub struct Bounce {
     rx: Receiver<Result<Vec<Frame>>>,
-    clips: Vec<(usize, Clip)>,
+    pub clips: Vec<(usize, Clip)>,
     at: f32,
     hz: u32,
     // Progress, where a value above one means that the user wants to stop.

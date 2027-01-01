@@ -18,7 +18,10 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 // Both sides need the same one.
 const ALPN: &[u8] = b"rustle/co-op/1";
-const ROOM: usize = 16;
+// People in one song, with the host.
+pub const SEATS: usize = 4;
+// Calls at once, also of those who still wait at the door.
+const ROOM: usize = 12;
 const BIGGEST: usize = 512 << 20;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -36,10 +39,13 @@ pub struct Place {
     pub sheet: u64,
     pub x: f32,
     pub y: f32,
+    // Where the box being drawn around things began: a track, and a place like x and y.
+    pub corner: Option<(u64, f32, f32)>,
     pub chosen: u64,
     pub clips: Vec<(u64, u64)>,
     pub notes: Vec<u64>,
     pub recording: bool,
+    pub playing: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub enum Msg {
@@ -56,9 +62,14 @@ pub enum Msg {
     Check(Hash),
     Again,
     Name(String),
+    // All seats are taken.
+    Full,
+    Tape { who: u32, piece: super::tape::Piece },
 }
 pub enum In {
     Online,
+    // How much of something long is here, and how long it is.
+    Coming(usize, usize),
     Trouble(String),
     // Somebody came in, with the lasting name of their computer.
     Came(u32, [u8; 32]),
@@ -95,9 +106,27 @@ impl Shared {
     }
 }
 
+// The search for the network asks Windows through COM. That goes away with the last thread
+// that set it up, also in the middle of the question, so it is held for as long as Rustle runs.
+fn hold_com() {
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoIncrementMTAUsage(cookie: *mut *mut std::ffi::c_void) -> i32;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    #[cfg(test)]
+    if std::env::var_os("RUSTLE_LOOSE_COM").is_some() {
+        return;
+    }
+    ONCE.call_once(|| unsafe {
+        CoIncrementMTAUsage(&mut std::ptr::null_mut());
+    });
+}
+
 impl Net {
     // `to` is the computer to visit. Without it, others can come here.
     pub fn open(key: [u8; 32], to: Option<[u8; 32]>, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        hold_com();
         let (out, mut orders) = unbounded_channel();
         let (inbox_to, inbox) = std::sync::mpsc::channel();
         let s = Arc::new(Shared { peers: Default::default(), inbox: inbox_to, wake: Box::new(wake) });
@@ -203,8 +232,10 @@ async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result
         .await?;
     if let Some(to) = to {
         let id = EndpointId::from_bytes(&to)?;
+        // A call that gets lost is soon tried again. Who is far away gets more time.
+        let mut patience = [6, 10, 20].into_iter().chain(std::iter::repeat(20));
         loop {
-            match tokio::time::timeout(Duration::from_secs(20), here.connect(id, ALPN)).await {
+            match tokio::time::timeout(Duration::from_secs(patience.next().unwrap_or(20)), here.connect(id, ALPN)).await {
                 Ok(Ok(link)) => {
                     let (w, r) = link.open_bi().await?;
                     s.tell(In::Online);
@@ -213,7 +244,7 @@ async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result
                 Ok(Err(e)) => s.tell(In::Trouble(e.to_string())),
                 Err(_) => s.tell(In::Trouble("No answer".into())),
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
     let watch = {
@@ -290,6 +321,9 @@ async fn talk(s: &Arc<Shared>, who: u32, link: Connection, mut w: SendStream, mu
                 let k = bytes.len();
                 bytes.resize((k + (1 << 20)).min(n), 0);
                 r.read_exact(&mut bytes[k..]).await?;
+                if n > 1 << 20 {
+                    s.tell(In::Coming(bytes.len(), n));
+                }
             }
             use bincode::Options;
             let m = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(n as u64).deserialize(&bytes)?;
@@ -444,7 +478,7 @@ pub fn desk(n: usize) -> Vec<Net> {
             let to = inboxes.clone();
             std::thread::spawn(move || {
                 let mut trusted = vec![];
-                let got = |k: usize, m: &[u8]| drop(to[k].send(In::Got(me as u32, bincode::deserialize(m).unwrap())));
+                let got = |k: usize, m: &[u8]| drop(to.get(k).map(|t| t.send(In::Got(me as u32, bincode::deserialize(m).unwrap()))));
                 while let Some(o) = orders.blocking_recv() {
                     match o {
                         Out::Send(Some(k), m) => got(k as usize, &m),

@@ -577,7 +577,6 @@ impl Studio {
             }
             let indent = depth[i].min(4) as f32 * 8.;
             let group = children[i];
-            let audio = t.sound == Sound::Sample || t.clips.iter().any(|c| c.source.is_some());
             let cy = header.center().y;
             let x = o.x;
             let dense = row < 54.;
@@ -621,13 +620,11 @@ impl Studio {
                 } else {
                     icon::CARET_DOWN
                 }
-            } else if audio {
-                icon::WAVEFORM
-            } else if matches!(t.sound, Sound::Kick | Sound::Clap | Sound::Hat) {
-                icon::GRID_FOUR
             } else {
-                icon::PIANO_KEYS
+                crate::badge::glyph(t.icon).unwrap_or_else(|| crate::badge::usual(t))
             };
+            // The arrow of a group stays, and its own symbol comes after it.
+            let own = crate::badge::glyph(t.icon).filter(|_| group);
             let title_y = cy - if dense { 8. } else { 13. };
             p.text(
                 pos2(x + 46. + indent, title_y),
@@ -643,12 +640,16 @@ impl Studio {
                     (2., crate::backdrop::hue(self.p.tracks[parent].color)),
                 );
             }
+            if let Some(g) = own {
+                p.text(pos2(x + 69. + indent, title_y), Align2::CENTER_CENTER, g, FontId::proportional(16.), col);
+            }
+            let room = if own.is_some() { 20. } else { 0. };
             label(
                 &p,
-                pos2(x + 62. + indent, title_y),
+                pos2(x + 62. + indent + room, title_y),
                 crate::lang::own(&t.name)
                     .chars()
-                    .take(((136. - indent) / 7.) as usize)
+                    .take(((136. - indent - room) / 7.) as usize)
                     .collect::<String>(),
                 if t.mute { muted } else { fg },
                 14.,
@@ -1083,7 +1084,10 @@ impl Studio {
                 if ctrl {
                     self.nav.marquee = Some(anchor);
                     self.nav.gesture = None;
-                    self.clip = None;
+                    // One that was just clicked belongs to those that follow.
+                    if let Some(j) = self.clip.take().filter(|_| self.nav.selected.is_empty()) {
+                        self.nav.selected.insert((self.sel, j));
+                    }
                 } else if !self.nav.selected.is_empty() {
                     let mut originals = vec![];
                     let mut hit = false;
@@ -1108,29 +1112,46 @@ impl Studio {
                 }
             }
         }
+        let mut drawn = None;
         if let Some(start) = self.nav.marquee {
             group = true;
             let rect = Rect::from_two_pos(start, mouse).intersect(body);
-            self.nav.selected.clear();
+            // A click without a drag adds one clip or takes it out, and a drag takes all it touches.
+            let wide = start.distance(mouse) > 3.;
+            if wide {
+                self.nav.selected.clear();
+            }
+            let mut under = None;
             for &i in &lanes {
                 let t = &self.p.tracks[i];
                 for (j, c) in t.clips.iter().enumerate() {
-                    if rect.intersects(boxr(
+                    if rect.expand(0.5).intersects(boxr(
                         o,
                         left + c.at * step - ox,
                         26. + row * visual[i] - oy,
                         c.len * step,
                         row,
                     )) {
-                        self.nav.selected.insert((i, j));
+                        if wide {
+                            self.nav.selected.insert((i, j));
+                        }
+                        under = Some((i, j));
                     }
                 }
             }
-            grid.rect_filled(rect, 1, ac.gamma_multiply(0.16));
-            grid.rect_stroke(rect, 1, (1., ac), StrokeKind::Inside);
+            drawn = wide.then_some(rect);
             if !down {
+                if let Some(c) = under.filter(|_| !wide) {
+                    if !self.nav.selected.remove(&c) {
+                        self.nav.selected.insert(c);
+                    }
+                }
                 self.nav.marquee = None;
             }
+        }
+        if let Some((rect, k)) = crate::dialogs::lasso(ui.ctx(), Id::new("playlist"), drawn) {
+            grid.rect_filled(rect, 1, ac.gamma_multiply(0.16 * k));
+            grid.rect_stroke(rect, 1, (1., ac.gamma_multiply(k)), StrokeKind::Inside);
         }
         if let Some((start, items)) = &self.nav.moving {
             group = true;
@@ -1417,10 +1438,13 @@ impl Studio {
                     (1, egui_phosphor::regular::GAUGE, "Auto Master", "Makes the whole song loud and balanced, ready to post"),
                 ] {
                     let text = RichText::new(format!("{glyph}  {name}")).size(13.).color(ac);
-                    let button = Button::new(text).stroke((1., ac.gamma_multiply(0.6))).min_size(vec2(108., 28.));
-                    if ui.add_enabled(!none, button).on_hover_text(hint).clicked() {
-                        self.open_auto(mode);
-                    }
+                    let button = Button::new(text).stroke((1., ac.gamma_multiply(0.6))).min_size(vec2(108., 24.));
+                    // In the middle of the bar, which begins above this row.
+                    egui::Frame::NONE.outer_margin(Margin { bottom: 4, ..Margin::ZERO }).show(ui, |ui| {
+                        if ui.add_enabled(!none, button).on_hover_text(hint).clicked() {
+                            self.open_auto(mode);
+                        }
+                    });
                 }
             }
             if self.tab >= 2 || none {

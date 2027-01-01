@@ -1387,6 +1387,12 @@ fn closing_a_project_returns_to_the_start_page() {
     let count = s.p.tracks.len();
     (s.dirty, s.changed) = (true, true);
     s.close_project();
+    // It asks first, and nothing happens until there is an answer.
+    assert!(s.question.is_some() && !s.landing);
+    s.answer(None);
+    assert!(s.question.is_none() && !s.landing && s.dirty);
+    s.close_project();
+    s.answer(Some(true));
     assert!(s.landing && !s.dirty && !s.changed && s.path.is_none());
     assert!(s.undo.is_empty() && s.p.tracks.len() != count);
     // The work was saved and is on the list of recent projects.
@@ -1625,4 +1631,88 @@ fn a_track_without_the_master_only_goes_where_it_is_sent() {
     assert!(q.route(0, usize::MAX, 0) && q.tracks[0].routing.sends.len() == 1);
     q.route(0, 1, 0);
     assert!((loud(&q) - whole).abs() < 1e-4);
+}
+#[test]
+fn the_icon_of_a_track_is_kept() {
+    let mut p = Project::blank();
+    p.tracks.push(Track::new(Sound::Keys, 0));
+    p.tracks.push(Track::new(Sound::Kick, 1));
+    p.tracks[1].icon = crate::badge::find("rocket");
+    let file = std::env::temp_dir().join(format!("rustle-icon-{}.rustle", std::process::id()));
+    p.save(&file).unwrap();
+    let q = Project::load(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    let n = q.tracks.len();
+    assert_eq!(crate::badge::name(q.tracks[n - 1].icon), "rocket");
+    assert!(q.tracks[n - 2].icon == 0 && q.tracks[n - 1].native.lanes.is_empty());
+    for i in 1..=u8::MAX {
+        let Some(_) = crate::badge::glyph(i) else { break };
+        assert_eq!(crate::badge::find(crate::badge::name(i)), i);
+    }
+}
+// Ctrl and a click put clips together, in the Playlist as in the Piano Roll.
+#[test]
+fn ctrl_and_a_click_select_several() {
+    use eframe::egui::*;
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    for i in 0..3 {
+        let mut t = Track::new(Sound::Keys, i);
+        t.clips = vec![Clip::new(0., 400., 0)];
+        t.patterns[0] = vec![Note::new(0., 60), Note::new(4., 60), Note::new(8., 60)];
+        s.push(t);
+    }
+    s.changed = false;
+    let ctx = Context::default();
+    let mut time = 0.;
+    let mut click = |s: &mut super::Studio, pos: Pos2, modifiers: Modifiers, roll: bool| {
+        let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        for events in [vec![], vec![Event::PointerMoved(pos)], vec![press(true)], vec![], vec![press(false)], vec![]] {
+            time += 0.4;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 500.))), time: Some(time), modifiers, events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| if roll { s.lower(ui) } else { s.playlist(ui) });
+            });
+        }
+    };
+    let mut rows = [0.; 3];
+    for y in (40..480).step_by(8) {
+        s.clip = None;
+        click(&mut s, pos2(700., y as f32), Modifiers::NONE, false);
+        if s.clip == Some(0) {
+            rows[s.sel] = y as f32;
+        }
+    }
+    assert!(rows.iter().all(|y| *y > 0.), "{rows:?}");
+    let spot = |k: usize| pos2(700., rows[k]);
+    click(&mut s, spot(0), Modifiers::NONE, false);
+    click(&mut s, spot(2), Modifiers::CTRL, false);
+    let have = |s: &super::Studio| s.nav.selected.iter().copied().collect::<Vec<_>>();
+    let sorted = |mut v: Vec<(usize, usize)>| { v.sort(); v };
+    assert_eq!(sorted(have(&s)), [(0, 0), (2, 0)]);
+    click(&mut s, spot(1), Modifiers::CTRL, false);
+    click(&mut s, spot(0), Modifiers::CTRL, false);
+    assert_eq!(sorted(have(&s)), [(1, 0), (2, 0)]);
+    // The next click without Ctrl begins anew.
+    click(&mut s, spot(0), Modifiers::NONE, false);
+    assert!(s.p.tracks.iter().all(|t| t.clips.len() == 1 && t.clips[0].at == 0.));
+
+    s.select(0);
+    s.tab = 1;
+    click(&mut s, pos2(2., 2.), Modifiers::NONE, true);
+    let (grid, dx) = s.nav.roll.grid.unwrap();
+    // The row of the notes is found by clicking with Ctrl, which never writes one.
+    let y = (0..200).map(|k| grid.top() + 3. + k as f32 * 4.).take_while(|y| *y < grid.bottom()).find(|y| {
+        s.nav.note_ids.clear();
+        s.note = None;
+        click(&mut s, pos2(grid.left() + dx * 0.3, *y), Modifiers::CTRL, true);
+        s.nav.note_ids.len() == 1
+    });
+    let at = |k: f32| pos2(grid.left() + dx * (k + 0.3), y.expect("the notes are on the screen"));
+    click(&mut s, at(0.), Modifiers::NONE, true);
+    click(&mut s, at(8.), Modifiers::CTRL, true);
+    assert_eq!(s.nav.note_ids.iter().copied().collect::<Vec<_>>(), [0, 2]);
+    click(&mut s, at(0.), Modifiers::CTRL, true);
+    assert_eq!(s.nav.note_ids.iter().copied().collect::<Vec<_>>(), [2]);
+    assert_eq!(s.p.tracks[0].patterns[0].len(), 3);
 }

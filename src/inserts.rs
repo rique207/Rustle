@@ -594,6 +594,9 @@ impl Studio {
                 let j = k;
                 let offline = !slot.loaded() || slot.offline.load(Relaxed);
                 let native = slot.native();
+                // Not on this computer: it stays silent, and the song goes on without it.
+                let missing = native.is_none() && !slot.loaded() && (self.co.lacks(t.id, j) || !self.co.live() && !slot.path.exists());
+                let red = Color32::from_rgb(255, 92, 92);
                 ui.push_id(j, |ui| {
                     let r = ui
                         .horizontal(|ui| {
@@ -603,19 +606,26 @@ impl Studio {
                             resp.dnd_set_drag_payload(crate::moves::SlotDrag(i, j));
                             let p = ui.painter_at(slot_rect);
                             p.rect_filled(slot_rect, 3, ui.visuals().extreme_bg_color);
+                            if missing {
+                                p.rect(slot_rect, 3, red.gamma_multiply(0.16), (1., red.gamma_multiply(0.7)), StrokeKind::Inside);
+                            }
 
                             p.text(
                                 slot_rect.left_center() + vec2(8., 0.),
                                 Align2::LEFT_CENTER,
                                 if let Some(kind) = native {
                                     format!("{}  {}", crate::panels::icon_of(kind), slot.name)
+                                } else if missing {
+                                    format!("{}  {}", egui_phosphor::regular::PROHIBIT, slot.name)
                                 } else if offline {
                                     format!("{}  {}", egui_phosphor::regular::ARROW_CLOCKWISE, slot.name)
                                 } else {
                                     slot.name.clone()
                                 },
                                 FontId::proportional(13.),
-                                if !offline {
+                                if missing {
+                                    red
+                                } else if !offline {
                                     ui.visuals().text_color()
                                 } else {
                                     sub(ui)
@@ -661,7 +671,9 @@ impl Studio {
                                 }
                             });
                             if resp
-                                .on_hover_text(if offline {
+                                .on_hover_text(if missing {
+                                    "This plug-in is not installed on this computer, so it makes no sound here. The rest of the song plays."
+                                } else if offline {
                                     "Click to reactivate • Right-click for options"
                                 } else {
                                     "Click to open  ·  Drag to move  ·  Right-click for options"
@@ -851,44 +863,7 @@ impl Studio {
             self.fx.master = true;
             self.fx.rename = false;
         }
-        let mut open = self.fx.rename;
-        if open {
-            let t = &mut self.p.tracks[self.sel];
-            let mut done = false;
-            let c = crate::backdrop::hue(t.color);
-            crate::dialogs::Sheet::new("track-name", egui_phosphor::regular::TEXT_T, "Track name and color")
-                .width(290.)
-                .show(ctx, c, &mut open, |ui| {
-                    let r = ui.add(
-                        TextEdit::singleline(&mut t.name)
-                            .margin(vec2(9., 7.))
-                            .desired_width(290.),
-                    );
-                    if self.fx.focus {
-                        r.request_focus();
-                        self.fx.focus = false
-                    }
-                    self.changed |= r.changed();
-                    ui.horizontal(|ui| {
-                        for (i, c) in PAL.iter().enumerate() {
-                            let (r, b) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
-                            let on = t.color == i;
-                            ui.painter()
-                                .circle_filled(r.center(), if on { 11. } else { 9. }, *c);
-                            if on {
-                                ui.painter().circle_stroke(r.center(), 14., (1.8, *c));
-                            }
-                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                t.color = i;
-                                self.changed = true
-                            }
-                        }
-                    });
-                    done = ui.key_button("Done").clicked()
-                        || ui.input(|a| a.key_pressed(Key::Enter) || a.key_pressed(Key::Escape));
-                });
-            self.fx.rename = open && !done
-        }
+        self.badge_window(ctx);
         self.instruments_window(ctx);
         let mut open = self.plugins;
         if open || crate::dialogs::Sheet::closing(ctx, "picker") {

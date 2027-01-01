@@ -1074,9 +1074,13 @@ impl Studio {
             self.notes_inside(ctx, ac, &clock);
             return;
         }
+        let mut builder = ViewportBuilder::default();
+        if let Some(at) = crate::dialogs::middle(ctx, Id::new("notes-out"), [780., 580.]) {
+            builder = builder.with_position(at);
+        }
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("notes"),
-            ViewportBuilder::default()
+            builder
                 .with_title(format!("Notes  ·  {}", self.p.title))
                 .with_inner_size([780., 580.])
                 .with_min_inner_size([340., 260.]),
@@ -1097,8 +1101,14 @@ impl Studio {
         let screen = ctx.screen_rect();
         let size = vec2(780., 560.).min(screen.size() - vec2(40., 40.));
         let (mut close, mut out) = (false, false);
-        Window::new("Notes")
-            .id(Id::new("notepad"))
+        let id = Id::new("notepad");
+        let mut window = Window::new("Notes");
+        if crate::dialogs::opening(ctx, id, true) {
+            let size = ctx.memory(|m| m.area_rect(id)).map_or(size, |r| r.size());
+            window = window.current_pos(screen.center() - size / 2.);
+        }
+        window
+            .id(id)
             .title_bar(false)
             .collapsible(false)
             .resizable(true)

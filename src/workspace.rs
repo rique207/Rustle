@@ -180,30 +180,12 @@ impl Studio {
             self.dirty = true;
         }
         if (self.dirty || self.changed) && !self.demo {
-            use rfd::MessageDialogResult::*;
-            let answer = if cfg!(test) {
-                Yes
-            } else if let Some(yes) = ask::answer("Save the changes before closing the project?") {
-                yes.map_or(Cancel, |y| if y { Yes } else { No })
-            } else {
-                rfd::MessageDialog::new()
-                    .set_title("Rustle")
-                    .set_description(format!("Save the changes to \"{}\" before closing it?", self.p.title))
-                    .set_buttons(rfd::MessageButtons::YesNoCancel)
-                    .show()
-            };
-            let leave = match answer {
-                Yes => self.save(false),
-                No => true,
-                _ => false,
-            };
-            if !leave {
-                return;
-            }
+            let text = format!("Save the changes to \"{}\" before closing it?", self.p.title);
+            return self.ask(text, "Save", Some("Don't save"), crate::question::Then::Close);
         }
         self.leave_project();
     }
-    fn leave_project(&mut self) {
+    pub fn leave_project(&mut self) {
         self.hear_idea(false);
         if self.notes.changed.is_some() {
             self.write_notes();

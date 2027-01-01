@@ -173,6 +173,7 @@ pub fn of(p: &Project, names: &mut Names, old: &Doc, sums: Sums) -> Option<Doc> 
         let sends: Vec<_> = t.routing.sends.iter().filter_map(|s| Some((to(s.0)?, s.1, s.2))).collect();
         field("routing", json(&(t.routing.parent.and_then(to), sends, t.routing.cut)));
         field("bus", json(&t.bus));
+        field("icon", json(&crate::badge::name(t.icon)));
         field("bands", json(&(t.native.bands, t.native.pulse)));
         let mut lanes: HashMap<&str, usize> = HashMap::new();
         for l in &t.native.lanes {
@@ -431,7 +432,7 @@ fn build(
     for (k, v) in doc.range(Key::Track(id, String::new())..).take_while(|(k, _)| matches!(k, Key::Track(t, _) if *t == id)) {
         let Key::Track(_, k) = k else { continue };
         match k.as_str() {
-            "audio" | "routing" | "bus" | "bands" | "sheets" | "rack" => {}
+            "audio" | "routing" | "bus" | "icon" | "bands" | "sheets" | "rack" => {}
             k if k.starts_with("lane") => lanes.extend(read::<(String, f32, f32, Vec<[f32; 2]>)>(v)),
             k => drop(fields.insert(k.into(), read(v)?)),
         }
@@ -445,6 +446,7 @@ fn build(
     t.id = id;
     t.used = old.is_some_and(|t| t.used);
     t.bus = field("bus").and_then(|v| read(v)).unwrap_or_default();
+    t.icon = field("icon").and_then(|v| read::<String>(v)).map_or(0, |n| crate::badge::find(&n));
     if let Some((bands, pulse)) = field("bands").and_then(|v| read(v)) {
         (t.native.bands, t.native.pulse) = (bands, pulse);
     }

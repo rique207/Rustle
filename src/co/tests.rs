@@ -1,4 +1,5 @@
 use super::*;
+use crate::egui::*;
 use crate::project::{Clip, Note, Sound, Track};
 
 fn studio(net: Net, guest: bool) -> Studio {
@@ -167,9 +168,11 @@ fn two_ways_never_close_a_circle() {
     a[0].p.tracks[0].routing.sends = vec![(1, 0.5, false)];
     a[1].p.tracks[1].routing.sends = vec![(0, 0.5, false)];
     a[1].p.tracks[2].routing.cut = true;
+    a[1].p.tracks[2].icon = crate::badge::find("rocket");
     a.iter_mut().for_each(done);
     run(&mut a, "the ways", |a| a.iter().all(|s| !s.co.due && s.co.pending.is_empty()) && a[0].co.truth == a[1].co.truth && doc::sum(&a[0].co.mirror) == doc::sum(&a[1].co.mirror));
     a.iter().for_each(|s| s.p.validate().unwrap());
+    assert_eq!(crate::badge::name(a[0].p.tracks[2].icon), "rocket");
     assert!(a[0].p.tracks[2].routing.cut && !a[0].p.tracks[3].routing.cut);
 }
 #[test]
@@ -226,4 +229,499 @@ fn the_real_way() {
     }
     a[1].co_leave();
     wait(&mut a, "leaving", &|a| a[0].co.people.len() == 1);
+}
+// Clicks on what is written on the screen, the way a person does.
+struct Eyes {
+    ctx: Context,
+    time: f64,
+}
+impl Eyes {
+    fn new() -> Self {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts(""));
+        Self { ctx, time: 1. }
+    }
+    fn frame(&mut self, s: &mut Studio, events: Vec<Event>) -> FullOutput {
+        self.time += 0.1;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 900.))), time: Some(self.time), events, ..Default::default() };
+        self.ctx.clone().run(input, |ctx| {
+            TopBottomPanel::top("bar").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    s.co_menu(ui);
+                    s.co_faces(ui);
+                });
+            });
+            s.co_step(ctx);
+            s.co_window(ctx);
+            s.question_window(ctx);
+        })
+    }
+    fn find(out: &FullOutput, text: &str) -> Option<Pos2> {
+        fn look(s: &Shape, text: &str) -> Option<Pos2> {
+            match s {
+                // The colored dots of the people.
+                Shape::Circle(c) if text == "●●" && c.radius < 6. && c.center.y < 40. => Some(c.center),
+                Shape::Text(t) if if text == "Leave" { t.galley.text() == text } else { t.galley.text().contains(text) } => Some(t.pos + t.galley.rect.center().to_vec2()),
+                Shape::Vec(v) => v.iter().rev().find_map(|s| look(s, text)),
+                _ => None,
+            }
+        }
+        out.shapes.iter().rev().find_map(|s| look(&s.shape, text))
+    }
+    fn sees(&mut self, s: &mut Studio, text: &str) -> bool {
+        (0..3).for_each(|_| drop(self.frame(s, vec![])));
+        Self::find(&self.frame(s, vec![]), text).is_some()
+    }
+    fn click(&mut self, s: &mut Studio, text: &str) -> Vec<OutputCommand> {
+        (0..3).for_each(|_| drop(self.frame(s, vec![])));
+        let at = Self::find(&self.frame(s, vec![]), text).unwrap_or_else(|| panic!("{text} is not on the screen"));
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.frame(s, vec![Event::PointerMoved(at)]);
+        self.frame(s, vec![press(true)]);
+        let out = self.frame(s, vec![press(false)]);
+        self.frame(s, vec![]);
+        out.platform_output.commands
+    }
+}
+#[test]
+fn every_button_answers() {
+    // A window that waits for itself never comes back, and neither would this test.
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = over.clone();
+    struct Over(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _over = Over(over);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(40));
+        if !seen.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("the window hangs");
+            std::process::abort();
+        }
+    });
+    let mut a: Vec<Studio> = net::desk(2).into_iter().enumerate().map(|(k, n)| studio(n, k > 0)).collect();
+    let token = a[0].co.invite.as_ref().unwrap().token;
+    a.iter_mut().for_each(|s| s.co.token = token);
+    run(&mut a, "the knock", |a| a[0].co.knocking.len() == 1);
+    let (mut host, mut guest) = (Eyes::new(), Eyes::new());
+    host.click(&mut a[0], "Let in");
+    run(&mut a, "the song", same);
+    let code = a[0].co.code().unwrap();
+    let copied = |c: Vec<OutputCommand>| c.iter().any(|c| matches!(c, OutputCommand::CopyText(t) if *t == code));
+    host.click(&mut a[0], "Project");
+    assert!(copied(host.click(&mut a[0], "Copy invite")));
+    host.click(&mut a[0], "●●");
+    assert!(host.sees(&mut a[0], "In the song now") && host.sees(&mut a[0], "Ana"));
+    host.click(&mut a[0], "Co-op…");
+    assert!(a[0].co.open && host.sees(&mut a[0], "In the song now"));
+    // By now the button no longer says that it was copied.
+    host.time += 5.;
+    assert!(copied(host.click(&mut a[0], "Copy invite")));
+    assert!(host.sees(&mut a[0], "Copied!"));
+    // Pasting something else, and the own invite.
+    for (text, answer) in [("hello", "not a whole invite"), (&code[..], "your own invite")] {
+        host.click(&mut a[0], "Paste the invite here");
+        host.frame(&mut a[0], vec![Event::Paste(text.into())]);
+        assert!(host.sees(&mut a[0], answer), "{text}");
+    }
+    a[0].prefs.nick = "Rik".into();
+    a[0].co_rename();
+    a[1].co.open = true;
+    run(&mut a, "the name", |a| a[1].co.people.iter().any(|p| p.name == "Rik"));
+    assert!(guest.sees(&mut a[1], "You are in the song of your friend"));
+    // The question is a window of Rustle, and "Cancel" leaves everything as it is.
+    for (button, guest_still) in [("Cancel", true), ("Leave", false)] {
+        guest.click(&mut a[1], "Leave the song");
+        assert!(a[1].question.is_some() && guest.sees(&mut a[1], "Your copy stays open"));
+        guest.click(&mut a[1], button);
+        assert!(a[1].question.is_none() && a[1].co.guest == guest_still);
+    }
+    host.click(&mut a[0], "Send away");
+    // The pretended net does not tell the host that somebody left.
+    run(&mut a, "the farewell", |a| !a[1].co.guest);
+    host.click(&mut a[0], "Make a new invite");
+    // The new one is made when the net opens again, which tests do not do.
+    assert_ne!(a[0].co.code().as_ref(), Some(&code));
+    host.click(&mut a[0], "Friends with the invite can ask to enter");
+    assert!(a[0].prefs.no_coop);
+}
+#[test]
+fn the_way_only_goes_forward() {
+    let mut w = Way::new(2.);
+    let back = |w: &mut Way, s: f32| w.begun = Instant::now() - std::time::Duration::from_secs_f32(s);
+    let mut last = 0.;
+    for s in [0., 0.5, 1.5, 1.9, 2.5, 9., 90.] {
+        back(&mut w, s);
+        let (k, left) = w.look(true);
+        assert!(k >= last && k < 0.61 && left.is_some() == (s < 2.), "{s}: {k} {left:?}");
+        last = k;
+    }
+    w.there = true;
+    assert_eq!(w.look(true), (0.7, None));
+    w.coming = Some((Instant::now() - std::time::Duration::from_secs(1), 50, 100));
+    let (k, left) = w.look(true);
+    assert!(k > 0.8 && k < 0.9 && (left.unwrap() - 1.).abs() < 0.1);
+}
+// Needs the internet. With RUSTLE_LOOSE_COM it shows how it was before.
+#[test]
+#[ignore]
+fn windows_is_held_while_it_answers() {
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut std::ffi::c_void, model: u32) -> i32;
+        fn CoUninitialize();
+    }
+    let until = Instant::now() + std::time::Duration::from_secs(25);
+    let others: Vec<_> = (0..3)
+        .map(|k| {
+            std::thread::spawn(move || {
+                while Instant::now() < until {
+                    unsafe { CoInitializeEx(std::ptr::null_mut(), 0) };
+                    std::thread::sleep(std::time::Duration::from_millis(3 + k * 4));
+                    unsafe { CoUninitialize() };
+                    std::thread::sleep(std::time::Duration::from_millis(5 + k * 3));
+                }
+            })
+        })
+        .collect();
+    while Instant::now() < until {
+        let all: Vec<_> = (0..4).map(|_| Net::open(secret(), None, || {})).collect();
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        drop(all);
+    }
+    others.into_iter().for_each(|t| t.join().unwrap());
+}
+#[test]
+fn others_see_the_box_i_draw() {
+    let mut a = party(2);
+    let id = a[0].p.tracks[2].id;
+    let show = |s: &mut Studio, corner| {
+        s.co.mine = net::Place { view: 1, track: id, x: 9., y: 0.5, corner, ..Default::default() };
+    };
+    let ctx = Context::default();
+    for (from, to) in [(1, 0), (0, 1)] {
+        for corner in [Some((id, 4., 0.2)), None] {
+            let who = a[from].co.me;
+            let clock = Instant::now();
+            while a[to].co.places.get(&who).is_none_or(|s| s.at.corner != corner || s.at.x != 9.) {
+                show(&mut a[from], corner);
+                a.iter_mut().for_each(|s| s.co_step(&ctx));
+                assert!(clock.elapsed().as_secs() < 5, "{corner:?} never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+#[test]
+fn four_people_and_no_more() {
+    let mut a: Vec<Studio> = net::desk(5).into_iter().enumerate().map(|(k, n)| studio(n, k > 0)).collect();
+    let token = a[0].co.invite.as_ref().unwrap().token;
+    a.iter_mut().for_each(|s| s.co.token = token);
+    run(&mut a, "the knock", |a| a[0].co.knocking.len() == 4);
+    (1..5).for_each(|k| a[0].co_answer(k, true));
+    run(&mut a, "the answer", |a| !a[4].co.guest && same(&a[..4]));
+    assert!(a[4].co.trouble.contains("full") && a[4].landing);
+    assert_eq!(a[0].co.people.len(), 4);
+}
+#[test]
+fn a_plugin_that_is_not_here_is_known() {
+    let mut a = party(2);
+    a[0].p.tracks[0].inserts.push(crate::host::Insert { path: "Z:/nowhere/Pro-Q 4.vst3".into(), name: "Pro-Q 4".into(), ..crate::native::Kind::Delay.insert() });
+    done(&mut a[0]);
+    let clock = Instant::now();
+    let ctx = Context::default();
+    let id = a[0].p.tracks[0].id;
+    let slot = a[0].p.tracks[0].inserts.len() - 1;
+    while !a[1].co.lacks(id, slot) {
+        a.iter_mut().for_each(|s| s.co_step(&ctx));
+        assert!(clock.elapsed().as_secs() < 8, "nobody noticed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!a[1].co.lacks(id, slot + 1));
+}
+#[test]
+fn a_pointer_glides_over_the_whole_window() {
+    use super::view::Seen;
+    let mut s = Seen::default();
+    let mut look = |s: &mut Seen, view, to: Pos2, n: usize| -> Vec<Pos2> {
+        s.go(net::Place { view, x: 1., y: 1., ..Default::default() });
+        (0..n).map(|k| {
+            s.aim(Some(to));
+            s.glide(1. + k as f64 * 0.016, 0.016).0
+        }).collect()
+    };
+    look(&mut s, 1, pos2(300., 200.), 40);
+    let way = look(&mut s, 4, pos2(300., 800.), 40);
+    assert!(way[0].y < 400. && way.windows(2).all(|w| w[1].y >= w[0].y && w[1].y - w[0].y < 200.), "{way:?}");
+    assert!((way[39].y - 800.).abs() < 1.);
+}
+// Somebody records, and the others see it grow until the sound is there.
+#[test]
+fn a_recording_is_seen_while_it_runs() {
+    let mut a = party(3);
+    a[1].new_take();
+    done(&mut a[1]);
+    a[1].changed = false;
+    run(&mut a, "the empty lane", |a| same(a) && a[2].p.tracks.len() == 8);
+    let lane = a[1].recording_lane;
+    let id = a[1].p.tracks[lane].id;
+    let grow = |s: &mut Studio, to: usize| {
+        for k in s.record_peaks.len()..to {
+            s.record_peaks.push([-0.25, (k as f32 / 1000.).min(1.)]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        s.co_tape_out(48000, 4.);
+    };
+    let long = |s: &Studio| s.co.tapes.get(&1).map_or(0, |t| t.seen().2.len());
+    grow(&mut a[1], 161);
+    grow(&mut a[1], 401);
+    run(&mut a, "the first marks", |a| long(&a[0]) == 50 && long(&a[2]) == 50);
+    assert_eq!(long(&a[1]), 0);
+    let (track, at, marks) = a[2].co.tapes[&1].seen();
+    assert!((track, at) == (id, 4.) && marks[49][1] > marks[1][1] && marks[3][0] == -31);
+    let wave: Vec<_> = (0..20000).map(|i| [(i as f32 * 0.03).sin() * 0.3, 0.]).collect();
+    a[1].put_audio(Track::sample("Take".into(), wave, 48000, 106., 4.), Some(lane));
+    done(&mut a[1]);
+    a[1].changed = false;
+    run(&mut a, "the take", |a| same(a) && a.iter().all(|s| long(s) == 0));
+    assert!(a[2].p.tracks.iter().any(|t| t.id == id && t.clips.len() == 1));
+}
+// The question at the door is not lost with the connection.
+#[test]
+fn a_knock_stays_until_it_is_answered() {
+    let mut a: Vec<Studio> = net::desk(3).into_iter().enumerate().map(|(k, n)| studio(n, k > 0)).collect();
+    let token = a[0].co.invite.as_ref().unwrap().token;
+    a.iter_mut().for_each(|s| s.co.token = token);
+    run(&mut a, "the knock", |a| a[0].co.knocking.len() == 2);
+    let hello = |s: &mut Studio, who: u32, device: u8| {
+        s.co_hear(net::In::Came(who, [device; 32]));
+        s.co_hear(net::In::Got(who, net::Msg::Hello { token, name: "Ana".into() }));
+    };
+    let h = &mut a[0];
+    h.co_hear(net::In::Left(1));
+    h.co_hear(net::In::Left(2));
+    assert_eq!(h.co.knocking.len(), 2);
+    // Back again it is still one question.
+    hello(h, 7, 1);
+    assert!(h.co.knocking.len() == 2 && h.co.knocking.iter().any(|x| x.0 == 7) && h.co.away.len() == 1);
+    // A yes while the friend is away counts for the next time.
+    h.co_answer(2, true);
+    assert!(h.co.knocking.len() == 1 && h.co.entering.is_empty());
+    hello(h, 8, 2);
+    assert!(h.co.knocking.len() == 1 && h.co.entering.iter().any(|x| x.0 == 8));
+    // A no does not.
+    h.co_hear(net::In::Left(7));
+    h.co_answer(7, false);
+    assert!(h.co.knocking.is_empty() && h.co.away.is_empty());
+    hello(h, 9, 1);
+    assert_eq!(h.co.knocking.len(), 1);
+}
+// What somebody drags moves for the others while it is dragged, and is one step for undo.
+#[test]
+fn a_drag_is_seen_while_it_goes_on() {
+    let mut a = party(3);
+    let (i, j) = a[0].p.tracks.iter().enumerate().find_map(|(i, t)| Some((i, t.clips.iter().position(|_| true)?))).unwrap();
+    let before = a[1].p.tracks[i].clips[j].clone();
+    let steps = a[1].co.undo.len();
+    a[1].history = true;
+    for k in 1..=4 {
+        let c = &mut a[1].p.tracks[i].clips[j];
+        (c.gain, c.fade, c.out) = (1. - 0.1 * k as f32, 0.3 * k as f32, 0.2 * k as f32);
+        a[1].p.tracks[i].level = 0.2 * k as f32;
+        a[1].co.stirred = true;
+        let (want, level) = (a[1].p.tracks[i].clips[j].clone(), a[1].p.tracks[i].level);
+        run(&mut a, "the drag", |a| [0, 2].iter().all(|s| {
+            let t = &a[*s].p.tracks[i];
+            // The order of the clips is not the same everywhere.
+            t.level == level && t.clips.iter().any(|c| (c.at, c.gain, c.fade, c.out) == (want.at, want.gain, want.fade, want.out))
+        }));
+        assert!(a[1].history && a[1].co.undo.len() == steps);
+    }
+    a[1].history = false;
+    done(&mut a[1]);
+    run(&mut a, "the end", same);
+    assert_eq!(a[1].co.undo.len(), steps + 1);
+    a[1].co_undo(false);
+    run(&mut a, "the undo", |a| same(a) && a.iter().all(|s| s.p.tracks[i].clips.iter().any(|c| (c.at, c.gain, c.fade) == (before.at, before.gain, before.fade))));
+    // Two people drag at once, and everybody ends with both.
+    a[1].history = true;
+    a[2].history = true;
+    a[1].p.tracks[0].level = 0.12;
+    a[2].p.tracks[1].level = 0.34;
+    (a[1].co.stirred, a[2].co.stirred) = (true, true);
+    run(&mut a, "both", |a| (a[0].p.tracks[0].level, a[0].p.tracks[1].level) == (0.12, 0.34));
+    (a[1].history, a[2].history) = (false, false);
+    done(&mut a[1]);
+    done(&mut a[2]);
+    run(&mut a, "the end of both", |a| same(a) && a.iter().all(|s| (s.p.tracks[0].level, s.p.tracks[1].level) == (0.12, 0.34)));
+}
+// How long one look at a large song takes, as it is done while somebody drags.
+#[test]
+fn a_look_at_a_large_song_is_short() {
+    let mut a = party(2);
+    for k in 0..40 {
+        let mut t = Track::new(Sound::Keys, k % 8);
+        t.patterns[0] = (0..600usize).map(|n| Note::new(n as f32 * 0.5, 40 + (n % 40) as u8)).collect();
+        t.clips = (0..60).map(|n| Clip::new(n as f32 * 16., 16., 0)).collect();
+        a[1].p.tracks.push(t);
+    }
+    done(&mut a[1]);
+    run(&mut a, "the song", same);
+    a[1].history = true;
+    a[1].p.tracks[3].level = 0.5;
+    a[1].co.stirred = true;
+    a[1].co_flow();
+    let cost = a[1].co.flow.unwrap().1;
+    println!("{cost:?}");
+    assert!(cost.as_millis() < 400, "{cost:?}");
+    run(&mut a, "the level", |a| a[0].p.tracks[3].level == 0.5);
+}
+// An AI works for one friend while another one moves and removes tracks.
+#[test]
+fn an_ai_and_friends_work_together() {
+    use crate::mcp::Step;
+    use serde_json::json;
+    let now = |s: &mut Studio, tool: &str, args| match s.ai_call(tool, &args) {
+        Ok(Step::Done(v)) => Ok(v),
+        Ok(Step::Later(_)) => panic!("{tool} takes a while"),
+        Err(e) => Err(e),
+    };
+    let mut a = party(3);
+    let names: Vec<String> = a[1].p.tracks.iter().map(|t| t.name.clone()).collect();
+    now(&mut a[1], "get_song", json!({})).unwrap();
+    // What the AI does reaches everybody, as does what a friend does in the same moment.
+    now(&mut a[1], "edit_track", json!({"track": 2, "level_db": -20})).unwrap();
+    now(&mut a[1], "add_track", json!({"name": "Robot", "instrument": "Soft Rhodes"})).unwrap();
+    now(&mut a[1], "write_notes", json!({"track": "Robot", "notes": [[0, 60], [4, 64]], "play_at": [0]})).unwrap();
+    a[1].changed = false;
+    done(&mut a[1]);
+    a[2].p.tracks[0].pan = -0.5;
+    done(&mut a[2]);
+    run(&mut a, "both", |a| same(a) && a.iter().all(|s| s.p.tracks[0].pan == -0.5 && s.p.tracks.iter().any(|t| t.name == "Robot" && t.patterns[0].len() == 2)));
+    assert!(a.iter().all(|s| s.p.tracks[1].level < 0.15));
+    // A number means another track once a friend took one away. The AI is told, once.
+    a[1].ai.held = Some(2);
+    a[0].drop_track(0);
+    done(&mut a[0]);
+    run(&mut a, "the removal", |a| same(a) && a[1].p.tracks.len() == names.len());
+    assert_eq!(a[1].ai.held, Some(1), "longer work stays with its track");
+    let before = doc::sum(&a[1].co.mirror);
+    let e = now(&mut a[1], "edit_track", json!({"track": 2, "mute": true})).unwrap_err();
+    assert!(e.contains(&format!("2 {}", names[2])), "{e}");
+    assert!(before == doc::sum(&a[1].co.mirror) && !a[1].p.tracks[1].mute);
+    now(&mut a[1], "edit_track", json!({"track": 2, "mute": true})).unwrap();
+    assert!(a[1].p.tracks[1].mute && a[1].p.tracks[1].name == names[2]);
+    a[1].changed = false;
+    done(&mut a[1]);
+    run(&mut a, "the mute", |a| same(a) && a.iter().all(|s| s.p.tracks[1].mute));
+    // The same for the clips of a track.
+    let i = a[1].p.tracks.iter().position(|t| t.clips.len() > 1).unwrap();
+    now(&mut a[1], "get_song", json!({})).unwrap();
+    let id = a[1].p.tracks[i].id;
+    let first = a[1].p.tracks[i].clips[0].at;
+    let t = a[0].p.tracks.iter_mut().find(|t| t.id == id).unwrap();
+    t.clips.retain(|c| c.at != first);
+    done(&mut a[0]);
+    let n = a[1].p.tracks[i].clips.len() - 1;
+    run(&mut a, "the clip", |a| same(a) && a[1].p.tracks[i].clips.len() == n);
+    assert!(now(&mut a[1], "edit_clip", json!({"track": i + 1, "clip": 1, "delete": true})).is_err());
+    assert_eq!(a[1].p.tracks[i].clips.len(), n);
+    now(&mut a[1], "edit_clip", json!({"track": i + 1, "clip": 1, "delete": true})).unwrap();
+    assert_eq!(a[1].p.tracks[i].clips.len(), n - 1);
+}
+// Both friends and the host have an AI of their own, and all of them work at once.
+#[test]
+fn several_ais_share_a_song() {
+    use crate::mcp::Step;
+    use serde_json::json;
+    fn now(s: &mut Studio, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        let r = match s.ai_call(tool, &args) {
+            Ok(Step::Done(v)) => Ok(v),
+            Ok(Step::Later(_)) => panic!("{tool} takes a while"),
+            Err(e) => Err(e),
+        };
+        if s.changed {
+            s.changed = false;
+            done(s);
+        }
+        r
+    }
+    // Tracks that were added at the same moment are put in order by each on their own, so what
+    // counts is that everybody has the same song.
+    let equal = |a: &[Studio]| a.iter().all(|s| {
+        !s.co.due && s.co.pending.is_empty() && s.co.queue.is_empty() && s.co.mirror == a[0].co.mirror && s.co.truth == a[0].co.truth
+            && s.p.tracks.iter().map(|t| t.id).eq(a[0].p.tracks.iter().map(|t| t.id))
+    });
+    let mut a = party(3);
+    run(&mut a, "the list of people", |a| a.iter().all(|s| s.co.people.len() == 3));
+    assert!(now(&mut a[1], "get_song", json!({})).unwrap()["friends"].as_array().unwrap().len() == 2);
+    for round in 0..6 {
+        for k in 0..3 {
+            let name = format!("AI {k} {round}");
+            now(&mut a[k], "add_track", json!({"name": name, "instrument": "Soft Rhodes"})).unwrap();
+            now(&mut a[k], "write_notes", json!({"track": name, "notes": [[0, 60 + k], [4, 64]], "play_at": [0, 16]})).unwrap();
+            // All of them turn another knob of the same track.
+            let args = [json!({"track": "AI 0 0", "level_db": -(round as i32)}), json!({"track": "AI 0 0", "pan": 0.1 * round as f32}), json!({"track": "AI 0 0", "mute": round % 2 == 0})];
+            if round > 0 {
+                now(&mut a[k], "edit_track", args[k].clone()).unwrap();
+            }
+        }
+        run(&mut a, "the round", |a| equal(a) && a.iter().all(|s| s.p.tracks.iter().filter(|t| t.name.starts_with("AI ")).count() == 3 * (round + 1)));
+    }
+    for s in &a {
+        s.p.validate().unwrap();
+        assert!(s.p.tracks.iter().filter(|t| t.name.starts_with("AI ")).all(|t| t.patterns[0].len() == 2 && t.clips.len() == 2));
+        let t = s.p.tracks.iter().find(|t| t.name == "AI 0 0").unwrap();
+        assert!((t.pan - 0.5).abs() < 1e-3 && !t.mute && (t.level - 10f32.powf(-5. / 20.)).abs() < 0.01, "{} {} {}", t.pan, t.mute, t.level);
+    }
+    // Each takes back and repeats only its own.
+    let pan = |s: &Studio| s.p.tracks.iter().find(|t| t.name == "AI 0 0").unwrap().pan;
+    let v = now(&mut a[1], "undo", json!({})).unwrap();
+    assert_eq!(v["steps"], 1, "{v}");
+    run(&mut a, "the undo", |a| equal(a) && a.iter().all(|s| (pan(s) - 0.4).abs() < 1e-3));
+    let v = now(&mut a[1], "undo", json!({"redo": true})).unwrap();
+    assert_eq!(v["steps"], 1, "{v}");
+    run(&mut a, "the redo", |a| equal(a) && a.iter().all(|s| (pan(s) - 0.5).abs() < 1e-3));
+    // No AI throws everybody out of the song.
+    let e = now(&mut a[1], "new_song", json!({"title": "Other", "folder": "C:\\nowhere", "discard": true})).unwrap_err();
+    assert!(e.contains("leave_friends") && a[1].co.live, "{e}");
+}
+// Two AIs write into the same pattern. The second one hears of it instead of wiping it out.
+#[test]
+fn no_ai_wipes_out_the_work_of_another() {
+    use crate::mcp::Step;
+    use serde_json::json;
+    fn now(s: &mut Studio, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        let r = s.ai_call(tool, &args).map(|r| match r { Step::Done(v) => v, _ => panic!("{tool} takes a while") });
+        if std::mem::take(&mut s.changed) {
+            done(s);
+        }
+        r
+    }
+    let mut a = party(3);
+    run(&mut a, "the list of people", |a| a.iter().all(|s| s.co.people.len() == 3));
+    now(&mut a[0], "add_track", json!({"name": "Shared", "instrument": "Soft Rhodes"})).unwrap();
+    now(&mut a[0], "write_notes", json!({"track": "Shared", "notes": [[0, 60]], "play_at": [0]})).unwrap();
+    let count = |s: &Studio| s.p.tracks.iter().find(|t| t.name == "Shared").map_or(0, |t| t.patterns[0].len());
+    run(&mut a, "the track", |a| same(a) && a.iter().all(|s| count(s) == 1));
+    for s in &mut a {
+        now(s, "get_song", json!({})).unwrap();
+    }
+    now(&mut a[1], "write_notes", json!({"track": "Shared", "pattern": 1, "notes": [[0, 60], [4, 62], [8, 64]]})).unwrap();
+    run(&mut a, "the notes", |a| same(a) && a.iter().all(|s| count(s) == 3));
+    let v = now(&mut a[2], "get_song", json!({})).unwrap();
+    assert!(v["friends_work_on"].as_array().unwrap().iter().any(|t| t["name"] == "Shared" && t["friend"] == "Ana"), "{}", v["friends_work_on"]);
+    // The host did not look again, so its AI is stopped once and nothing is lost.
+    let mine = json!({"track": "Shared", "pattern": 1, "notes": [[0, 72]]});
+    now(&mut a[0], "edit_track", json!({"track": "Shared", "pan": 0.2})).unwrap();
+    let e = now(&mut a[0], "write_notes", mine.clone()).unwrap_err();
+    assert!(e.contains("Ana") && count(&a[0]) == 3, "{e}");
+    now(&mut a[0], "get_track", json!({"track": "Shared", "pattern": 1})).unwrap();
+    now(&mut a[0], "write_notes", mine).unwrap();
+    run(&mut a, "the last word", |a| same(a) && a.iter().all(|s| count(s) == 1));
+    // What an AI did itself never stops it.
+    now(&mut a[0], "write_notes", json!({"track": "Shared", "pattern": 1, "notes": [[0, 72], [4, 74]]})).unwrap();
 }

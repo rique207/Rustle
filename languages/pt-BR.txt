@@ -1165,9 +1165,9 @@ Leave the song? Your copy stays open and is no longer updated.	Sair da música? 
 Goes to the Master  ·  Click to disconnect	Vai para o Master  ·  Clique para desligar
 Not connected to the Master  ·  Click to connect	Não vai para o Master  ·  Clique para ligar
 This track no longer goes to the Master	Esta faixa não vai mais para o Master
-1.  Copy the invite and send it to your friend	1.  Copie o convite e mande para o seu amigo
-2.  Your friend pastes it here, in their Rustle	2.  Seu amigo cola aqui, no Rustle dele
-3.  You say yes, and you are both in the song	3.  Você aceita, e os dois estão na música
+Copy the invite and send it to your friend	Copie o convite e mande para o seu amigo
+Your friend pastes it here, in their Rustle	Seu amigo cola aqui, no Rustle dele
+You say yes, and you are both in the song	Você aceita, e os dois estão na música
 Chopped	Picotado
 New points are joined by a soft curve	Pontos novos são ligados por uma curva suave
 New points are joined by a straight line	Pontos novos são ligados por uma linha reta
@@ -1175,6 +1175,26 @@ Every point holds its height up to the next one	Cada ponto mantém a altura até
 Click to add a point	Clique para criar um ponto
 Drag the small ring to bend	Arraste a bolinha vazada para curvar
 Right-click to delete	Clique com o botão direito para apagar
+Connected. Only the yes of your friend is missing	Conectado. Só falta o sim do seu amigo
+About {} s left	Faltam cerca de {} s
+This takes longer than usual…	Demorando mais que o normal…
+Looking around	Olhando por aí
+This song is full. Up to 4 people can be in it.	Esta música está cheia. Cabem até 4 pessoas.
+This plug-in is not installed on this computer, so it makes no sound here. The rest of the song plays.	Este plug-in não está instalado neste computador, então não faz efeito aqui. O resto da música toca normalmente.
+Icon	Ícone
+Track	Faixa
+No icon of its own	Sem ícone próprio
+{} enters as soon as the connection is back	{} entra assim que a conexão voltar
+Playing the song	Tocando a música
+Leave	Sair
+Replace	Substituir
+Download	Baixar
+Export anyway	Exportar assim
+Close anyway	Fechar assim
+Don't save	Não salvar
+Replace the existing export?	Substituir o arquivo que já existe?
+Download and verify FFmpeg for this format? The download is about 39 MB.	Baixar e conferir o FFmpeg para este formato? São uns 39 MB.
+Some effects are inactive. Export without them?	Alguns efeitos estão desligados. Exportar sem eles?
 Show all	Mostrar tudo
 Fits the whole clip in the window	Encaixa o clipe inteiro na janela
 Right-click a note	Botão direito em uma nota

@@ -488,11 +488,9 @@ impl Editor {
             }
             p.open_editor()?;
             if let Some(pid) = p.isolation_pid() {
-                let fab = p.info.vendor.to_ascii_lowercase().contains("fabfilter")
-                    || p.info.name.to_ascii_lowercase().contains("fabfilter");
                 focus.window = editor_window(pid);
                 if focus.window != 0 {
-                    present(focus.window, owner, fab);
+                    present(focus.window, owner);
                 }
             }
         }
@@ -566,7 +564,6 @@ extern "system" {
     fn GetWindowLongPtrW(hwnd: isize, what: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: isize, what: i32, v: isize) -> isize;
     fn GetClassNameW(hwnd: isize, out: *mut u16, n: i32) -> i32;
-    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn IsWindow(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
@@ -597,7 +594,8 @@ fn never_whole(h: isize) {
         }
     }
 }
-fn present(h: isize, owner: isize, fab: bool) {
+// In front, and in the middle of the program.
+fn present(h: isize, owner: isize) {
     never_whole(h);
     unsafe {
         if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
@@ -608,7 +606,6 @@ fn present(h: isize, owner: isize, fab: bool) {
         if owner != 0
             && GetWindowRect(owner, &mut o) != 0
             && GetWindowRect(h, &mut r) != 0
-            && (fab || MonitorFromWindow(h, 0) == 0)
         {
             let x = o[0] + ((o[2] - o[0] - r[2] + r[0]) / 2).max(0);
             let y = o[1] + ((o[3] - o[1] - r[3] + r[1]) / 2).max(0);

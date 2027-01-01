@@ -3,11 +3,12 @@
 // played, looked at and selected stays with each person, and only what is in the song is shared.
 mod doc;
 mod net;
+mod tape;
 mod view;
 #[cfg(test)]
 mod tests;
 
-use crate::{confirm, host::Insert, project::Project, update::home, Studio};
+use crate::{host::Insert, project::Project, update::home, Studio};
 use doc::{Audio, Doc, Edit, Hash, Key, Names};
 use eframe::egui::Context;
 use net::{In, Msg, Net, Person, Place};
@@ -34,6 +35,8 @@ type Change = Vec<(Key, Option<Vec<u8>>, Option<Vec<u8>>)>;
 struct Book {
     device: Option<[u8; 32]>,
     songs: HashMap<PathBuf, Invite>,
+    // Seconds that getting online and finding a friend took the last time.
+    took: [Option<f32>; 2],
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Invite {
@@ -91,8 +94,46 @@ fn read_invite(text: &str) -> Option<([u8; 32], [u8; 16])> {
     Some((out[..32].try_into().ok()?, out[32..].try_into().ok()?))
 }
 
+// How far the way into a song is.
+pub struct Way {
+    begun: Instant,
+    // Seconds it takes, as far as anybody knows.
+    usual: f32,
+    there: bool,
+    coming: Option<(Instant, usize, usize)>,
+    best: f32,
+}
+impl Way {
+    fn new(usual: f32) -> Self {
+        Self { begun: Instant::now(), usual: usual.clamp(1., 25.), there: false, coming: None, best: 0. }
+    }
+    // From 0 to 1, and the seconds that are left where they can be told. Never goes back.
+    fn look(&mut self, guest: bool) -> (f32, Option<f32>) {
+        let t = self.begun.elapsed().as_secs_f32();
+        let x = t / self.usual;
+        // Once it takes longer than usual it slows down, and does not claim to be there.
+        let x = if x < 1. { x * 0.85 } else { 1. - 0.15 / x };
+        let all = if guest { 0.6 } else { 0.99 };
+        let (now, left) = match self.coming {
+            Some((since, got, n)) => {
+                let (t, k) = (since.elapsed().as_secs_f32(), got as f32 / n.max(1) as f32);
+                (0.7 + 0.29 * k, (t > 0.5 && k > 0.02).then(|| t / k * (1. - k)))
+            }
+            None if self.there => (0.7, None),
+            None => (x * all, (t < self.usual).then(|| self.usual - t)),
+        };
+        self.best = self.best.max(now);
+        (self.best, left)
+    }
+}
+
 #[derive(Default)]
 pub struct Desk {
+    // Who of the others changed a track last, and when.
+    pub busy: HashMap<u64, (u32, Instant)>,
+    // The invite to follow once the song that is open was closed.
+    pub wish: Option<String>,
+    pub way: Option<Way>,
     pub open: bool,
     pub typed: String,
     // The settings of the last change of a plug-in window are still to be read.
@@ -105,6 +146,8 @@ pub struct Desk {
     pub mine: Place,
     pub sight: Sight,
     sent: (Place, Option<Instant>),
+    tapes: HashMap<u32, tape::Tape>,
+    taped: tape::Sent,
     book: Option<Book>,
     invite: Option<Invite>,
     net: Option<Net>,
@@ -116,6 +159,8 @@ pub struct Desk {
     me: u32,
     // Who would like to come in.
     pub knocking: Vec<(u32, String)>,
+    // Knocked, and the connection was lost since. The question stays until it is answered.
+    away: HashSet<u32>,
     // Let in, and waiting for the song.
     entering: Vec<(u32, String)>,
     peers: HashMap<u32, [u8; 32]>,
@@ -142,10 +187,23 @@ pub struct Desk {
     plug: Option<((u64, u64), Vec<u8>, String, Receiver<crate::Result<Insert>>)>,
     pub lacking: HashMap<(u64, u64), String>,
     checked: Option<Instant>,
+    // Something moved in the drag that is going on.
+    pub stirred: bool,
+    // The song before that drag, when the others already saw some of it.
+    base: Option<Doc>,
+    // When the last part of it went out, and how long that took.
+    flow: Option<(Instant, std::time::Duration)>,
 }
 impl Desk {
     pub fn live(&self) -> bool {
         self.live
+    }
+    fn full(&self) -> bool {
+        self.people.len() + self.entering.len() >= net::SEATS
+    }
+    // A plug-in of a friend that this computer does not have.
+    pub fn lacks(&self, track: u64, slot: usize) -> bool {
+        !self.lacking.is_empty() && self.names.0.get(&track).and_then(|n| n.slots.get(slot)).is_some_and(|s| self.lacking.contains_key(&(track, *s)))
     }
     pub fn others(&self) -> impl Iterator<Item = &Person> {
         self.people.iter().filter(|p| p.id != self.me)
@@ -203,6 +261,10 @@ impl Desk {
 }
 #[cfg(feature = "png")]
 impl Desk {
+    pub fn waiting_to_enter(&mut self) {
+        *self = Self { open: true, guest: true, way: Some(Way::new(25.)), ..Default::default() };
+        self.way.as_mut().unwrap().begun -= std::time::Duration::from_secs(11);
+    }
     pub fn pretend(&mut self, p: &mut Project, n: usize) {
         doc::name_tracks(p);
         p.tracks.iter().flat_map(|t| std::iter::once(&t.audio).chain(t.clips.iter().filter_map(|c| c.source.as_ref().map(|s| &s.audio)))).for_each(|a| drop(self.sums.insert(Arc::as_ptr(a) as usize, [0; 32])));
@@ -215,16 +277,20 @@ impl Desk {
         let (a, b) = (at(1), at(2));
         let clips = |t: (u64, &doc::Inner)| t.1.clips.first().map(|c| (t.0, *c)).into_iter().collect::<Vec<_>>();
         let here = [
-            Place { view: 1, track: a.0, x: 21., y: 0.6, chosen: a.0, clips: clips(a), ..Default::default() },
+            Place { playing: true, view: 1, track: a.0, x: 21., y: 0.6, corner: (n == 0).then_some((b.0, 64., 0.8)), chosen: a.0, clips: clips(a), ..Default::default() },
             if n == 2 {
                 let (sheet, notes) = &b.1.patterns[0];
-                Place { view: 3, track: b.0, sheet: *sheet, x: 6., y: 62., chosen: b.0, notes: notes.iter().take(3).copied().collect(), ..Default::default() }
+                Place { view: 3, track: b.0, sheet: *sheet, x: 6., y: 62., corner: Some((b.0, 1., 68.)), chosen: b.0, notes: notes.iter().take(3).copied().collect(), ..Default::default() }
             } else {
                 Place { view: 4, track: at(4).0, x: 0.6, y: 0.5, chosen: at(4).0, clips: clips(b), recording: true, ..Default::default() }
             },
         ];
         for (k, p) in here.into_iter().enumerate() {
             self.places.entry(k as u32 + 1).or_default().go(p);
+        }
+        if n == 0 {
+            let loud = |k: usize| ((k as f32 * 0.021).sin().abs() * (0.6 + 0.4 * (k as f32 * 1.7).sin()) * 110.) as i8;
+            self.tapes.insert(2, tape::Tape::of(p.tracks[3].id, 16., 0.07, (0..900).map(|k| [-loud(k), loud(k)]).collect()));
         }
         if n == 1 {
             self.knocking = vec![(9, "Bia".into())];
@@ -280,6 +346,8 @@ impl Studio {
                 self.co_take();
             }
             self.co_plugs();
+        } else if self.history && !self.changed {
+            self.co_flow();
         }
         if self.co.knob.is_some_and(|t| t.elapsed().as_millis() > 1200) {
             self.co.knob = None;
@@ -288,12 +356,43 @@ impl Studio {
             }
         }
         self.co_show();
+        self.co_tape();
         if self.co.live && !self.co.guest && self.co.people.len() > 1 && self.co.checked.is_none_or(|t| t.elapsed().as_secs() > 15) {
             self.co.checked = Some(Instant::now());
             if let Some(n) = &self.co.net {
                 n.everybody(&Msg::Check(doc::sum(&self.co.truth)));
             }
         }
+    }
+    // Who else is in the song right now.
+    fn co_busy(&mut self, who: u32, edit: &Edit) {
+        if who == self.co.me {
+            return;
+        }
+        for (k, _) in edit {
+            let Some(t) = k.track() else { continue };
+            self.co.busy.insert(t, (who, Instant::now()));
+            // Notes and clips are written as a whole, which would undo what a friend just did.
+            if matches!(k, Key::Pattern(..) | Key::Note(..) | Key::Clip(..)) {
+                self.ai.stale.borrow_mut().insert(t);
+            }
+        }
+    }
+    // The friend who changed this track last.
+    pub fn co_author(&self, track: u64) -> Option<(String, u64)> {
+        let (who, t) = self.co.busy.get(&track)?;
+        let p = self.co.people.iter().find(|p| p.id == *who)?;
+        Some((p.name.clone(), t.elapsed().as_secs()))
+    }
+    pub fn co_friends(&self) -> Vec<String> {
+        if !self.co.live {
+            return vec![];
+        }
+        self.co.people.iter().filter(|p| p.id != self.co.me).map(|p| p.name.clone()).collect()
+    }
+    // How many steps there are to take back and to do again, in a song with friends.
+    pub fn co_steps(&self) -> Option<(usize, usize)> {
+        self.co.live.then(|| (self.co.undo.len(), self.co.redo.len()))
     }
     fn co_name(&self) -> String {
         short(&self.prefs.nick)
@@ -313,6 +412,7 @@ impl Studio {
             None => self.co.invite.clone().unwrap_or_else(Invite::new),
         };
         let ctx = ctx.clone();
+        self.co.way = Some(Way::new(book.took[0].unwrap_or(4.)));
         self.co.net = Some(Net::open(invite.key, None, move || ctx.request_repaint()));
         self.co.invite = Some(invite);
         self.co.people = vec![Person { id: 0, name: self.co_name(), color: 0 }];
@@ -338,13 +438,16 @@ impl Studio {
         if !self.landing {
             self.close_project();
             if !self.landing {
+                self.co.wish = self.question.is_some().then(|| text.to_owned());
                 return true;
             }
         }
         self.co.close();
         let book = self.co.book.get_or_insert_with(Book::open);
         let device = *book.device.get_or_insert_with(secret);
+        let usual = book.took[1].unwrap_or(6.);
         book.save();
+        self.co.way = Some(Way::new(usual));
         let ctx = ctx.clone();
         self.co.net = Some(Net::open(device, Some(id), move || ctx.request_repaint()));
         (self.co.guest, self.co.token, self.co.open) = (true, token, true);
@@ -367,6 +470,17 @@ impl Studio {
     pub fn co_answer(&mut self, who: u32, yes: bool) {
         let Some(k) = self.co.knocking.iter().position(|x| x.0 == who) else { return };
         let (_, name) = self.co.knocking.remove(k);
+        if yes && self.co.full() {
+            if self.co.away.remove(&who) {
+                self.co.peers.remove(&who);
+            }
+            if let Some(n) = &self.co.net {
+                n.send(who, &Msg::Full);
+                n.drop(who);
+            }
+            self.status = "This song is full. Up to 4 people can be in it.".into();
+            return;
+        }
         if yes {
             if let (Some(i), Some(d)) = (&mut self.co.invite, self.co.peers.get(&who)) {
                 if !i.friends.contains(d) {
@@ -377,7 +491,15 @@ impl Studio {
                     b.save();
                 }
             }
-            self.co.entering.push((who, name));
+            if self.co.away.remove(&who) {
+                // Known from now on, so the next connection comes in by itself.
+                self.co.peers.remove(&who);
+                self.status = format!("{} enters as soon as the connection is back", crate::lang::about(if name.is_empty() { "Your friend" } else { &name }));
+            } else {
+                self.co.entering.push((who, name));
+            }
+        } else if self.co.away.remove(&who) {
+            self.co.peers.remove(&who);
         } else if let Some(n) = &self.co.net {
             n.send(who, &Msg::No);
             n.drop(who);
@@ -407,7 +529,20 @@ impl Studio {
     }
     fn co_hear(&mut self, m: In) {
         match m {
-            In::Online => (self.co.online, self.co.trouble) = (true, String::new()),
+            In::Online => {
+                (self.co.online, self.co.trouble) = (true, String::new());
+                if let (Some(w), Some(b)) = (self.co.way.as_mut().filter(|w| !w.there), &mut self.co.book) {
+                    w.there = true;
+                    b.took[self.co.guest as usize] = Some(w.begun.elapsed().as_secs_f32());
+                    b.save();
+                }
+            }
+            In::Coming(got, n) => {
+                if let Some(w) = &mut self.co.way {
+                    let since = w.coming.map_or_else(Instant::now, |c| c.0);
+                    w.coming = Some((since, got, n));
+                }
+            }
             In::Trouble(why) => {
                 self.co.online = false;
                 self.co.trouble = why;
@@ -429,11 +564,23 @@ impl Studio {
                     self.co_leave();
                     self.co.trouble = "You were not let in".into();
                 }
+                Msg::Full => {
+                    self.co_leave();
+                    self.co.trouble = "This song is full. Up to 4 people can be in it.".into();
+                }
                 Msg::People(list) => {
                     self.co.places.retain(|k, _| list.iter().any(|p| p.id == *k));
+                    self.co.tapes.retain(|k, _| list.iter().any(|p| p.id == *k));
+                    // A welcome that still waits for its turn carries an older list.
+                    for (_, m) in &mut self.co.queue {
+                        if let Msg::Welcome { people, .. } = m {
+                            *people = list.clone();
+                        }
+                    }
                     self.co.people = list;
                 }
                 Msg::At { who, at } => self.co_at(who, at),
+                Msg::Tape { who, piece } => self.co_taped(who, piece),
                 Msg::Need(h) => self.co_need(who, h),
                 m => self.co.queue.push_back((who, m)),
             },
@@ -451,6 +598,21 @@ impl Studio {
                             return;
                         }
                         let name = short(&name);
+                        // Back after a lost connection: this takes the place of the old question.
+                        let device = self.co.peers.get(&who).copied();
+                        let old = self.co.away.iter().copied().find(|w| self.co.peers.get(w).copied() == device);
+                        if let Some(w) = old {
+                            self.co.away.remove(&w);
+                            self.co.peers.remove(&w);
+                            self.co.knocking.retain(|x| x.0 != w);
+                        }
+                        if self.co.full() {
+                            if let Some(n) = n {
+                                n.send(who, &Msg::Full);
+                                n.drop(who);
+                            }
+                            return;
+                        }
                         if self.co.peers.get(&who).is_some_and(|d| i.friends.contains(d)) {
                             self.co.entering.push((who, name));
                         } else {
@@ -467,6 +629,12 @@ impl Studio {
                         }
                         self.co_at(who, at);
                     }
+                    Msg::Tape { piece, .. } => {
+                        if let Some(n) = &self.co.net {
+                            n.everybody(&Msg::Tape { who, piece: piece.clone() });
+                        }
+                        self.co_taped(who, piece);
+                    }
                     Msg::Need(h) => self.co_need(who, h),
                     Msg::Name(name) => {
                         if let Some(p) = self.co.people.iter_mut().find(|p| p.id == who) {
@@ -480,13 +648,17 @@ impl Studio {
         }
     }
     fn co_at(&mut self, who: u32, at: Place) {
-        if who != self.co.me && [at.x, at.y].iter().all(|v| v.is_finite()) {
+        let corner = at.corner.map_or([0.; 2], |c| [c.1, c.2]);
+        if who != self.co.me && [at.x, at.y].iter().chain(&corner).all(|v| v.is_finite()) {
             self.co.places.entry(who).or_default().go(at);
         }
     }
     fn co_gone(&mut self, who: u32) {
+        if self.co.knocking.iter().any(|x| x.0 == who) {
+            self.co.away.insert(who);
+            return;
+        }
         self.co.peers.remove(&who);
-        self.co.knocking.retain(|x| x.0 != who);
         self.co.entering.retain(|x| x.0 != who);
         self.co.owed.retain(|x| x.1 != who);
         // What it was going to send is asked for again.
@@ -494,11 +666,13 @@ impl Studio {
         if self.co.guest {
             self.co.online = false;
             self.co.places.clear();
+            self.co.tapes.clear();
             let me = self.co.me;
             self.co.people.retain(|p| p.id == me);
         } else if let Some(k) = self.co.people.iter().position(|p| p.id == who) {
             let p = self.co.people.remove(k);
             self.co.places.remove(&who);
+            self.co.tapes.remove(&who);
             self.status = format!("{} left the song", crate::lang::about(&view::called(&p)));
             self.co.tell_people();
         }
@@ -615,6 +789,32 @@ impl Studio {
             people: self.co.people.clone(),
         });
     }
+    // A fade, a volume or a clip that is being dragged moves for the others too, and not only
+    // when it is let go. For undo it stays one step.
+    fn co_flow(&mut self) {
+        if !self.co.live || !self.co.stirred || self.co.due || self.co.people.len() < 2 {
+            return;
+        }
+        // In a large song it takes longer, and is done less often.
+        if self.co.flow.is_some_and(|(t, cost)| t.elapsed() < cost * 8 + std::time::Duration::from_millis(50)) {
+            return;
+        }
+        // New tracks have no name of their own before the end.
+        let known = self.p.tracks.len() == self.prev.tracks.len() && self.p.tracks.iter().zip(&self.prev.tracks).all(|(a, b)| a.id == b.id && a.id > doc::BUS);
+        if !known || !self.co_sums() {
+            return;
+        }
+        let begun = Instant::now();
+        self.co.stirred = false;
+        let Some(new) = self.co.list(&self.p) else { return };
+        let edit = doc::diff(&self.co.mirror, &new);
+        if !edit.is_empty() {
+            let old = std::mem::replace(&mut self.co.mirror, new);
+            self.co.base.get_or_insert(old);
+            self.co.commit(edit);
+        }
+        self.co.flow = Some((Instant::now(), begun.elapsed()));
+    }
     fn co_local(&mut self) {
         if !self.co.live {
             self.co.due = false;
@@ -623,11 +823,12 @@ impl Studio {
         if !self.co.due || !self.co_sums() {
             return;
         }
-        self.co.due = false;
+        (self.co.due, self.co.stirred) = (false, false);
         let Some(new) = self.co.list(&self.p) else { return };
         let edit = doc::diff(&self.co.mirror, &new);
         let old = std::mem::replace(&mut self.co.mirror, new);
-        if edit.is_empty() {
+        let base = self.co.base.take();
+        if edit.is_empty() && base.is_none() {
             return;
         }
         for (k, v) in &edit {
@@ -635,12 +836,25 @@ impl Studio {
                 self.co.plugs.insert((*t, *n), v.clone());
             }
         }
-        self.co.undo.push(change(&old, &edit, &self.co.mirror));
+        let step = match base {
+            Some(b) => change(&b, &doc::diff(&b, &self.co.mirror), &self.co.mirror),
+            None => change(&old, &edit, &self.co.mirror),
+        };
+        // It was dragged back to where it began, so there is nothing to undo.
+        if step.is_empty() {
+            if !edit.is_empty() {
+                self.co.commit(edit);
+            }
+            return;
+        }
+        self.co.undo.push(step);
         if self.co.undo.len() > 60 {
             self.co.undo.remove(0);
         }
         self.co.redo.clear();
-        self.co.commit(edit);
+        if !edit.is_empty() {
+            self.co.commit(edit);
+        }
     }
     // Takes back the last step of this person. What others changed since then stays.
     pub fn co_undo(&mut self, redo: bool) {
@@ -675,6 +889,7 @@ impl Studio {
                         continue;
                     }
                     *last = seq;
+                    self.co_busy(who, &edit);
                     doc::apply(&mut self.co.truth, &edit);
                     if let Some(n) = &self.co.net {
                         n.everybody(&Msg::Done { who, seq, edit });
@@ -683,6 +898,7 @@ impl Studio {
                 }
                 Msg::Again if !self.co.guest => self.co_welcome(who),
                 Msg::Done { who, seq, edit } if self.co.guest && self.co.live => {
+                    self.co_busy(who, &edit);
                     doc::apply(&mut self.co.truth, &edit);
                     if who == self.co.me {
                         self.co.pending.retain(|x| x.0 > seq);
@@ -770,6 +986,8 @@ impl Studio {
         let sheet = sheet.map(|s| s.0);
         let sel = ids.get(self.sel).copied();
 
+        let rows = |n: &doc::Inner| (n.clips.clone(), n.patterns.iter().map(|p| p.0).collect::<Vec<_>>());
+        let inside: Vec<_> = touched.iter().filter_map(|t| Some((*t, rows(names.get(t)?)))).collect();
         let mut names = std::mem::take(&mut self.co.names);
         let co = &mut self.co;
         let mut find = |h: Hash, n: usize| {
@@ -790,10 +1008,21 @@ impl Studio {
         let now: HashMap<u64, usize> = self.p.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         if ids.len() != self.p.tracks.len() || ids.iter().enumerate().any(|(i, t)| now.get(t) != Some(&i)) {
             let ways: Vec<_> = self.p.tracks.iter().map(|t| t.routing.clone()).collect();
-            self.remap_tracks(|i| now.get(ids.get(i)?).copied());
+            if ids.iter().enumerate().any(|(i, t)| now.get(t) != Some(&i)) {
+                self.ai.moved.set(true);
+            }
+            // The master has no number that could change.
+            self.remap_tracks(|i| if i < ids.len() { now.get(&ids[i]).copied() } else { (i > ids.len()).then_some(i) });
             self.p.tracks.iter_mut().zip(ways).for_each(|(t, w)| t.routing = w);
         }
         let names = &self.co.names.0;
+        // An AI that knows the clips of a track by their numbers has to look again.
+        for (t, old) in inside {
+            let same = names.get(&t).map(rows).is_none_or(|new| new.0.starts_with(&old.0) && new.1.starts_with(&old.1));
+            if !same {
+                self.ai.stale.borrow_mut().insert(t);
+            }
+        }
         let place = |t: u64, c: u64| names.get(&t)?.clips.iter().position(|x| *x == c);
         self.nav.selected = clips.into_iter().filter_map(|(t, c)| Some((*now.get(&t)?, place(t, c)?))).collect();
         if let Some(t) = sel.filter(|t| now.contains_key(t)) {
@@ -907,6 +1136,10 @@ impl Studio {
         }
         let names = &self.co.names.0;
         let mut at = std::mem::take(&mut self.co.mine);
+        if (at.view, at.x) == (0, 0.) {
+            // The mouse is outside of the window, so the pointer stays where it was.
+            at = Place { corner: None, ..self.co.sent.0.clone() };
+        }
         let t = self.p.tracks.get(self.sel).filter(|_| !self.fx.master);
         at.chosen = t.map_or(if self.fx.master { doc::BUS } else { 0 }, |t| t.id);
         let clip = |i: usize, j: usize| {
@@ -918,6 +1151,7 @@ impl Studio {
         let sheet = t.and_then(|t| names.get(&t.id)?.patterns.get(self.pat));
         at.notes = self.nav.note_ids.iter().take(200).filter_map(|k| sheet?.1.get(*k).copied()).collect();
         at.recording = self.recording();
+        at.playing = self.playing();
         let late = self.co.sent.1.is_none_or(|t| t.elapsed().as_millis() >= 45);
         if late && at != self.co.sent.0 || self.co.sent.1.is_none() {
             if let Some(n) = self.co.net.as_ref().filter(|_| self.co.people.len() > 1) {
@@ -931,11 +1165,13 @@ impl Studio {
             self.co.sent = (at, Some(Instant::now()));
         }
     }
+    pub fn co_part(&mut self) {
+        self.co_leave();
+        self.co.invite = None;
+    }
     pub fn co_ask_to_leave(&mut self) {
-        if confirm("Leave the song? Your copy stays open and is no longer updated.") {
-            self.co_leave();
-            self.co.invite = None;
-        }
+        let text = "Leave the song? Your copy stays open and is no longer updated.";
+        self.ask(text.into(), "Leave", None, crate::question::Then::LeaveFriends);
     }
 }
 #[test]

@@ -19,6 +19,44 @@ const TABS: [(&str, &str); 7] = [
 fn fade(ctx: &Context, id: Id, open: bool) -> f32 {
     ctx.animate_bool_with_time(id.with("life"), open, 0.15 * crate::panels::motion(ctx))
 }
+// True in the first moments of a window, when it takes its place in the middle. Its size is
+// only known after it was drawn, so one look is not enough.
+pub fn opening(ctx: &Context, id: Id, alive: bool) -> bool {
+    let (now, id) = (ctx.cumulative_pass_nr(), id.with("opening"));
+    let new = ctx.data_mut(|d| {
+        let was = d.get_temp::<(u64, u64, bool)>(id).filter(|w| w.1 + 1 >= now && (w.2 || !alive));
+        let begun = was.map_or(now, |w| w.0);
+        d.insert_temp(id, (begun, now, alive));
+        now - begun < 4
+    });
+    if new {
+        ctx.request_repaint();
+    }
+    new && alive
+}
+// The box that is drawn around things, and for a moment after it was let go: where it is and
+// how much of it is left.
+pub fn lasso(ctx: &Context, id: Id, now: Option<Rect>) -> Option<(Rect, f32)> {
+    let (id, time) = (id.with("lasso"), ctx.input(|i| i.time));
+    if let Some(r) = now {
+        ctx.data_mut(|d| d.insert_temp(id, (r, time)));
+        return Some((r, 1.));
+    }
+    let (r, end) = ctx.data(|d| d.get_temp::<(Rect, f64)>(id))?;
+    let left = 1. - (time - end) as f32 / (0.28 * crate::panels::motion(ctx)).max(0.001);
+    if left <= 0. {
+        ctx.data_mut(|d| d.remove::<(Rect, f64)>(id));
+        return None;
+    }
+    ctx.request_repaint();
+    Some((r, left * left))
+}
+// Where a window of its own begins, so that it is in the middle of the main one.
+pub fn middle(ctx: &Context, id: Id, size: [f32; 2]) -> Option<Pos2> {
+    let main = ctx.input(|i| i.viewport().outer_rect);
+    opening(ctx, id, true).then_some(())?;
+    Some((main?.center() - Vec2::from(size) / 2.).max(main?.min))
+}
 pub struct Sheet<'a> {
     pub id: Id,
     pub icon: &'a str,
@@ -26,7 +64,8 @@ pub struct Sheet<'a> {
     pub note: String,
     // Zero lets the content decide.
     pub width: f32,
-    pub at: Option<Pos2>,
+    // How far from the middle it opens.
+    pub shift: Vec2,
 }
 impl<'a> Sheet<'a> {
     pub fn new(id: impl std::hash::Hash, icon: &'a str, title: impl Into<String>) -> Self {
@@ -36,7 +75,7 @@ impl<'a> Sheet<'a> {
             title: title.into(),
             note: String::new(),
             width: 0.,
-            at: None,
+            shift: Vec2::ZERO,
         }
     }
     // True while a window that was just closed is still fading away.
@@ -51,8 +90,8 @@ impl<'a> Sheet<'a> {
         self.width = width;
         self
     }
-    pub fn at(mut self, pos: Pos2) -> Self {
-        self.at = Some(pos);
+    pub fn shift(mut self, by: Vec2) -> Self {
+        self.shift = by;
         self
     }
     pub fn show<R>(
@@ -81,12 +120,12 @@ impl<'a> Sheet<'a> {
                     .inner_margin(0.)
                     .multiply_with_opacity(life),
             );
-        window = match self.at {
-            Some(pos) => window.default_pos(pos),
-            None => window
-                .pivot(Align2::CENTER_CENTER)
-                .default_pos(screen.center()),
-        };
+        // Always in the middle, also when it was somewhere else before it was closed.
+        let middle = screen.center() + self.shift;
+        window = window.pivot(Align2::CENTER_CENTER).default_pos(middle);
+        if opening(ctx, self.id, alive) {
+            window = window.current_pos(middle);
+        }
         let mut close = false;
         let out = window.show(ctx, |ui| {
             ui.multiply_opacity(life);
@@ -386,6 +425,7 @@ impl Studio {
         self.updates_window(ctx);
         self.ideas_window(ctx);
         self.co_window(ctx);
+        self.question_window(ctx);
         // A hand over the sounds of the browser, and the sign for moving once one is carried.
         if crate::moves::dragged::<std::path::PathBuf>(ctx).is_some() && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
             ctx.set_cursor_icon(CursorIcon::Grabbing);
@@ -1469,4 +1509,56 @@ fn a_take_starts_on_these_devices() {
         let gaps = a.state.xruns.load(Relaxed);
         println!("{} {} Hz: {r:?}, {:.0} frames a second, {gaps} gaps", driver::NAMES[driver], a.hz, n / (2. - first));
     }
+}
+#[test]
+fn a_window_always_opens_in_the_middle() {
+    let ctx = Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.));
+    let mut time = 0.;
+    let mut frame = |open: &mut bool, events: Vec<Event>| {
+        time += 0.05;
+        let _ = ctx.run(RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ctx| {
+            Sheet::new("middle", "", "Test").width(300.).show(ctx, Color32::RED, open, |ui| ui.allocate_space(vec2(300., 220.)));
+        });
+        ctx.memory(|m| m.area_rect(Id::new("middle"))).unwrap()
+    };
+    let centred = |r: Rect| (r.center() - screen.center()).length() < 2.;
+    let mut open = true;
+    let r = (0..6).map(|_| frame(&mut open, vec![])).last().unwrap();
+    assert!(centred(r), "{r:?}");
+    // Dragged away it stays there.
+    let at = r.left_top() + vec2(120., 15.);
+    let to = at + vec2(-250., 130.);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frame(&mut open, vec![Event::PointerMoved(at)]);
+    frame(&mut open, vec![button(at, true)]);
+    frame(&mut open, vec![Event::PointerMoved(at + vec2(-90., 40.))]);
+    frame(&mut open, vec![Event::PointerMoved(to)]);
+    frame(&mut open, vec![button(to, false)]);
+    let r = (0..6).map(|_| frame(&mut open, vec![])).last().unwrap();
+    assert!((r.center() - screen.center() - vec2(-250., 130.)).length() < 3., "{r:?}");
+    // Opened again it is in the middle, also when it was still fading away.
+    for wait in [30, 1] {
+        open = false;
+        (0..wait).for_each(|_| drop(frame(&mut open, vec![])));
+        open = true;
+        let r = (0..6).map(|_| frame(&mut open, vec![])).last().unwrap();
+        assert!(centred(r), "{r:?}");
+    }
+}
+#[test]
+fn the_box_fades_when_it_is_let_go() {
+    let ctx = Context::default();
+    let look = |time: f64, now| {
+        let mut out = None;
+        let _ = ctx.run(RawInput { time: Some(time), ..Default::default() }, |ctx| out = lasso(ctx, Id::new("x"), now));
+        out
+    };
+    let r = Rect::from_min_size(pos2(10., 10.), vec2(50., 40.));
+    assert_eq!(look(1., Some(r)), Some((r, 1.)));
+    let k: Vec<f32> = [1.05, 1.12, 1.2].map(|t| look(t, None).unwrap().1).into();
+    assert!(k[0] < 1. && k.windows(2).all(|w| w[1] < w[0]) && k[2] > 0., "{k:?}");
+    assert!(look(1.3, None).is_none() && look(1.31, None).is_none());
+    // A new one is whole at once.
+    assert_eq!(look(1.4, Some(r)), Some((r, 1.)));
 }

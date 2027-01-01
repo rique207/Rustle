@@ -249,9 +249,12 @@ impl Studio {
                         if let Some(file)=FileDialog::new().set_title("Open reference video").add_filter("Video", &["mp4","mov","mkv","avi","webm","m4v"]).pick_file(){
                           if self.prefs.ffmpeg.is_file() && self.prefs.ffmpeg!=video::backend(){
                             self.video=Some(video::Screen::open(self.prefs.ffmpeg.clone(),file));
-                          }else if video::backend().is_file() || confirm("Download video support once? Rustle will download FFmpeg (39 MB from PyPI), verify it and keep it locally for offline use."){
+                          }else if video::backend().is_file(){
                             let (tx,rx)=channel();self.preparing=Some((file,rx));
                             std::thread::spawn(move||{let _=tx.send(video::prepare());});
+                          }else{
+                            let text="Download video support once? Rustle will download FFmpeg (39 MB from PyPI), verify it and keep it locally for offline use.";
+                            self.ask(text.into(),"Download",None,crate::question::Then::Video(file));
                           }
                         }
                     }
@@ -997,9 +1000,14 @@ impl eframe::App for Studio {
             }
             let id = ViewportId::from_hash_of(("rustle", i));
             let size = if i < 2 { [320., 620.] } else { [1120., 480.] };
+            let mut builder = ViewportBuilder::default();
+            // One that is being dragged out follows the mouse instead.
+            if let Some(at) = crate::dialogs::middle(ctx, Id::new(("apart", i)), size).filter(|_| self.drag_panel.is_none()) {
+                builder = builder.with_position(at);
+            }
             ctx.show_viewport_immediate(
                 id,
-                ViewportBuilder::default()
+                builder
                     .with_title(format!("Rustle   /   {title}"))
                     .with_inner_size(size)
                     .with_min_inner_size(if i < 2 { [240., 320.] } else { [850., 320.] }),
@@ -1121,6 +1129,7 @@ impl eframe::App for Studio {
             }
             self.dirty = !self.demo;
             self.sync = true;
+            self.co.stirred = true;
             self.changed = false
         }
         let turning = crate::navigation::rest_wheel(ctx);

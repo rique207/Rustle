@@ -427,14 +427,14 @@ pub fn preset(s: &mut Studio, a: Args) -> Result<Step> {
             let i = a.get("track").map(|_| s.ai_track(&a, "track")).transpose()?;
             s.notice = None;
             s.load_preset(path, i);
-            let i = i.unwrap_or(s.p.tracks.len().saturating_sub(1));
+            s.ai.held = Some(i.unwrap_or(s.p.tracks.len().saturating_sub(1)));
             Ok(Step::Later(Box::new(move |s| {
                 if s.fx.preset.is_some() {
                     return None;
                 }
                 Some(match s.notice.take() {
                     Some(e) => Err(e),
-                    None => Ok(super::read::brief(&s.p, i)),
+                    None => s.ai.held.take().map(|i| super::read::brief(&s.p, i)).ok_or("The track was removed meanwhile.".into()),
                 })
             })))
         }

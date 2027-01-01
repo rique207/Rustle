@@ -166,7 +166,7 @@ fn nothing() -> Value {
 static TOOLS: [Tool; 41] = [
     Tool {
         name: "get_song", title: "Read the song", edits: false, needs: &[], takes: nothing, run: read::song,
-        about: "The song that is open: tempo, length, and every track with its instrument, level, patterns, clips and effects. Call it first.",
+        about: "The song that is open: tempo, length, and every track with its instrument, level, patterns, clips and effects. Call it first. With friends in the song, 'friends_work_on' tells which tracks they or their AIs changed in the last minutes: leave those alone unless the user wants otherwise, and work on other tracks.",
     },
     Tool {
         name: "get_track", title: "Read a track", edits: false, needs: &["track"], run: read::track,
@@ -327,12 +327,12 @@ static TOOLS: [Tool; 41] = [
     Tool {
         name: "new_song", title: "New song", edits: false, needs: &["title"], run: sound::new_song,
         about: "Creates an empty song in a folder of its own and opens it. The song that was open is saved first.",
-        takes: || json!({"title": s(""), "folder": s("Folder that gets the new song, Music\\Rustle when left out."), "bpm": n(""), "discard": b("Throws away an open song that was never saved.")}),
+        takes: || json!({"title": s(""), "folder": s("Folder that gets the new song, Music\\Rustle when left out."), "bpm": n(""), "discard": b("Throws away an open song that was never saved."), "leave_friends": b("Ends the work with friends who are in the open song. Only when the user said so.")}),
     },
     Tool {
         name: "open_song", title: "Open a song", edits: false, needs: &["path"], run: sound::open_song,
         about: "Opens a .rustle project. The song that was open is saved first.",
-        takes: || json!({"path": s("Full path."), "discard": b("Throws away an open song that was never saved.")}),
+        takes: || json!({"path": s("Full path."), "discard": b("Throws away an open song that was never saved."), "leave_friends": b("Ends the work with friends who are in the open song. Only when the user said so.")}),
     },
     Tool {
         name: "recent_songs", title: "List recent songs", edits: false, needs: &[], run: sound::recent, takes: nothing,

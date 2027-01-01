@@ -2339,7 +2339,8 @@ impl Studio {
             let mut mine = false;
             crate::dialogs::Sheet::new(("native", i, j, kind.info().0), icon_of(kind), kind.info().1)
                 .note(crate::lang::own(&name))
-                .at(ctx.screen_rect().center() - vec2(300. - 26. * n as f32, 250. - 26. * n as f32))
+                // Several at once stay apart.
+                .shift(Vec2::splat(26. * n as f32))
                 .show(ctx, tint(kind), &mut open, |ui| {
                 ui.horizontal(|ui| {
                     if j != SYNTH {
@@ -2627,9 +2628,27 @@ impl Studio {
                     let t = &self.p.tracks[1];
                     self.pitch_editor = Some(crate::pitch::Pitch::new(1, &t.clips[0], t, self.p.bpm));
                 }
-                130..=132 => {
+                134 => {
+                    self.pitch_editor = None;
+                    self.tab = 2;
+                    for (k, name) in ["cloud", "rocket", "mic", "drums", "", "vinyl", "lightning"].into_iter().enumerate() {
+                        self.p.tracks[k].icon = crate::badge::find(name);
+                    }
+                    let gone = |name: &str| crate::host::Insert { path: format!("Z:/none/{name}.vst3").into(), name: name.into(), ..Kind::Delay.insert() };
+                    self.p.tracks[2].inserts = vec![gone("Pro-Q 4"), Kind::Delay.insert()];
+                    self.sel = 2;
+                    self.fx.master = false;
+                    self.rename_track();
+                }
+                130..=133 => {
                     self.pitch_editor = None;
                     self.co_pretend(n - 130);
+                    if n == 130 {
+                        let text = format!("Save the changes to \"{}\" before closing it?", self.p.title);
+                        self.ask(text, "Save", Some("Don't save"), crate::question::Then::Close);
+                    } else {
+                        self.question = None;
+                    }
                 }
                 44 => {
                     self.pitch_editor = None;
@@ -2784,7 +2803,7 @@ impl Studio {
                         self.replace(crate::demo::song(), None);
                     }
                     let kinds = &native::EFFECTS[20..];
-                    let (kind, k) = kinds.get(n - 120).map_or((Kind::Eq, n - 129), |k| (*k, 1));
+                    let (kind, k) = kinds.get(n - 120).map_or((Kind::Eq, n.saturating_sub(129)), |k| (*k, 1));
                     let i = self.p.tracks.iter().position(|t| t.name.contains("Drum") || t.sound == Sound::Kick).unwrap_or(0);
                     let mut slot = kind.insert();
                     let mut v = kind.values(&[]);

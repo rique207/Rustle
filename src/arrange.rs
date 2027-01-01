@@ -12,6 +12,16 @@ impl Track {
             })
     }
     // Tracks that make sound from notes. These are the rows of the Channel Rack.
+    // Only in the Mixer, like a track for reverb or a vocal bus. With something to play it is
+    // always in the Playlist.
+    pub fn offstage(&self) -> bool {
+        self.bus == Some(true) && self.vacant()
+    }
+    pub fn vacant(&self) -> bool {
+        self.clips.is_empty()
+            && self.instrument.is_none()
+            && self.patterns.iter().all(Vec::is_empty)
+    }
     pub fn is_channel(&self) -> bool {
         self.instrument.is_some()
             || !self.is_audio() && self.clips.iter().any(|c| c.source.is_none())
@@ -65,6 +75,15 @@ impl Track {
 }
 impl Project {
     // The main track that owns this one.
+    // The bar where the last clip that can be heard ends. The Playlist itself may go on for longer.
+    pub fn played_bars(&self) -> usize {
+        let clips = self.tracks.iter().filter(|t| !t.mute).flat_map(|t| &t.clips);
+        let end = clips.filter(|c| !c.muted).map(|c| c.at + c.len).fold(0., f32::max);
+        match ((end / 16. - 0.001).ceil() as usize).min(self.bars) {
+            0 => self.bars,
+            n => n,
+        }
+    }
     pub fn root(&self, mut i: usize) -> usize {
         while let Some(j) = self.tracks.get(i).and_then(|t| t.routing.parent) {
             i = j;
@@ -74,7 +93,20 @@ impl Project {
     pub fn has_children(&self, i: usize) -> bool {
         self.tracks.iter().any(|t| t.routing.parent == Some(i))
     }
-    // Tracks in display order with their depth. Children of folded tracks are left out.
+    // A track that only receives sound belongs to the Mixer, unless the user chose its place.
+    pub fn make_bus(&mut self, i: usize) -> bool {
+        let folder = self.has_children(i);
+        let Some(t) = self.tracks.get_mut(i) else {
+            return false;
+        };
+        let new = t.bus.is_none() && t.vacant() && !folder;
+        if new {
+            t.bus = Some(true);
+        }
+        new
+    }
+    // Tracks of the Playlist in display order with their depth. Children of folded tracks are
+    // left out, and so are tracks that only the Mixer shows.
     pub fn rows(&self, folded: &BTreeSet<usize>) -> Vec<(usize, usize)> {
         let n = self.tracks.len();
         let mut children = vec![vec![]; n + 1];
@@ -84,12 +116,20 @@ impl Project {
         let mut stack: Vec<_> = children[n].iter().rev().map(|&i| (i, 0)).collect();
         let mut rows = Vec::with_capacity(n);
         while let Some((i, depth)) = stack.pop() {
-            rows.push((i, depth));
-            if !folded.contains(&i) {
-                stack.extend(children[i].iter().rev().map(|&k| (k, depth + 1)));
+            let off = self.tracks[i].offstage();
+            if !off {
+                rows.push((i, depth));
+            }
+            if off || !folded.contains(&i) {
+                let depth = depth + usize::from(!off);
+                stack.extend(children[i].iter().rev().map(|&k| (k, depth)));
             }
         }
         rows
+    }
+    // For the menu of a track: whether the Playlist shows it. None when it has to.
+    pub fn stage(&self, i: usize) -> Option<bool> {
+        self.tracks.get(i).filter(|t| t.vacant()).map(|t| !t.offstage())
     }
     fn idle(&self, i: usize) -> bool {
         self.tracks[i].bare()

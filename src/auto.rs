@@ -11,6 +11,7 @@ use std::sync::{
 mod meter;
 mod outside;
 mod returns;
+mod tempo;
 mod reuse;
 mod voices;
 mod window;
@@ -174,7 +175,7 @@ fn by_name(name: &str) -> Option<Role> {
         (Backing, "instrumental playback backing karaoke beat", "instrumental playback"),
         (Kick, "bd bumbo bombo kik", "kick"),
         (Snare, "sd clp rim rimshot snap snaps caixa palma palmas", "snare clap"),
-        (Percussion, "perc percs tom toms conga bongo shaker tambourine cowbell pandeiro", "percuss"),
+        (Percussion, "perc percs tom toms conga bongo shaker tambourine cowbell pandeiro timpani", "percuss"),
         (Hats, "hat hats hh ride crash chimbal prato pratos openhat", "hihat cymbal"),
         (Drums, "drum drums kit break breakbeat", "drums bateria"),
         (Bass, "bass sub reese 808 baixo", "bass baixo"),
@@ -185,7 +186,7 @@ fn by_name(name: &str) -> Option<Role> {
         ),
         (
             Lead,
-            "lead melody arp pluck bell bells solo hook flute sax violin whistle marimba kalimba",
+            "lead melody arp pluck bell bells solo hook flute sax violin whistle marimba kalimba oboe clarinet trombone horn",
             "melod pluck glocken trumpet",
         ),
         (
@@ -207,7 +208,7 @@ fn by_instrument(t: &Track) -> Option<Role> {
     let set = |group: &str, name: &str| match group {
         "Bass" => Some(Bass),
         "Lead" | "Pluck" | "Bell" | "Mallets" => Some(Lead),
-        "Keys" | "Pad" | "Piano" | "Guitar and harp" | "Voices" => Some(Chords),
+        "Keys" | "Pad" | "Piano" | "Guitar and harp" | "Voices" | "Organ and reeds" => Some(Chords),
         "Drums" => Some(Drums),
         _ => by_name(name),
     };
@@ -551,6 +552,7 @@ struct Row {
     idle: bool,
 }
 struct Outcome {
+    tempo: tempo::Tempo,
     part: (f32, f32),
     before: [f32; 2],
     after: [f32; 2],
@@ -570,6 +572,9 @@ struct Wishes {
     keep_tone: bool,
     keep_space: bool,
     keep_tune: bool,
+    keep_tempo: bool,
+    // Half or double of what was found, when chosen by hand.
+    bpm: Option<f32>,
     // Chosen by hand. Otherwise it is found by listening.
     key: Option<voices::Tonality>,
     style: usize,
@@ -1177,7 +1182,9 @@ fn edit(q: &Plan, plans: &[Plan], p: &Project, take: &Take) -> Edit {
 }
 
 fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result<Outcome> {
+    job.say("Finding the tempo");
     let mut song = p.clone();
+    let tempo = tempo::set(&mut song, wishes);
     // A track that is left out keeps what an earlier run gave it.
     for i in (0..song.tracks.len()).filter(|i| !wishes.skip.contains(i)) {
         strip(&mut song, i);
@@ -1380,6 +1387,7 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
     };
     job.at(1.)?;
     Ok(Outcome {
+        tempo,
         part: main,
         before: [now.mix.lufs, now.mix.peak],
         after: [last.mix.lufs, last.mix.peak],
@@ -1497,7 +1505,9 @@ fn master(
     job: &Job,
 ) -> Result<Outcome> {
     let style = &STYLES[wishes.style.min(STYLES.len() - 1)];
+    job.say("Finding the tempo");
     let mut song = p.clone();
+    let tempo = tempo::set(&mut song, wishes);
     take_back(&mut song.bus.inserts, MASTER);
     if song.bus.bypass {
         return Err("The effects of the master are switched off. Turn on FX there first.".into());
@@ -1767,6 +1777,7 @@ fn master(
         rows: vec![],
         edits: vec![],
         master: Some(chain),
+        tempo,
         made,
         lines,
         warn,
@@ -1774,6 +1785,9 @@ fn master(
 }
 impl Outcome {
     fn apply(&self, p: &mut Project, skip: &BTreeSet<usize>) {
+        if let tempo::Tempo::Found(v) = self.tempo {
+            tempo::retime(p, v);
+        }
         for e in self.edits.iter().filter(|e| !skip.contains(&e.track)) {
             e.apply(p);
         }

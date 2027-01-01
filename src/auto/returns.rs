@@ -21,6 +21,7 @@ fn find(p: &mut Project, k: usize) -> usize {
         t.name = NAMES[k].into();
         t.clips.clear();
         t.level = 1.;
+        t.bus = Some(true);
         t.inserts = vec![match k {
             // Size, decay, pre-delay, damping, low cut, mix, mode, high cut, duck.
             0 => slot(

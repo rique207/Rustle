@@ -204,6 +204,10 @@ impl Studio {
             if m.ctrl && pressed(Key::N) {
                 self.create_project(false);
             }
+            if m.ctrl && pressed(Key::W) {
+                self.close_project();
+                return;
+            }
 
             if pressed(Key::F10) {
                 self.settings = true;
@@ -263,7 +267,7 @@ impl Studio {
             self.nav.guide = !self.nav.guide
         }
         if m.alt && (pressed(Key::ArrowLeft) || pressed(Key::ArrowRight)) {
-            self.reorder(self.sel, if pressed(Key::ArrowLeft) { -1 } else { 1 })
+            self.reorder_all(self.sel, if pressed(Key::ArrowLeft) { -1 } else { 1 })
         }
         if !m.ctrl && !m.alt {
             for (i, (_, hint, k)) in TOOLS.into_iter().enumerate() {
@@ -295,6 +299,10 @@ impl Studio {
         }
         if m.ctrl && pressed(Key::N) {
             self.create_project(false);
+            return;
+        }
+        if m.ctrl && pressed(Key::W) {
+            self.close_project();
             return;
         }
 

@@ -25,7 +25,7 @@ const fn cmd(
         key,
     }
 }
-pub static COMMANDS: [Command; 32] = [
+pub static COMMANDS: [Command; 33] = [
     cmd("PLAYBACK", "play", "Play or stop", false, Key::Space),
     cmd("PLAYBACK", "record", "Record", true, Key::R),
     cmd("PLAYBACK", "mode", "Pattern or song", false, Key::L),
@@ -33,6 +33,7 @@ pub static COMMANDS: [Command; 32] = [
     cmd("PROJECT", "new", "New project", true, Key::N),
     cmd("PROJECT", "open", "Open", true, Key::O),
     cmd("PROJECT", "save", "Save", true, Key::S),
+    cmd("PROJECT", "close", "Close project", true, Key::W),
     cmd("PROJECT", "export", "Export", true, Key::E),
     cmd("PROJECT", "undo", "Undo", true, Key::Z),
     cmd("PROJECT", "redo", "Redo", true, Key::Y),

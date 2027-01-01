@@ -965,7 +965,7 @@ mod checks {
     }
     #[test]
     fn held_notes_do_not_click_or_fade() {
-        for name in ["String Ensemble", "Solo Cello", "Brass Section", "Flute", "Choir Aah", "Choir Ooh"] {
+        for name in ["String Ensemble", "Solo Cello", "Brass Section", "Flute", "Choir Aah", "Choir Ooh", "Solo Violin", "Trumpet", "Alto Sax", "Accordion", "Drawbar Organ", "Choir Mmm", "Erhu", "Shakuhachi", "Violin Section", "Crystal Glass"] {
             let i = shelf::SHELF.iter().position(|m| m.name == name).unwrap();
             let key = 65.clamp(shelf::SHELF[i].keys.0, shelf::SHELF[i].keys.1);
             let x = play(&encode(&ready(i)), key, 0.9, 13.);

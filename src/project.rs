@@ -4,6 +4,8 @@ use std::{fs, path::Path, sync::Arc};
 pub type Result<T> = std::result::Result<T, String>;
 pub type Frame = [f32; 2];
 const SYNTH_LANE: &str = "\u{1}synth/";
+// Where a track is shown, saved the same way as an empty lane.
+const PLACE: [&str; 2] = ["\u{1}place/playlist", "\u{1}place/mixer"];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Copy)]
 pub enum Sound {
     Kick,
@@ -98,6 +100,9 @@ pub struct Track {
     pub instrument: Option<crate::host::Insert>,
     #[serde(skip)]
     pub routing: Routing,
+    // Chosen or found out: only in the Mixer, or also in the Playlist.
+    #[serde(skip)]
+    pub bus: Option<bool>,
     // Has held a clip in this session, so losing the last one may remove the track.
     #[serde(skip)]
     pub used: bool,
@@ -143,6 +148,7 @@ impl Track {
             name: format!("{s:?}"),
             routing: Default::default(),
             used: false,
+            bus: None,
             native: Default::default(),
             instrument: None,
             sound: s,
@@ -377,6 +383,9 @@ impl Project {
             .map(|t| {
                 // Synth automation rides along as named lanes. Older versions skip them.
                 let mut native = t.native.clone();
+                if let Some(bus) = t.bus {
+                    native.lanes.push((PLACE[bus as usize].into(), 0., 1., vec![]));
+                }
                 for (id, name, points) in t.instrument.iter().flat_map(|s| &s.curves) {
                     native
                         .lanes
@@ -525,6 +534,10 @@ impl Project {
             for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
                 let lanes = std::mem::take(&mut t.native.lanes);
                 for lane in lanes {
+                    if let Some(k) = PLACE.iter().position(|n| *n == lane.0) {
+                        t.bus = Some(k == 1);
+                        continue;
+                    }
                     let Some(rest) = lane.0.strip_prefix(SYNTH_LANE) else {
                         t.native.lanes.push(lane);
                         continue;
@@ -545,6 +558,12 @@ impl Project {
                 .flat_map(|t| &mut t.inserts)
             {
                 slot.curves = iter.next().ok_or(bad)?;
+            }
+            // Saved before the Mixer had tracks of its own.
+            for i in 0..p.tracks.len() {
+                if p.tracks.iter().any(|t| t.routing.sends.iter().any(|e| e.0 == i && !e.2)) {
+                    p.make_bus(i);
+                }
             }
             p
         } else {

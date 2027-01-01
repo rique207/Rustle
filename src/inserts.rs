@@ -299,9 +299,9 @@ impl Studio {
                             ui.weak("Nothing with that name");
                         }
                         heading(ui, "MADE FOR RUSTLE");
-                        let hint = "Synthesizer with over 60 ready sounds";
+                        let hint = "Synthesizer with over 80 ready sounds";
                         let all: Vec<Generator> =
-                            [(Sound::Keys, 0, "Flux", hint, icon::WAVEFORM), (Sound::Keys, 0, "Vault", "21 sampled instruments, or your own samples", icon::VAULT)]
+                            [(Sound::Keys, 0, "Flux", hint, icon::WAVEFORM), (Sound::Keys, 0, "Vault", "117 instruments and drum kits, or your own samples", icon::VAULT)]
                                 .into_iter()
                                 .chain(GENERATORS)
                                 .filter(|g| {
@@ -517,7 +517,6 @@ impl Studio {
             .chain(std::iter::once((usize::MAX, "Master".into())))
             .collect::<Vec<_>>();
         let waiting = self.fx.loading.is_some();
-        let mut auto = false;
         let t = self.p.channel_mut(i).unwrap();
         // Older songs can hold gaps between effects.
         let empty = |s: &Insert| s.path.as_os_str().is_empty();
@@ -563,19 +562,7 @@ impl Studio {
             sub(ui),
         );
 
-        {
-            let master = i == usize::MAX;
-            let (glyph, name, hint) = if master {
-                (egui_phosphor::regular::GAUGE, "Auto Master", "Makes the whole song loud and balanced, ready to post")
-            } else {
-                (egui_phosphor::regular::FADERS, "Auto Mix", "Mixes the whole song for you: levels, tone, voices and space")
-            };
-            let text = RichText::new(format!("{glyph}  {name}")).size(13.).color(ac);
-            let button = Button::new(text).stroke((1., ac.gamma_multiply(0.6)));
-            ui.add_space(2.);
-            auto = ui.add_sized([w - 20., 30.], button).on_hover_text(hint).clicked() || auto;
-            ui.add_space(3.);
-        }
+        ui.add_space(3.);
         let row_h = 32.;
         ScrollArea::vertical().id_salt("slots").show(ui, |ui| {
             for k in 0..capacity {
@@ -801,9 +788,6 @@ impl Studio {
                 }
             });
         });
-        if auto {
-            return self.open_auto((i == usize::MAX) as usize);
-        }
         match preset {
             Some(false) => return self.save_preset(i),
             Some(true) => return self.browse_preset(i),

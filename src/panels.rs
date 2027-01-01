@@ -2751,6 +2751,36 @@ impl Studio {
                         }
                     }
                 }
+                156 | 157 => {
+                    self.p = crate::demo::song();
+                    self.nav.auto = None;
+                    self.ideas.open = false;
+                    self.tab = if n == 156 { 1 } else { 2 };
+                    self.select(8);
+                    if n == 156 {
+                        self.open_ideas();
+                    } else {
+                        self.bus_track();
+                        self.p.route(0, self.p.tracks.len() - 1, 2);
+                    }
+                }
+                158 => self.open_auto(0),
+                159 => {
+                    self.auto = Default::default();
+                    let i = self.p.tracks.len();
+                    self.add_generator(Sound::Keys, 0, "Vault", None);
+                    if let Some(slot) = &mut self.p.tracks[i].instrument {
+                        let kit = native::shelf::SHELF.iter().position(|m| m.name == "Dembow Kit").unwrap();
+                        slot.data = native::encode(&native::vault::ready(kit));
+                    }
+                    self.fx.panels.open.retain(|o| o.0 == i);
+                    self.fx.panels.shelf.page = 0;
+                }
+                160 => {
+                    self.show_launch(9, true);
+                    (self.dirty, self.changed) = (false, false);
+                    self.close_project();
+                }
                 140 => self.up = Some(std::sync::mpsc::channel().1),
                 141 => {
                     self.updates = true;

@@ -209,6 +209,10 @@ impl Studio {
                 ui.separator();
                 if ui.key_button(crate::binds::item(&self.prefs.keys, "Save", "save")).clicked(){self.save(false);ui.close_menu()}
                 if ui.key_button("Save as…").clicked(){self.save(true);ui.close_menu()}
+                if ui.key_button(crate::binds::item(&self.prefs.keys, "Close project", "close")).on_hover_text("Back to the start page with your recent projects").clicked() {
+                    self.close_project();
+                    ui.close_menu()
+                }
                 ui.separator();
                 if ui.key_button(crate::binds::item(&self.prefs.keys, "Export…", "export")).clicked(){self.export=true;ui.close_menu()}
                 if ui.key_button("Export MIDI").clicked() {

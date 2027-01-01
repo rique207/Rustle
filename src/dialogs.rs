@@ -380,6 +380,7 @@ impl Studio {
         self.fx_dialogs(ctx);
         self.shortcuts_window(ctx);
         self.export_window(ctx);
+        self.online_sounds(ctx);
         self.auto_window(ctx);
         self.updates_window(ctx);
         self.ideas_window(ctx);

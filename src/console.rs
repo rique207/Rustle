@@ -315,7 +315,7 @@ impl Studio {
                                     rename = head.double_clicked()
                                 }
                                 if let Some(cmd) =
-                                    crate::editors::track_menu(&head, self.recording())
+                                    crate::editors::track_menu(&head, self.recording(), self.p.stage(i - 1))
                                 {
                                     track_cmd = Some((i - 1, cmd));
                                 }
@@ -647,7 +647,7 @@ impl Studio {
                                 Rect::from_min_size(area.right_top() + vec2(10., 0.), vec2(44., h - 23.));
                             let b = ui
                                 .interact(r, ui.id().with("addbus"), Sense::click())
-                                .on_hover_text("Add track");
+                                .on_hover_text("Add a track to the Mixer only, for a bus or a reverb");
                             ui.painter().rect_stroke(
                                 r,
                                 9,
@@ -662,7 +662,7 @@ impl Studio {
                                 22.,
                             );
                             if b.clicked() {
-                                self.empty_track()
+                                self.bus_track()
                             }
                         }
                     });
@@ -697,6 +697,9 @@ impl Studio {
                 self.add_child(dst);
             } else if self.p.route(shown, dst, kind) {
                 self.wire_sidechain(dst);
+                if kind != 3 && dst != usize::MAX && self.p.make_bus(dst) {
+                    self.status = "This track is only in the Mixer now".into();
+                }
                 self.changed = true;
             } else if kind == 1 {
                 self.notice =
@@ -709,7 +712,7 @@ impl Studio {
             self.rename_track()
         }
         if let Some((i, d)) = reorder {
-            self.reorder(i, d)
+            self.reorder_all(i, d)
         }
     }
 }

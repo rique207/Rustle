@@ -1,4 +1,5 @@
 // The window of Auto Mix and Auto Master: ask, work, report.
+use super::tempo::Tempo;
 use super::*;
 use crate::dialogs::{group, Sheet};
 use crate::export::{segments, toggle, wide};
@@ -43,11 +44,11 @@ impl Side {
 }
 // Everything a run touched, by track. The master comes last with its fader.
 #[derive(Clone)]
-struct Sides(Vec<(usize, String, Side)>, f32, Side);
+struct Sides(Vec<(usize, String, Side)>, f32, Side, f32);
 impl Sides {
     fn of(p: &Project, tracks: &BTreeSet<usize>) -> Self {
         let one = |&i: &usize| (i, p.tracks[i].name.clone(), Side::of(&p.tracks[i]));
-        Self(tracks.iter().map(one).collect(), p.master, Side::of(&p.bus))
+        Self(tracks.iter().map(one).collect(), p.master, Side::of(&p.bus), p.bpm)
     }
     fn put(&self, p: &mut Project) {
         for (i, _, side) in &self.0 {
@@ -60,6 +61,7 @@ impl Sides {
         self.0.iter().all(|(i, name, side)| {
             p.tracks.get(*i).is_some_and(|t| t.name == *name && side.fits(t))
         }) && self.1 == p.master
+            && self.3 == p.bpm
             && self.2.fits(&p.bus)
     }
 }
@@ -67,6 +69,8 @@ struct Report {
     mode: usize,
     out: Outcome,
     sides: [Sides; 2],
+    // The tempo before the run.
+    bpm: f32,
     // Something else was edited since, so the last undo step is no longer this one.
     mixed: bool,
 }
@@ -86,7 +90,7 @@ pub struct Auto {
     report: Option<Report>,
     error: Option<String>,
     // The loop and the playhead before the window started the song, and the loop it set.
-    zone: Option<(Option<(f32, f32)>, f32, (f32, f32))>,
+    zone: Option<(Option<(f32, f32)>, f32, (f32, f32), f32)>,
 }
 impl Auto {
     // The song was edited in another way.
@@ -150,7 +154,7 @@ impl Studio {
             self.sync = true;
         }
         if self.auto.zone.is_none_or(|z| Some(z.2) != self.zone) {
-            self.auto.zone = Some((self.zone, self.head, part));
+            self.auto.zone = Some((self.zone, self.head, part, self.p.bpm));
         }
         self.auto.zone.as_mut().unwrap().2 = part;
         self.zone = Some(part);
@@ -218,8 +222,22 @@ impl Studio {
                 tracks.contains(i) || a != b
             })
             .collect();
-        let sides = [Sides::of(&before, &tracks), Sides::of(&self.p, &tracks)];
-        self.auto.report = Some(Report { mode: self.auto.mode, out, sides, mixed: false });
+        // Before and after differ in the mix. The tempo goes back with the whole run.
+        let mut sides = [Sides::of(&before, &tracks), Sides::of(&self.p, &tracks)];
+        sides[0].3 = self.p.bpm;
+        let bpm = before.bpm;
+        if self.p.bpm != self.prev.bpm {
+            // The loop and the playhead stay on the same sound.
+            let old = self.head * self.p.bpm / self.prev.bpm;
+            if self.auto.zone.is_some_and(|z| Some(z.2) == self.zone) {
+                self.auto.zone.as_mut().unwrap().2 = out.part;
+                self.zone = Some(out.part);
+            }
+            self.update_zone();
+            self.head = old;
+            self.seek(old);
+        }
+        self.auto.report = Some(Report { mode: self.auto.mode, out, sides, bpm, mixed: false });
         self.undo.push(before);
         // The shared tracks that were added are part of the result.
         self.auto.names = names(&self.p);
@@ -272,7 +290,9 @@ impl Studio {
         if let Some(run) = &self.auto.run {
             run.job.stop.store(true, Relaxed);
         }
-        if let Some((old, head, own)) = self.auto.zone.take() {
+        if let Some((old, head, own, bpm)) = self.auto.zone.take() {
+            let u = self.p.bpm / bpm;
+            let (old, head) = (old.map(|z| (z.0 * u, z.1 * u)), head * u);
             if self.zone == Some(own) && !self.recording() {
                 self.zone = old;
                 if self.playing() {
@@ -294,6 +314,7 @@ impl Studio {
             self.auto.names = names(&self.p);
             self.auto.wishes.roles.clear();
             self.auto.wishes.skip.clear();
+            self.auto.wishes.bpm = None;
             if self.auto.run.is_none() {
                 self.auto.report = None;
             }
@@ -343,6 +364,7 @@ impl Studio {
                 if !wishes.keep_tune {
                     key_row(ui, &mut wishes.key);
                 }
+                tempo_toggle(ui, &mut wishes.keep_tempo, ac);
             });
         } else {
             wishes.style = wishes.style.min(STYLES.len() - 1);
@@ -352,6 +374,7 @@ impl Studio {
             }
             ui.weak(STYLES[wishes.style].hint);
             ui.add_space(6.);
+            group(ui, "", |ui| tempo_toggle(ui, &mut wishes.keep_tempo, ac));
         }
         if let Some(e) = &self.auto.error {
             ui.colored_label(PAL[7], e);
@@ -418,6 +441,7 @@ impl Studio {
                 ui.add_space(14.);
             }
         });
+        let again = tempo_row(ui, r.out.tempo, r.bpm, now.is_some());
         if let Some(warn) = &r.out.warn {
             // The yellow of the palette is hard to read on a light theme.
             let dark = ui.visuals().dark_mode;
@@ -425,7 +449,11 @@ impl Studio {
         }
         ui.add_space(4.);
         let mut act = None;
-        let tall = (ui.ctx().screen_rect().height() - 290.).clamp(160., 380.);
+        if again.is_some() {
+            self.auto.wishes.bpm = again;
+            act = Some(Act::Again);
+        }
+        let tall = (ui.ctx().screen_rect().height() - 320.).clamp(160., 380.);
         if r.mode == 1 {
             group(ui, "", |ui| {
                 for line in &r.out.lines {
@@ -542,6 +570,48 @@ enum Act {
     Undo,
     Again,
     Skip,
+}
+fn tempo_toggle(ui: &mut Ui, keep: &mut bool, ac: Color32) {
+    let mut on = !*keep;
+    toggle(ui, &mut on, "Tempo of the song from the beat", ac);
+    *keep = !on;
+}
+// Gives the tempo that was chosen instead.
+fn tempo_row(ui: &mut Ui, tempo: Tempo, was: f32, can: bool) -> Option<f32> {
+    let mut out = None;
+    let show = |v: f32| format!("{}", (v * 100.).round() / 100.);
+    ui.horizontal(|ui| {
+        if tempo != Tempo::Off {
+            ui.weak("Tempo");
+        }
+        match tempo {
+            Tempo::Off => {}
+            Tempo::Own => {
+                ui.label(format!("{} bpm, kept for the notes you wrote", show(was)));
+            }
+            Tempo::Unclear => {
+                ui.label(format!("{} bpm, no steady beat was found", show(was)));
+            }
+            Tempo::Found(v) => {
+                ui.label(if (v - was).abs() < 0.005 {
+                    format!("{} bpm, already right", show(v))
+                } else {
+                    format!("{}  {}  {} bpm", show(was), icon::ARROW_RIGHT, show(v))
+                });
+                for (name, v) in [("Half", v / 2.), ("Double", v * 2.)] {
+                    if (40. ..=300.).contains(&v)
+                        && ui
+                            .add_enabled(can, Button::new(name).small())
+                            .on_hover_text(format!("Use {} bpm instead", show(v)))
+                            .clicked()
+                    {
+                        out = Some(v);
+                    }
+                }
+            }
+        }
+    });
+    out
 }
 fn key_row(ui: &mut Ui, key: &mut Option<super::voices::Tonality>) {
     use super::voices::Tonality;

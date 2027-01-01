@@ -27,6 +27,7 @@ mod keys;
 mod legacy;
 mod library;
 mod midi;
+mod online;
 mod knife;
 mod moves;
 mod native;
@@ -909,6 +910,12 @@ impl Studio {
         }
     }
     fn import_at(&mut self, x: PathBuf, at: f32, dst: Option<usize>) {
+        if online::waits(&x) {
+            self.status = "Downloading the sound".into();
+            self.browser.loader.later(x, at, dst);
+            return;
+        }
+        let x = online::settle(&x);
         if x.is_dir() {
             self.prefs.folder = x;
             self.refresh();
@@ -1022,6 +1029,7 @@ impl Studio {
         }
 
         let mut p = self.p.clone();
+        p.bars = self.export_bars();
         render::dry(&mut p, self.dry[0], self.dry[1]);
         if p.tracks
             .iter()

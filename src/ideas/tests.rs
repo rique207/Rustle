@@ -519,6 +519,49 @@ fn the_window_fits_and_works() {
     s.refresh_idea();
     assert_eq!(first, bits(&s.ideas.notes));
 }
+// Opened on a tune, it changes that tune and makes no channel.
+#[test]
+fn opened_on_notes_it_changes_them() {
+    let mut s = studio();
+    s.p = Project::demo();
+    s.prev = s.p.clone();
+    let saved = |p: &Project| bincode::serialize(p).unwrap();
+    let (before, count) = (saved(&s.p), s.p.tracks.len());
+    let i = (0..count).find(|&i| {
+        let t = &s.p.tracks[i];
+        !t.is_audio() && !rhythmic(t) && !t.patterns[0].is_empty()
+    });
+    s.select(i.unwrap());
+    (s.pat, s.tab) = (0, 1);
+    // Left over from the Mixer.
+    s.fx.master = true;
+    let old = s.p.tracks[s.sel].patterns[0].clone();
+    s.open_ideas();
+    assert_eq!(s.idea_target(), Target::Mine);
+    s.refresh_idea();
+    let first = bits(&s.ideas.notes);
+    assert_ne!(first, bits(&old));
+    s.ideas.another();
+    s.refresh_idea();
+    assert_ne!(first, bits(&s.ideas.notes));
+    s.insert_idea();
+    assert_eq!(s.p.tracks.len(), count);
+    assert_eq!(bits(&s.p.tracks[s.sel].patterns[0]), bits(&s.ideas.notes));
+    s.p.validate().unwrap();
+    commit(&mut s);
+    s.undo(false);
+    assert_eq!(saved(&s.p), before);
+    // New ideas keep their own settings.
+    s.open_ideas();
+    let bars = s.ideas.set.bars;
+    s.ideas.aim(Target::New);
+    assert_eq!(s.ideas.set.density, Setup::default().density);
+    s.ideas.set.bars = 2;
+    s.ideas.aim(Target::Mine);
+    assert_eq!(s.ideas.set.bars, bars);
+    s.ideas.aim(Target::New);
+    assert_eq!(s.ideas.set.bars, 2);
+}
 #[test]
 fn listening_leaves_the_project_alone() {
     let mut s = Studio::new(None);
@@ -557,6 +600,52 @@ fn listening_leaves_the_project_alone() {
     assert!(!s.playing() && !s.changed);
 }
 #[test]
+fn feelings_change_the_tune() {
+    let mean = |f: usize, part: Part| {
+        let (mut key, mut vel, mut len, mut count) = (0., 0., 0., 0.);
+        for style in 0..LOOKS.len() {
+            for seed in 1..=12 {
+                let scale = FEELS[f].scale.unwrap_or(0);
+                let set = Setup { part, style, seed, scale, feel: f, key: (seed % 12) as u8, ..Default::default() };
+                let (lo, hi) = set.range();
+                let notes = alone(&set);
+                assert!(!notes.is_empty(), "{set:?}");
+                for n in &notes {
+                    assert!((lo..=hi).contains(&n.key) && n.at < 64. && n.at + n.len <= 64.01, "{set:?} {n:?}");
+                    if matches!(part, Part::Melody | Part::Arp) {
+                        assert!(set.fits(n.key), "{set:?} {n:?}");
+                    }
+                    key += n.key as f32 - set.key as f32;
+                    vel += n.vel;
+                    len += n.len;
+                    count += 1.;
+                }
+                if f > 0 {
+                    assert_ne!(bits(&notes), bits(&alone(&Setup { feel: 0, ..set.clone() })), "{set:?}");
+                }
+            }
+        }
+        [key / count, vel / count, len / count, count]
+    };
+    for f in 0..FEELS.len() {
+        for part in [Part::Melody, Part::Chords, Part::Bass, Part::Arp] {
+            let m = mean(f, part);
+            if part == Part::Melody {
+                println!("{:8} key {:.1} force {:.2} length {:.2} notes {}", FEELS[f].name, m[0], m[1], m[2], m[3]);
+            }
+        }
+    }
+    let [happy, sad, dark] = ["Happy", "Sad", "Dark"].map(|n| mean(FEELS.iter().position(|f| f.name == n).unwrap(), Part::Melody));
+    assert!(happy[0] > sad[0] + 1. && happy[1] > sad[1] && happy[2] < sad[2] && happy[3] > sad[3]);
+    assert!(dark[0] < happy[0] - 2.);
+    // A tune in C major turns into one in C minor.
+    let notes: Vec<Note> = [60, 64, 67, 69].iter().enumerate().map(|(i, k)| Note { len: 2., ..Note::new(i as f32 * 4., *k) }).collect();
+    let own = vary::Own { notes, steps: 16., fixed: false };
+    let set = Setup { key: 0, scale: 1, feel: 2, variation: 0., ..Default::default() };
+    let sad = vary::vary(&own, &set, &Around::default(), [false; 2]);
+    assert_eq!(sad.iter().map(|n| n.key).collect::<Vec<_>>(), [60, 63, 67, 68]);
+}
+#[test]
 fn every_state_of_the_window_fits() {
     use eframe::egui::*;
     let mut s = studio();
@@ -575,9 +664,9 @@ fn every_state_of_the_window_fits() {
             s.pat = 0;
             s.sel = theme.min(p.tracks.len().saturating_sub(1));
             for (part, _) in PARTS {
-                for (k, target) in [Target::New, Target::Here, Target::Spread].into_iter().enumerate() {
+                for (k, target) in [Target::New, Target::Here, Target::Spread, Target::Mine].into_iter().enumerate() {
                     s.open_ideas();
-                    s.ideas.set = Setup { part, bars: [1, 2, 8][k], style: theme % LOOKS.len(), density: k as f32 / 2., variation: 1., human: 1., swing: 1., ..Default::default() };
+                    s.ideas.set = Setup { part, bars: [1, 2, 8, 4][k], style: theme % LOOKS.len(), feel: (theme + k) % FEELS.len(), density: (k as f32 / 2.).min(1.), variation: 1., human: 1., swing: 1., ..Default::default() };
                     s.ideas.target = target;
                     s.ideas.keep = [k == 2; 2];
                     s.ideas.bar = 5000 * (k == 0) as usize;

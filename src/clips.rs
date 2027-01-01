@@ -39,6 +39,7 @@ impl Studio {
         let peak = self.peaks.get(i).copied().unwrap_or(0.);
         let names: Vec<String> =
             self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, t.name)).collect();
+        let off: Vec<bool> = self.p.tracks.iter().map(Track::offstage).collect();
         let t = &mut self.p.tracks[i];
         let clip = self.clip.filter(|j| *j < t.clips.len());
         let heard = clip.filter(|j| source(t, *j).sound == Sound::Sample);
@@ -66,7 +67,7 @@ impl Studio {
                                 .width(230.)
                                 .selected_text(&names[i])
                                 .show_ui(ui, |ui| {
-                                    for (k, name) in names.iter().enumerate() {
+                                    for (k, name) in names.iter().enumerate().filter(|n| !off[n.0]) {
                                         ui.choice(&mut to, k, name.as_str());
                                     }
                                     ui.choice(&mut to, names.len(), "New track");

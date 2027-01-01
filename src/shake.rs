@@ -370,7 +370,7 @@ fn the_mix_of_an_effect_has_automation() {
     }
     let none = Modifiers::NONE;
     let mut item = None;
-    'all: for y in (86..94).step_by(4) {
+    'all: for y in (44..64).step_by(4) {
         for x in (200..236).step_by(6) {
             let p = pos2(x as f32, y as f32);
             frame(&mut s, vec![Event::PointerMoved(p)]);

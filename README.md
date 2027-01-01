@@ -43,7 +43,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 
 | | |
 |---|---|
-| **Instruments** | Flux (synthesizer with ready sounds you can edit), Vault (sampler with 21 instruments, your own samples and SFZ files) |
+| **Instruments** | Flux (synthesizer with ready sounds you can edit), Vault (sampler with 117 instruments and drum kits, your own samples and SFZ files) |
 | **EQ and filter** | Parametric EQ with up to 16 dynamic bands, Tube EQ, Motion Filter |
 | **Dynamics** | Compressor, Opto Leveler, FET Punch, Bus Glue, Multiband, Limiter, Noise Gate, Transient Punch |
 | **Voice** | Voice Tune, De-esser, Vocoder |

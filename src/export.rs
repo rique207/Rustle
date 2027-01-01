@@ -17,6 +17,8 @@ const HINTS: [&str; 11] = [
     "Full quality, archive",
     "Your video with this mix",
 ];
+// Samples per second and bits of each quality.
+pub const LEVELS: [(u32, u16); 4] = [(32000, 16), (44100, 16), (48000, 24), (96000, 24)];
 // Audio kilobits per second for stereo material. Lossless codecs land near 60% of PCM.
 fn rate(format: usize, quality: usize, hz: u32, bits: u16, mono: bool) -> f32 {
     let q = quality.min(3);
@@ -191,6 +193,15 @@ impl Studio {
         }
         self.export &= open;
     }
+    // A song ends with its last clip. With its video, it stays as long as the Playlist.
+    pub fn export_bars(&self) -> usize {
+        let film = self.format == 10 || self.format == 0 && self.video.as_ref().is_some_and(|v| v.mux);
+        if film || self.zone.is_some() {
+            self.p.bars
+        } else {
+            self.p.played_bars()
+        }
+    }
     fn export_options(&mut self, ui: &mut Ui, w: f32, ac: Color32) {
         let video = self.video.is_some() && self.zone.is_none();
         if self.format == 10 && !video {
@@ -198,7 +209,7 @@ impl Studio {
         }
         let seconds = self
             .zone
-            .map_or(self.p.bars as f32 * 240. / self.p.bpm, |(a, b)| {
+            .map_or(self.export_bars() as f32 * 240. / self.p.bpm, |(a, b)| {
                 (b - a) * 15. / self.p.bpm
             });
         let total = seconds
@@ -249,27 +260,12 @@ impl Studio {
         ui.add_space(6.);
         if let Some(q) = segments(ui, &["Low", "Medium", "High", "Best"], self.quality, w, ac) {
             self.quality = q;
-            self.hz = [32000, 44100, 48000, 96000][q];
-            self.bits = [16, 16, 24, 32][q];
         }
-        let pcm = matches!(self.format, 0 | 3 | 7 | 8 | 9);
+        // Nothing here grows past what a song needs: the best is near 70 MB for two minutes.
+        (self.hz, self.bits) = LEVELS[self.quality.min(3)];
         let kbps = rate(self.format, self.quality, self.hz, self.bits, self.mono);
         ui.horizontal(|ui| {
-            ui.weak(if pcm {
-                format!(
-                    "{} kHz   ·   {}",
-                    self.hz as f32 / 1000.,
-                    match (self.format, self.bits) {
-                        (0, 32) => "32-bit float",
-                        (0, 16) => "16-bit",
-                        _ => "24-bit",
-                    }
-                )
-            } else if self.format == 2 {
-                "Variable bitrate   ·   48 kHz".into()
-            } else {
-                format!("{kbps:.0} kbps   ·   48 kHz")
-            });
+            ui.weak(["For a quick listen", "Like a CD", "For streaming and friends", "For mastering and release"][self.quality.min(3)]);
             if self.format != 10 {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mb = kbps * total / 8000.;
@@ -302,28 +298,6 @@ impl Studio {
                 }
             }
         }
-        CollapsingHeader::new("Advanced")
-            .default_open(false)
-            .show(ui, |ui| {
-                if pcm {
-                    ui.horizontal_wrapped(|ui| {
-                        for hz in [32000, 44100, 48000, 88200, 96000, 192000] {
-                            ui.choice(&mut self.hz, hz, format!("{} kHz", hz as f32 / 1000.));
-                        }
-                    });
-                }
-                if self.format == 0 {
-                    ui.horizontal(|ui| {
-                        for (b, label) in [(16, "16-bit"), (24, "24-bit"), (32, "32-bit float")] {
-                            ui.choice(&mut self.bits, b, label);
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.choice(&mut self.mono, false, "Stereo");
-                    ui.choice(&mut self.mono, true, "Mono");
-                });
-            });
         ui.add_space(6.);
         if wide(
             ui,
@@ -492,9 +466,36 @@ impl Studio {
     }
 }
 #[test]
+fn an_export_ends_with_the_music() {
+    let mut p = Project::demo();
+    for t in &mut p.tracks {
+        t.clips.clear();
+    }
+    (p.bpm, p.bars) = (120., 210);
+    assert_eq!(p.played_bars(), 210, "an empty song keeps its length");
+    p.tracks[0].clips = vec![Clip::new(0., 16., 0), Clip::new(2368., 16., 0), Clip::new(3200., 16., 0)];
+    p.tracks[0].clips[2].muted = true;
+    p.tracks[1].clips = vec![Clip::new(3000., 16., 0)];
+    p.tracks[1].mute = true;
+    assert_eq!(p.played_bars(), 149);
+    p.tracks[0].clips[1].len = 17.;
+    assert_eq!(p.played_bars(), 150);
+    // The file is as long as the music and 3 more seconds for the echoes.
+    p.tracks[0].clips.truncate(1);
+    p.bars = p.played_bars();
+    let file = std::env::temp_dir().join(format!("rustle-length-{}.wav", std::process::id()));
+    crate::render::section(&p, &file, 32000, 16, true, false, true, None).unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    let _ = std::fs::remove_file(&file);
+    assert!((320000..321000).contains(&size), "{size}");
+}
+#[test]
 fn size_estimate_matches_pcm() {
     // One second of 48 kHz 24-bit stereo is 288000 bytes.
     assert_eq!(rate(0, 2, 48000, 24, false) * 1000. / 8., 288000.);
     assert_eq!(rate(0, 2, 48000, 24, true) * 1000. / 8., 144000.);
     assert_eq!(clock(125.4), "2:05");
+    // Two minutes in the best quality.
+    let [low, medium, high, best] = LEVELS.map(|(hz, bits)| rate(0, 3, hz, bits, false) * 120. / 8000.);
+    assert!(low < medium && medium < high && high < best && (65. ..72.).contains(&best), "{best}");
 }

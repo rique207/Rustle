@@ -1,8 +1,11 @@
 // Ideas: writes melodies, chords, basses and drums from rules and tables, offline.
 // The same settings and the same number always give the same notes.
 use super::*;
+mod feel;
 mod styles;
 mod window;
+mod vary;
+use feel::{Feel, FEELS};
 use styles::{Lane, Look, LOOKS};
 pub use window::{entry, Panel};
 
@@ -41,6 +44,8 @@ pub struct Setup {
     pub style: usize,
     pub key: u8,
     pub scale: usize,
+    // Index in FEELS.
+    pub feel: usize,
     pub bars: usize,
     pub density: f32,
     pub variation: f32,
@@ -59,6 +64,7 @@ impl Default for Setup {
             style: 0,
             key: 9,
             scale: 1,
+            feel: 0,
             bars: 4,
             density: 0.5,
             variation: 0.4,
@@ -142,6 +148,13 @@ impl Setup {
     pub fn look(&self) -> &'static Look {
         &LOOKS[self.style.min(LOOKS.len() - 1)]
     }
+    pub fn feel(&self) -> &'static Feel {
+        &FEELS[if self.part == Part::Drums { 0 } else { self.feel.min(FEELS.len() - 1) }]
+    }
+    // Density with the feeling in it.
+    fn busy(&self) -> f32 {
+        (self.density + self.feel().density * (1. - (self.density * 2. - 1.).abs())).clamp(0., 1.)
+    }
     // The same number is a different idea in every style.
     fn beat_seed(&self) -> u32 {
         self.rhythm.unwrap_or(self.seed) + self.style as u32 * 10007
@@ -185,7 +198,9 @@ impl Setup {
         let seed = self.note_seed();
         let s = self.parent();
         let minor = s[2] == 3;
-        let list = if minor { l.minor } else { l.major };
+        let f = self.feel();
+        let own = if minor { f.minor } else { f.major };
+        let list = if !own.is_empty() { own } else if minor { l.minor } else { l.major };
         let turns = *choose(list, seed, 11);
         let solid = |d: usize| {
             let t = self.triad(d);
@@ -249,6 +264,26 @@ fn chord_at(chords: &[Chord], step: usize) -> &Chord {
 }
 
 // The notes of an idea, starting at step 0.
+#[cfg(test)]
+pub fn beat_for_tests(k: usize) -> Project {
+    let mut p = Project::blank();
+    for part in [Part::Drums, Part::Bass, Part::Chords, Part::Melody] {
+        let set = Setup { part, style: k % LOOKS.len(), seed: k as u32 + 1, bars: 8, ..Default::default() };
+        let notes = generate(&set, &Around::default());
+        place(&mut p, &set, &notes, Target::New, (0, 0), 0.);
+    }
+    for t in &mut p.tracks {
+        let clips = t.clips.clone();
+        for n in 1..4 {
+            t.clips.extend(clips.iter().cloned().map(|mut c| {
+                c.at += n as f32 * 128.;
+                c
+            }));
+        }
+    }
+    p.bars = 32;
+    p
+}
 pub fn generate(set: &Setup, around: &Around) -> Vec<Note> {
     let chords = set.harmony(around);
     let mut notes = match set.part {
@@ -281,7 +316,7 @@ fn finish(set: &Setup, notes: &mut Vec<Note>) {
             n.len = (stop - n.at).max(0.12);
         }
         let v = unit(seed, 901, i * 16 + slot % 16) - 0.5;
-        n.vel = (n.vel * (1. + v * set.human * 0.35)).clamp(0.08, 1.);
+        n.vel = (n.vel * set.feel().loud * (1. + v * set.human * 0.35)).clamp(0.08, 1.);
     }
     notes.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.key.cmp(&b.key)));
     let mut next = [end; 128];
@@ -315,7 +350,7 @@ fn cell(set: &Setup, letter: u8, seed: u32) -> Vec<usize> {
     let salt = 24 + letter as u32;
     let mut on: Vec<usize> = (0..16)
         .filter(|&s| row[s].is_ascii_digit())
-        .filter(|&s| need(row[s] - b'0', unit(seed, salt, s)) <= set.density)
+        .filter(|&s| need(row[s] - b'0', unit(seed, salt, s)) <= set.busy())
         .collect();
     // Quick notes next to a main one.
     let extra: Vec<usize> = on
@@ -361,8 +396,12 @@ impl Walker<'_> {
         let set = self.set;
         let l = set.look();
         let seed = set.note_seed();
-        let shape = (unit(seed, salt, 500) * 6.) as usize;
-        let reach = 2.2 + 1.6 * set.variation;
+        let f = set.feel();
+        let shape = match f.shapes {
+            [] => (unit(seed, salt, 500) * 6.) as usize,
+            list => *choose(list, seed, salt + 5000),
+        };
+        let reach = (2.2 + 1.6 * set.variation) * f.reach;
         let mut out = vec![];
         for (i, &s) in slots.iter().enumerate() {
             let gap = slots.get(i + 1).map_or(16, |n| *n) - s;
@@ -377,7 +416,7 @@ impl Walker<'_> {
                 4 => (t * std::f32::consts::TAU).sin(),
                 _ => 0.,
             };
-            let goal = self.home + lift + contour * reach;
+            let goal = self.home + lift + f.lift + contour * reach;
             let weights: Vec<f32> = (0..self.pool.len())
                 .map(|c| {
                     let key = self.pool[c];
@@ -390,7 +429,7 @@ impl Walker<'_> {
                     let step = c as i32 - p as i32;
                     let semis = (key as i32 - self.pool[p] as i32).abs();
                     w *= match step.abs() {
-                        0 => l.repeat,
+                        0 => l.repeat * f.repeat,
                         1 => 1.,
                         2 => 0.6,
                         3 => 0.28,
@@ -552,7 +591,7 @@ fn melody(set: &Setup, chords: &[Chord]) -> Vec<Note> {
             let gap = (next - at) as f32;
             let mut n = Note::new(at as f32, key);
             let short = unit(beat, 44, at % 16) < 0.25;
-            n.len = (gap * l.legato * if short { 0.6 } else { 1. }).clamp(0.4, 10.);
+            n.len = (gap * (l.legato * set.feel().legato).min(l.legato.max(1.)) * if short { 0.6 } else { 1. }).clamp(0.4, 10.);
             let phrase = ((at % 32) as f32 / 32. * std::f32::consts::PI).sin();
             n.vel = 0.56 + 0.2 * weight(at) + 0.1 * phrase + 0.06 * (unit(beat, 45, at % 16) - 0.5);
             if l.rolls > 0.8 && gap >= 2. && at % 4 == 2 && unit(beat, 46, at) < (set.variation - 0.5) * 0.4 {
@@ -627,7 +666,7 @@ fn comping(set: &Setup, chords: &[Chord]) -> Vec<Note> {
         let i = s.iter().position(|x| (x + set.key) % 12 == root)?;
         Some((s[(i + up) % 7] + set.key) % 12)
     };
-    let rich = l.color * (0.55 + 0.9 * set.variation);
+    let rich = (l.color + set.feel().color).max(0.) * (0.55 + 0.9 * set.variation);
     let wants = [unit(seed, 71, 0) < rich, unit(seed, 72, 0) < rich - 0.55];
     let mut shapes: Vec<Vec<u8>> = vec![];
     for c in chords {
@@ -655,7 +694,7 @@ fn comping(set: &Setup, chords: &[Chord]) -> Vec<Note> {
         for (s, &d) in row.iter().enumerate() {
             let at = b * 16 + s;
             let start = set.opens(chords, at);
-            if start || d.is_ascii_digit() && need(d - b'0', unit(beat, 76, s)) <= set.density {
+            if start || d.is_ascii_digit() && need(d - b'0', unit(beat, 76, s)) <= set.busy() {
                 hits.push(at);
             }
         }
@@ -719,7 +758,7 @@ fn bass(set: &Setup, chords: &[Chord], heard: &[usize]) -> Vec<Note> {
         };
         // Offbeat basses leave the first beat to the kick.
         let first = start && (l.locked || row[0] == b'9');
-        if first || n.is_some_and(|n| n <= set.density) {
+        if first || n.is_some_and(|n| n <= set.busy()) {
             hits.push((at, unit(seed, 86, at)));
         }
     }
@@ -793,7 +832,7 @@ fn arpeggio(set: &Setup, chords: &[Chord]) -> Vec<Note> {
             k = 0;
         }
         let d = row[s];
-        if !d.is_ascii_digit() || need(d - b'0', unit(beat, 96, s)) > set.density {
+        if !d.is_ascii_digit() || need(d - b'0', unit(beat, 96, s)) > set.busy() {
             continue;
         }
         let c = chord_at(chords, at);
@@ -819,7 +858,7 @@ fn arpeggio(set: &Setup, chords: &[Chord]) -> Vec<Note> {
     let total = set.steps() as f32;
     for i in 0..out.len() {
         let next = out.get(i + 1).map_or(total, |n| n.at);
-        out[i].len = ((next - out[i].at) * (0.35 + 0.6 * l.legato)).min(4.);
+        out[i].len = ((next - out[i].at) * (0.35 + 0.6 * (l.legato * set.feel().legato).min(1.1))).min(4.);
     }
     out
 }
@@ -1185,6 +1224,8 @@ pub enum Target {
     Here,
     // Every drum on the channel that has its sound.
     Spread,
+    // The notes that are there, partly changed.
+    Mine,
 }
 // A native instrument by the name of its preset.
 fn instrument(name: &str) -> Option<crate::host::Insert> {
@@ -1205,7 +1246,7 @@ impl Setup {
             Part::Chords => l.play[1],
             Part::Bass => l.play[2],
             Part::Arp => l.play[3],
-            Part::Drums => ["Studio Kit", "Tape Kit", "Eight Kit"][l.kit],
+            Part::Drums => l.kit,
         }
     }
 }
@@ -1262,6 +1303,11 @@ pub fn place(p: &mut Project, set: &Setup, notes: &[Note], target: Target, (sel,
         Target::Here => {
             let t = p.tracks.get_mut(sel).filter(|t| !t.is_audio())?;
             lay(t, notes, steps, pat, at);
+            vec![sel]
+        }
+        Target::Mine => {
+            let t = p.tracks.get_mut(sel).filter(|t| !t.is_audio())?;
+            *t.patterns.get_mut(pat)? = notes.to_vec();
             vec![sel]
         }
         Target::Spread => {

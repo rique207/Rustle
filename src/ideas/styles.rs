@@ -16,8 +16,8 @@ pub struct Look {
     pub play: [&'static str; 4],
     // Channel volumes that balance those against the drums.
     pub mix: [f32; 4],
-    // Drum kit, counted from the first one.
-    pub kit: usize,
+    // Drum kit, by its name in Vault.
+    pub kit: &'static str,
     pub kick: u8,
     pub melody: &'static [&'static str],
     // How freely a tune repeats notes, and how much of each gap a note fills.
@@ -59,7 +59,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["FM Bell", "Felt Piano", "808 Glow", "Music Box"],
         mix: [0.4, 0.4, 0.45, 0.35],
-        kit: 2,
+        kit: "Trap Kit",
         kick: 36,
         melody: &[
             "9..7..5.8..6..3.", "9.6.7.4.8.5.6.3.", "9...7.5.8...6.4.", "9..7.5..8..6.4..", "9.....7.8.6...5.",
@@ -102,7 +102,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Concert Grand", "String Ensemble", "808 Glow", "Kalimba"],
         mix: [0.75, 0.3, 0.45, 0.35],
-        kit: 2,
+        kit: "Trap Kit",
         kick: 36,
         melody: &[
             "9..8..7...6..5..", "9..7..8.6..5..4.", "9..8.....7..6.5.", "9.....8..7..6...", "9..8..7..6..5.4.",
@@ -145,7 +145,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.15,
         play: ["Bright Pluck", "House Organ", "Rubber Bass", "Kalimba"],
         mix: [1.5, 0.4, 1.5, 0.4],
-        kit: 0,
+        kit: "House Kit",
         kick: 36,
         melody: &[
             "9..8..7...6..5..", "9.6..8....7..5..", "9..7..8.....6.5.", "9.7..8.5..9..6..", "9..8..7.5..8..6.",
@@ -185,7 +185,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.5,
         play: ["Vibraphone", "Tine Piano", "Upright Bass", "Felt Piano"],
         mix: [0.9, 0.45, 1.05, 0.5],
-        kit: 1,
+        kit: "Tape Kit",
         kick: 36,
         melody: &[
             "9...7..5..8...4.", "9.5...7.8...6...", "9.....8...7.5...", "9..6..8.....7.5.", "9.7.....8..6..5.",
@@ -225,7 +225,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.25,
         play: ["Soft Rhodes", "Tine Piano", "Finger Bass", "Nylon Guitar"],
         mix: [1.05, 0.45, 0.8, 0.55],
-        kit: 2,
+        kit: "Eight Kit",
         kick: 36,
         melody: &[
             "9..7.5..8...6.4.", "9.7..5.8..6.....", "9.....7.5.8..6.4", "9...7.8....6.5..", "9.75..8...7..4..",
@@ -265,7 +265,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Concert Grand", "Concert Grand", "Finger Bass", "Steel Guitar"],
         mix: [0.75, 0.3, 0.8, 0.45],
-        kit: 0,
+        kit: "Studio Kit",
         kick: 36,
         melody: &[
             "9.7.8.6.9.7.5...", "9...8.7.6...5.4.", "9..8..7.9..6..5.", "9.6.8.5.7...6...", "9.8.7...8.6.7...",
@@ -301,7 +301,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Flute", "Synth Brass", "808 Glow", "Marimba"],
         mix: [0.9, 0.85, 0.5, 0.55],
-        kit: 2,
+        kit: "Baile Kit",
         kick: 35,
         melody: &[
             "9..8..7...6.5...", "9..8..7.6.5.4...", "9.7.8...9.6.5...", "9..8..7...6..5.4", "9..8..7.8.7.6...",
@@ -349,7 +349,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Bright Pluck", "Glass Keys", "Deep Sub", "Nylon Guitar"],
         mix: [1.5, 0.4, 0.7, 0.55],
-        kit: 0,
+        kit: "Dembow Kit",
         kick: 36,
         melody: &[
             "9..8..7.9..6..5.", "9..7..8...6..5..", "9.6..8..7..6.5..", "9..8..6.7.5...4.", "9..8..7.8...6...",
@@ -389,7 +389,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Muted Pluck", "Synth Brass", "Rubber Bass", "Koto Drops"],
         mix: [1.5, 0.95, 1.5, 0.45],
-        kit: 0,
+        kit: "Techno Kit",
         kick: 36,
         melody: &[
             "9..7..5..8..4.6.", "9.5.7.4.8.6.3.7.", "9..6..8.5..7..4.", "9..6.8..5.9..4.7", "9.....8..7....5.",
@@ -425,7 +425,7 @@ pub static LOOKS: [Look; 10] = [
         swing: 0.,
         play: ["Neon Lead", "Tape Strings", "Rubber Bass", "Bright Pluck"],
         mix: [0.85, 0.55, 1.5, 1.1],
-        kit: 0,
+        kit: "Studio Kit",
         kick: 36,
         melody: &[
             "9...8...7...6...", "9.....8.7...5.6.", "9...7.8.9...6.5.", "9.....7.....8.5.", "9..8....7.6.8...",

@@ -7,7 +7,7 @@ use egui::*;
 use egui_phosphor::regular as icon;
 
 // Everything that decides what is heard. A difference means the engine needs a new copy.
-type Cue = (Setup, Around, Target, (usize, usize), f32, [bool; 2]);
+type Cue = (Setup, Around, Target, (usize, usize), f32, [bool; 4]);
 pub struct Panel {
     pub open: bool,
     pub set: Setup,
@@ -26,6 +26,8 @@ pub struct Panel {
     cue: Option<Cue>,
     around: Around,
     pub notes: Vec<Note>,
+    // The settings of the other way of working: new ideas, or changes to own notes.
+    spare: Setup,
 }
 impl Default for Panel {
     fn default() -> Self {
@@ -44,6 +46,7 @@ impl Default for Panel {
             cue: None,
             around: Default::default(),
             notes: vec![],
+            spare: Setup { variation: 0.35, ..Default::default() },
         }
     }
 }
@@ -61,6 +64,15 @@ impl Panel {
         self.set.seed = self.set.seed % 9999 + 1;
         self.set.rhythm = self.keep[0].then_some(beat);
         self.set.notes = self.keep[1].then_some(notes);
+    }
+    pub fn aim(&mut self, target: Target) {
+        if (self.target == Target::Mine) != (target == Target::Mine) {
+            let key = (self.set.key, self.set.scale);
+            std::mem::swap(&mut self.set, &mut self.spare);
+            (self.set.key, self.set.scale) = key;
+            self.past.clear();
+        }
+        self.target = target;
     }
     pub fn back(&mut self) {
         if let Some(s) = self.past.pop() {
@@ -134,8 +146,10 @@ fn preview(ui: &mut Ui, set: &Setup, notes: &[Note], chords: &[Chord], now: Opti
         let pad = (count - if drums { rows.len() } else { (hi - lo) as usize + 1 }) as f32 * cell / 2.;
         let y = |key: u8| grid.bottom() - pad - (row(key) as f32 + 1.) * cell;
         if drums {
+            use crate::native::shelf::{PADS, SHELF};
+            let names = SHELF.iter().find(|m| m.name == set.voice()).map_or(PADS, |m| m.pads());
             for &k in &rows {
-                let name = crate::native::shelf::PADS.iter().rev().find(|p| p.0 <= k).map_or("", |p| p.1);
+                let name = names.iter().rev().find(|p| p.0 <= k).map_or("", |p| p.1);
                 p.text(pos2(r.left() + 10., y(k) + cell / 2.), Align2::LEFT_CENTER, name, small.clone(), muted);
             }
         } else {
@@ -174,6 +188,7 @@ impl Studio {
         let t = self.p.tracks.get(self.sel).filter(|t| !self.fx.master && !t.is_audio());
         let blank = t.filter(|t| t.patterns.get(self.pat).is_none_or(|p| p.is_empty()));
         let (drums, empty) = (t.is_some_and(kit), blank.is_some());
+        let mine = self.idea_has_notes();
         let quiet = self.p.swing == 0.;
         let key = find_key(&self.p);
         let s = &mut self.ideas;
@@ -184,15 +199,30 @@ impl Studio {
             // Everyone starts somewhere else. From here on the numbers count up.
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             s.set.seed = now.map_or(1, |t| (t.as_millis() % 9999) as u32 + 1);
+            s.spare.seed = s.set.seed;
             s.set.swing = if quiet { s.set.look().swing } else { 0. };
         }
         if let Some((key, scale)) = key.filter(|_| !s.tuned) {
             (s.set.key, s.set.scale) = (key, scale);
         }
-        if drums && s.set.part != Part::Drums {
+        s.aim(if mine {
+            Target::Mine
+        } else if empty {
+            Target::Here
+        } else {
+            Target::New
+        });
+        if drums && s.set.part != Part::Drums && !mine {
             s.set.part = Part::Drums;
         }
-        s.target = if empty { Target::Here } else { Target::New };
+    }
+    // The open pattern has notes to change. The master can still be chosen in the Mixer
+    // while the Piano Roll is open.
+    fn idea_has_notes(&self) -> bool {
+        (self.tab < 2 || !self.fx.master)
+            && self.p.tracks.get(self.sel).is_some_and(|t| {
+                !t.is_audio() && t.patterns.get(self.pat).is_some_and(|p| !p.is_empty())
+            })
     }
     // The open channel can take this part.
     fn idea_fits_here(&self) -> bool {
@@ -202,8 +232,11 @@ impl Studio {
             !self.fx.master && !t.is_audio() && if drums { kit(t) || foreign } else { !kit(t) && drum(t).is_none() }
         })
     }
-    fn idea_target(&self) -> Target {
+    pub(super) fn idea_target(&self) -> Target {
         match self.ideas.target {
+            Target::Mine if self.idea_has_notes() => Target::Mine,
+            // Its notes are gone, so there is only room for new ones.
+            Target::Mine => Target::Here,
             Target::Here if self.idea_fits_here() => Target::Here,
             Target::Spread if self.ideas.set.part == Part::Drums && self.p.tracks.iter().any(|t| drum(t).is_some()) => Target::Spread,
             _ => Target::New,
@@ -218,7 +251,8 @@ impl Studio {
                 let pat = if self.tab == 0 || self.pattern_mode { self.pat } else { 0 };
                 ((self.sel, pat), bar)
             }
-            Target::Here => {
+            Target::Here | Target::Mine if self.sel >= self.p.tracks.len() => ((self.sel, self.pat), bar),
+            Target::Here | Target::Mine => {
                 let t = &self.p.tracks[self.sel];
                 let own = self.clip.and_then(|j| t.clips.get(j)).filter(|c| c.pat == self.pat).map(|c| c.at);
                 ((self.sel, self.pat), own.or(first(t)).unwrap_or(bar))
@@ -257,7 +291,7 @@ impl Studio {
             self.sync = !a.sync(&p);
         }
     }
-    pub(super) fn hear_idea(&mut self, on: bool) {
+    pub fn hear_idea(&mut self, on: bool) {
         if on == self.ideas.listening() || self.a.is_none() {
             return;
         }
@@ -293,10 +327,24 @@ impl Studio {
         let target = self.idea_target();
         let skip = (target == Target::Here).then_some(sel);
         let view = if self.pattern_mode { View::Pattern(pat) } else { View::Song(at) };
+        let own = self.p.tracks.get(sel).filter(|_| target == Target::Mine).map(|t| {
+            let notes = t.patterns[pat].clone();
+            let end = notes.iter().map(|n| n.at + n.len).fold(t.size, f32::max);
+            vary::Own { notes, steps: end, fixed: rhythmic(t) }
+        });
         let s = &mut self.ideas;
+        if let Some(own) = &own {
+            s.set.bars = ((own.steps / 16.).ceil() as usize).clamp(1, 256);
+            s.set.part = if own.fixed { Part::Drums } else { Part::Melody };
+        }
         s.around = around(&self.p, view, s.set.steps(), skip);
-        let own = Around::default();
-        s.notes = generate(&s.set, if s.follow { &s.around } else { &own });
+        let none = Around::default();
+        let around = if s.follow { &s.around } else { &none };
+        s.notes = match &own {
+            Some(own) => vary::vary(own, &s.set, around, s.keep),
+            None => generate(&s.set, around),
+        };
+
     }
     // One change to the project, so a single undo takes it back.
     pub fn insert_idea(&mut self) {
@@ -317,7 +365,10 @@ impl Studio {
         self.changed = true;
         self.ideas.tuned = true;
         let name = PARTS.iter().find(|p| p.0 == self.ideas.set.part).unwrap().1;
-        self.status = format!("{name} inserted");
+        self.status = match target {
+            Target::Mine => "Notes changed".into(),
+            _ => format!("{name} inserted"),
+        };
     }
     pub fn ideas_window(&mut self, ctx: &Context) {
         if self.ideas.listening() && (!self.playing() || self.recording()) {
@@ -335,7 +386,8 @@ impl Studio {
         let look = self.ideas.set.look();
         let ratio = self.p.bpm / look.bpm as f32;
         let near = |r: f32| (0.86..1.16).contains(&r);
-        let note = if near(ratio) || near(ratio * 2.) || near(ratio / 2.) {
+        let mine = self.idea_target() == Target::Mine;
+        let note = if mine || near(ratio) || near(ratio * 2.) || near(ratio / 2.) {
             String::new()
         } else {
             format!("{} is usually near {} bpm", look.name, look.bpm)
@@ -343,6 +395,7 @@ impl Studio {
         let target = self.idea_target();
         let ((sel, pat), at) = self.idea_spot();
         let here = self.idea_fits_here();
+        let own = self.idea_has_notes();
         let spread = self.p.tracks.iter().any(|t| drum(t).is_some());
         let place = self.p.tracks.get(sel).map(|t| {
             let full = t.patterns.get(pat).is_some_and(|p| !p.is_empty());
@@ -359,20 +412,26 @@ impl Studio {
         let (mut hear, mut insert, mut again) = (None, false, false);
         let s = &mut self.ideas;
         Sheet::new("ideas", icon::DICE_FIVE, "Ideas").note(note).width(w).show(ctx, ac, &mut open, |ui| {
-            let names = PARTS.map(|p| p.1);
-            let on = PARTS.iter().position(|p| p.0 == s.set.part).unwrap();
-            if let Some(i) = segments(ui, &names, on, w, ac) {
-                s.set.part = PARTS[i].0;
+            if mine {
+                ui.label("Keeps your tune and changes a part of it, in the same channel.");
+            } else {
+                let names = PARTS.map(|p| p.1);
+                let on = PARTS.iter().position(|p| p.0 == s.set.part).unwrap();
+                if let Some(i) = segments(ui, &names, on, w, ac) {
+                    s.set.part = PARTS[i].0;
+                }
             }
             let drums = s.set.part == Part::Drums;
             ui.add_space(4.);
             ui.horizontal(|ui| {
                 let old = s.set.style;
-                ComboBox::from_id_salt("idea-style").width(112.).selected_text(look.name).show_ui(ui, |ui| {
-                    for (i, l) in LOOKS.iter().enumerate() {
-                        ui.choice(&mut s.set.style, i, l.name);
-                    }
-                });
+                if !mine {
+                    ComboBox::from_id_salt("idea-style").width(112.).selected_text(look.name).show_ui(ui, |ui| {
+                        for (i, l) in LOOKS.iter().enumerate() {
+                            ui.choice(&mut s.set.style, i, l.name);
+                        }
+                    });
+                }
                 if s.set.style != old && quiet {
                     s.set.swing = s.set.look().swing;
                 }
@@ -396,6 +455,9 @@ impl Studio {
                         });
                     s.tuned |= old != (s.set.key, s.set.scale);
                 }
+                if mine {
+                    return;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let on = [1, 2, 4, 8].iter().position(|b| *b == s.set.bars).unwrap_or(2);
                     if let Some(i) = segments(ui, &["1 bar", "2 bars", "4 bars", "8 bars"], on, 224., ac) {
@@ -403,25 +465,49 @@ impl Studio {
                     }
                 });
             });
+            if !drums {
+                ui.add_space(3.);
+                let names = FEELS.each_ref().map(|f| f.name);
+                if let Some(i) = segments(ui, &names, s.set.feel, w, ac) {
+                    s.set.feel = i;
+                    // A song that already has chords keeps its scale. Own notes move to the new one.
+                    let bound = !mine && s.follow && !s.around.chords.is_empty();
+                    if let Some(scale) = FEELS[i].scale.filter(|_| !bound) {
+                        s.set.scale = scale;
+                        s.tuned = true;
+                    }
+                }
+                ui.weak(format!("Feeling: {}", FEELS[s.set.feel].hint));
+            }
             ui.add_space(3.);
             let none = Around::default();
-            let chords = s.set.harmony(if s.follow { &s.around } else { &none });
-            let tall = (ctx.screen_rect().height() - 420.).clamp(110., 170.);
+            let chords = if mine { s.around.chords.clone() } else { s.set.harmony(if s.follow { &s.around } else { &none }) };
+            let tall = (ctx.screen_rect().height() - if drums { 420. } else { 470. }).clamp(110., 170.);
             preview(ui, &s.set, &s.notes, &chords, now, w, tall);
             ui.add_space(3.);
             let half = (w - 19.) / 2.;
             ui.horizontal(|ui| {
                 slide(ui, "Density", "How many notes", &mut s.set.density, half);
                 ui.add_space(14.);
-                slide(ui, "Variation", "How far it moves away from the plain pattern", &mut s.set.variation, half);
+                let (name, hint) = if mine {
+                    ("Change", "How much of your tune changes")
+                } else {
+                    ("Variation", "How far it moves away from the plain pattern")
+                };
+                slide(ui, name, hint, &mut s.set.variation, half);
             });
             ui.horizontal(|ui| {
+                if mine {
+                    return;
+                }
                 slide(ui, "Swing", "Delays every second sixteenth", &mut s.set.swing, half);
                 ui.add_space(14.);
                 slide(ui, "Humanize", "Small differences in timing and force", &mut s.set.human, half);
             });
             ui.horizontal(|ui| {
-                let labels = if drums {
+                let labels = if mine {
+                    [("Keep rhythm", "Changes only which notes play"), ("Keep notes", "Changes only when they play")]
+                } else if drums {
                     [("Keep kick and snare", "Another changes only hats, percussion and fills"),
                      ("Keep hats and fills", "Another changes only the kick and the snare")]
                 } else {
@@ -432,12 +518,12 @@ impl Studio {
                     toggle(ui, on, label, ac).on_hover_text(hint);
                 }
                 let found = if s.set.part == Part::Bass { s.around.chords.len() + s.around.kicks.len() } else { s.around.chords.len() };
-                if !drums && found > 0 {
+                if !drums && !mine && found > 0 {
                     toggle(ui, &mut s.follow, "Follow the song", ac).on_hover_text(
                         "Use the chords that already play in these bars. A bass follows the kick as well",
                     );
                 }
-                if !drums {
+                if !drums && !mine {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add(DragValue::new(&mut s.set.octave).range(-2..=2).speed(0.03).custom_formatter(|v, _| if v == 0. { "0".into() } else { format!("{v:+.0}") }))
                             .on_hover_text("Octaves up or down");
@@ -448,8 +534,11 @@ impl Studio {
             ui.add_space(2.);
             ui.horizontal(|ui| {
                 let mut list = vec![(Target::New, "New channel")];
-                if here {
-                    list.push((Target::Here, "This pattern"));
+                if own {
+                    list.insert(0, (Target::Mine, "My notes"));
+                }
+                if here || mine {
+                    list.push((Target::Here, if own { "Replace them" } else { "This pattern" }));
                 }
                 if drums && spread {
                     list.push((Target::Spread, "Drum channels"));
@@ -457,7 +546,7 @@ impl Studio {
                 let on = list.iter().position(|t| t.0 == target).unwrap_or(0);
                 let names: Vec<&str> = list.iter().map(|t| t.1).collect();
                 if let Some(i) = segments(ui, &names, on, 112. * names.len() as f32, ac) {
-                    s.target = list[i].0;
+                    s.aim(list[i].0);
                 }
                 ui.add_space(4.);
                 match target {
@@ -468,6 +557,10 @@ impl Studio {
                         let mut bar = (s.bar + 1).min(last);
                         ui.add(DragValue::new(&mut bar).range(1..=last).speed(0.05));
                         s.bar = bar - 1;
+                    }
+                    Target::Mine => {
+                        let name = place.clone().unwrap_or_default().0;
+                        ui.add(Label::new(RichText::new(format!("Changes pattern {} of {name}", pat + 1)).weak()).truncate());
                     }
                     Target::Here => {
                         let (name, full) = place.clone().unwrap_or_default();
@@ -493,7 +586,7 @@ impl Studio {
                 }
                 toggle(ui, &mut s.with_song, "With the song", ac).on_hover_text("Off plays the idea alone");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    insert = button(ui, "  Insert  ", true, ac).clicked();
+                    insert = button(ui, if mine { "  Apply  " } else { "  Insert  " }, true, ac).clicked();
                     ui.add_space(4.);
                     let both = s.keep == [true; 2];
                     if ui
@@ -540,7 +633,7 @@ impl Studio {
         if self.ideas.listening() {
             let ((sel, pat), at) = self.idea_spot();
             let s = &self.ideas;
-            let cue = (s.set.clone(), s.around.clone(), self.idea_target(), (sel, pat), at, [s.follow, s.with_song]);
+            let cue = (s.set.clone(), s.around.clone(), self.idea_target(), (sel, pat), at, [s.follow, s.with_song, mine && s.keep[0], mine && s.keep[1]]);
             let ready = s.cue.as_ref() == Some(&cue);
             // Not on every step of a slider that is being dragged.
             if !ready && !ctx.input(|i| i.pointer.any_down()) {
@@ -564,6 +657,6 @@ pub fn entry(ui: &mut Ui, ac: Color32) -> bool {
     let text = format!("{}  {}", icon::MUSIC_NOTES_PLUS, if wide { "Melody ideas" } else { "Ideas" });
     ui.add(Button::new(RichText::new(text).size(13.).color(ac)).stroke((1., ac.gamma_multiply(0.6))))
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Writes melodies, chords, bass and drums for you to choose from")
+        .on_hover_text("Writes melodies, chords, bass and drums, or changes the notes that are already here")
         .clicked()
 }

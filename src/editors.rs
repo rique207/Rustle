@@ -99,6 +99,7 @@ pub fn playhead(p: &Painter, x: f32, r: Rect, c: Color32) {
 pub fn snap(v: f32, g: f32) -> f32 {
     (v / g).round() * g
 }
+#[derive(Clone, Copy)]
 pub(crate) enum TrackCommand {
     Rename,
     Duplicate,
@@ -109,8 +110,11 @@ pub(crate) enum TrackCommand {
     Up,
     Down,
     Delete,
+    // Shown in the Playlist, or only in the Mixer.
+    Stage(bool),
 }
-pub(crate) fn track_menu(head: &Response, recording: bool) -> Option<TrackCommand> {
+// `stage` is set for a track without content: whether the Playlist shows it.
+pub(crate) fn track_menu(head: &Response, recording: bool, stage: Option<bool>) -> Option<TrackCommand> {
     use TrackCommand::*;
     let mut result = None;
     head.context_menu(|ui| {
@@ -138,6 +142,14 @@ pub(crate) fn track_menu(head: &Response, recording: bool) -> Option<TrackComman
             {
                 result = Some(cmd);
                 ui.close_menu();
+            }
+            if let (Down, Some(on)) = (cmd, stage) {
+                let name = if on { "Only in the Mixer" } else { "Show in Playlist" };
+                let hint = "For a bus or a reverb track, where no clips go";
+                if ui.add_enabled(!recording, Button::new(name)).on_hover_text(hint).clicked() {
+                    result = Some(Stage(!on));
+                    ui.close_menu();
+                }
             }
         }
     });
@@ -179,8 +191,23 @@ impl Studio {
             LoadPreset => self.browse_preset(i),
             Up => self.reorder(i, -1),
             Down => self.reorder(i, 1),
+            Stage(on) => {
+                self.p.tracks[i].bus = Some(!on);
+                self.changed = true;
+                self.status = if on { "Shown in the Playlist" } else { "Only in the Mixer now" }.into();
+            }
             Delete => self.delete_track(),
         }
+    }
+    // From the Mixer. It gets no row in the Playlist.
+    pub fn bus_track(&mut self) {
+        let mut t = Track::new(Sound::Keys, self.p.tracks.len());
+        let n = self.p.tracks.iter().filter(|t| t.bus == Some(true)).count() + 1;
+        t.name = format!("Bus {n}");
+        t.level = 1.;
+        t.clips.clear();
+        t.bus = Some(true);
+        self.push(t);
     }
     pub fn empty_track(&mut self) {
         let mut t = Track::new(Sound::Keys, self.p.tracks.len());
@@ -413,6 +440,14 @@ impl Studio {
                     owners.push(i);
                     keys.push((key, rows.len() - 1));
                 }
+            }
+        }
+        // The automation of a track that is only in the Mixer.
+        for i in (0..n).filter(|&i| self.p.tracks[i].offstage()) {
+            for key in self.p.automation(i) {
+                rows.push(crate::automation::ROW + keys.len());
+                owners.push(usize::MAX);
+                keys.push((key, rows.len() - 1));
             }
         }
         for key in self.p.automation(usize::MAX) {
@@ -1030,7 +1065,7 @@ impl Studio {
                     format!("Pan  {:+.0}%", 100. * t.pan)
                 });
             }
-            if let Some(cmd) = track_menu(&head, self.recording()) {
+            if let Some(cmd) = track_menu(&head, self.recording(), self.p.stage(i)) {
                 action = Some((i, cmd))
             }
         }
@@ -1241,7 +1276,10 @@ impl Studio {
                     Some(j) => self.p.spot(from, j, (line - visual[j]).min(0.99)),
                     None => (0..n)
                         .rev()
-                        .find(|&j| self.p.tracks[j].routing.parent.is_none() && j != from)
+                        .find(|&j| {
+                            let t = &self.p.tracks[j];
+                            t.routing.parent.is_none() && j != from && !t.offstage()
+                        })
                         .map(Spot::After),
                 };
                 if let Some(spot) = spot {
@@ -1358,6 +1396,19 @@ impl Studio {
                 if tab_button.clicked() {
                     self.nav.piano = i == 1;
                     self.tab = i
+                }
+            }
+            if self.tab == 2 {
+                ui.separator();
+                for (mode, glyph, name, hint) in [
+                    (0, egui_phosphor::regular::FADERS, "Auto Mix", "Mixes the whole song for you: levels, tone, voices and space"),
+                    (1, egui_phosphor::regular::GAUGE, "Auto Master", "Makes the whole song loud and balanced, ready to post"),
+                ] {
+                    let text = RichText::new(format!("{glyph}  {name}")).size(13.).color(ac);
+                    let button = Button::new(text).stroke((1., ac.gamma_multiply(0.6))).min_size(vec2(108., 28.));
+                    if ui.add_enabled(!none, button).on_hover_text(hint).clicked() {
+                        self.open_auto(mode);
+                    }
                 }
             }
             if self.tab >= 2 || none {

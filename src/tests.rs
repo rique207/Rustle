@@ -1373,3 +1373,28 @@ fn perf_song() {
         println!("{:14} {all:5.1}%  worst {worst:5.2} ms  {inst}  {names:?}", t.name);
     }
 }
+#[test]
+fn closing_a_project_returns_to_the_start_page() {
+    let dir = std::env::temp_dir().join(format!("rustle-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Song.rustle");
+    let mut s = super::Studio::new(None);
+    s.landing = false;
+    s.p = Project::demo();
+    s.prev = s.p.clone();
+    s.path = Some(path.clone());
+    let count = s.p.tracks.len();
+    (s.dirty, s.changed) = (true, true);
+    s.close_project();
+    assert!(s.landing && !s.dirty && !s.changed && s.path.is_none());
+    assert!(s.undo.is_empty() && s.p.tracks.len() != count);
+    // The work was saved and is on the list of recent projects.
+    assert_eq!(s.prefs.recent[0], path);
+    assert_eq!(Project::load(&path).unwrap().tracks.len(), count);
+    // A demo song goes away without a question.
+    s.landing = false;
+    (s.demo, s.dirty) = (true, true);
+    s.close_project();
+    assert!(s.landing && s.path.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

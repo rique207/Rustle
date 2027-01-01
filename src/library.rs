@@ -1,4 +1,6 @@
 use super::*;
+use crate::online::{self, Item};
+use crate::project::Frame;
 use crate::ui::StudioButton as _;
 use egui::*;
 use std::os::windows::process::CommandExt;
@@ -7,7 +9,7 @@ use symphonia::core::{
     audio::SampleBuffer,
     codecs::{DecoderOptions, CODEC_TYPE_NULL},
     formats::FormatOptions,
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
     meta::MetadataOptions,
     probe::Hint,
 };
@@ -18,12 +20,21 @@ pub fn decode(path: &Path, bpm: f32, at: f32) -> Result<Track> {
     {
         return wav(path, bpm, at);
     }
-    let input = MediaSourceStream::new(
-        Box::new(fs::File::open(path).map_err(err)?),
-        Default::default(),
-    );
+    let path = &online::wait(path);
+    let input = Box::new(fs::File::open(path).map_err(err)?);
+    let (frames, rate) = read(input, path.extension().and_then(|x| x.to_str()), false)?;
+    let name = online::title(path)
+        .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into());
+    Ok(Track::sample(name, frames, rate, bpm, at))
+}
+// An MP3 in memory. One that is still arriving ends where its data ends.
+pub fn decode_bytes(data: Vec<u8>, early: bool) -> Result<(Vec<Frame>, u32)> {
+    read(Box::new(std::io::Cursor::new(data)), Some("mp3"), early)
+}
+fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(Vec<Frame>, u32)> {
+    let input = MediaSourceStream::new(input, Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
+    if let Some(ext) = ext {
         hint.with_extension(ext);
     }
     let mut reader = symphonia::default::get_probe()
@@ -54,12 +65,17 @@ pub fn decode(path: &Path, bpm: f32, at: f32) -> Result<Track> {
             {
                 break
             }
+            Err(_) if early && !frames.is_empty() => break,
             Err(e) => return Err(err(e)),
         };
         if packet.track_id() != id {
             continue;
         }
-        let buf = decoder.decode(&packet).map_err(err)?;
+        let buf = match decoder.decode(&packet) {
+            Ok(b) => b,
+            Err(_) if early && !frames.is_empty() => break,
+            Err(e) => return Err(err(e)),
+        };
         let spec = *buf.spec();
         rate = spec.rate;
         let channels = spec.channels.count();
@@ -75,48 +91,25 @@ pub fn decode(path: &Path, bpm: f32, at: f32) -> Result<Track> {
     if frames.is_empty() || frames.iter().flatten().any(|v| !v.is_finite()) {
         return Err("Invalid audio".into());
     }
-    Ok(Track::sample(
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
-        frames,
-        rate,
-        bpm,
-        at,
-    ))
+    Ok((frames, rate))
 }
 #[derive(Default)]
 pub struct Browser {
     online: bool,
     featured: bool,
-    selected: Option<PathBuf>,
+    pub selected: Option<PathBuf>,
+    pub loader: online::Loader,
     items: Vec<Item>,
     term: String,
     next: Option<usize>,
     retry: bool,
     request: Option<Receiver<Result<Reply>>>,
-    message: String,
+    pub message: String,
     // File type filter: all, audio, MIDI or projects.
     show: usize,
 }
-#[derive(Clone, serde::Deserialize)]
-struct Item {
-    id: String,
-    title: String,
-    url: String,
-    creator: Option<String>,
-    license: String,
-    foreign_landing_url: String,
-}
-impl Item {
-    fn path(&self) -> PathBuf {
-        home().join("Openverse").join(format!("{}.mp3", self.id))
-    }
-}
 enum Reply {
     List(Vec<Item>, Option<usize>),
-    Sound(PathBuf, String),
 }
 fn get(url: &str, q: Option<&str>) -> Result<Vec<u8>> {
     let mut c = std::process::Command::new(
@@ -152,27 +145,12 @@ fn search(query: &str, page: usize) -> Result<Reply> {
         .ok_or("Invalid response")?
         .iter()
         .filter_map(|x| serde_json::from_value::<Item>(x.clone()).ok())
-        .filter(|x| {
-            x.license == "cc0"
-                && x.url.starts_with("https://cdn.freesound.org/previews/")
-                && x.url.ends_with(".mp3")
-                && x.id.len() == 36
-                && x.id.bytes().all(|v| v == b'-' || v.is_ascii_hexdigit())
-        })
+        .filter(Item::good)
         .collect();
     Ok(Reply::List(
         items,
         (page < obj["page_count"].as_u64().unwrap_or_default() as usize).then_some(page + 1),
     ))
-}
-fn preview(item: Item) -> Result<Reply> {
-    let path = item.path();
-    fs::create_dir_all(path.parent().unwrap()).map_err(err)?;
-    if !path.exists() {
-        let bytes = get(&item.url, None)?;
-        fs::write(&path, bytes).map_err(err)?;
-    }
-    Ok(Reply::Sound(path, item.title))
 }
 impl Browser {
     fn run(&mut self, job: impl FnOnce() -> Result<Reply> + Send + 'static) {
@@ -302,6 +280,10 @@ impl Studio {
                 let query = terms[seed % terms.len()].to_owned();
                 self.browser.term = query.clone();
                 self.browser.featured = true;
+                std::thread::spawn(online::tidy);
+                self.browser.items = online::remembered();
+                let here = self.browser.items.clone();
+                self.browser.loader.ahead(&here);
                 self.browser.run(move || search(&query, 1));
             }
             if self.browser.featured {
@@ -312,22 +294,17 @@ impl Studio {
                     Ok(Ok(Reply::List(v, next))) => {
                         self.browser.next = next;
                         self.browser.retry = false;
+                        self.browser.loader.ahead(&v);
+                        if self.browser.featured {
+                            let last = v.clone();
+                            std::thread::spawn(move || online::remember(&last));
+                        }
                         for item in v {
                             if !self.browser.items.iter().any(|i| i.id == item.id) {
                                 self.browser.items.push(item);
                             }
                         }
                         self.browser.message = format!("{} CC0 previews", self.browser.items.len());
-                    }
-                    Ok(Ok(Reply::Sound(path, title))) => {
-                        self.browser.selected = Some(path.clone());
-                        match decode(&path, self.p.bpm, 0.) {
-                            Ok(mut t) => {
-                                t.name = title;
-                                self.audition(t)
-                            }
-                            Err(e) => self.browser.message = e,
-                        }
                     }
                     Ok(Err(e)) => {
                         self.browser.retry = true;
@@ -346,6 +323,8 @@ impl Studio {
                 self.browser.request = None;
                 self.browser.featured = false;
                 self.browser.items.clear();
+                // The old list no longer takes the connection.
+                self.browser.loader.stop();
                 self.browser.term = q.clone();
                 self.browser.next = Some(1);
                 self.browser.run(move || search(&q, 1));
@@ -360,7 +339,7 @@ impl Studio {
                 }
             });
 
-            if self.browser.request.is_some() {
+            if self.browser.request.is_some() && self.browser.items.is_empty() {
                 ui.spinner();
             }
             if !self.browser.message.ends_with("CC0 previews") {
@@ -395,7 +374,9 @@ impl Studio {
                     });
                 }
                 if let Some(item) = play {
-                    self.browser.run(move || preview(item));
+                    self.browser.message.clear();
+                    self.browser.selected = Some(item.path());
+                    self.browser.loader.play(item);
                 }
                 if let Some(page) = self.browser.next {
                     if self.browser.request.is_none() {
@@ -704,15 +685,17 @@ pub fn reveal(path: &Path) {
     let _ = c.spawn();
 }
 
+#[cfg(test)]
+pub fn found(word: &str) -> Vec<Item> {
+    match search(word, 1).unwrap() {
+        Reply::List(rows, _) => rows,
+    }
+}
 #[test]
 #[ignore = "Live metadata only"]
 fn openverse_search() {
-    let Reply::List(rows, next) = search("rain", 1).unwrap() else {
-        panic!()
-    };
+    let Reply::List(rows, next) = search("rain", 1).unwrap();
     assert!(!rows.is_empty());
-    let Reply::List(other, _) = search("rain", next.unwrap()).unwrap() else {
-        panic!()
-    };
+    let Reply::List(other, _) = search("rain", next.unwrap()).unwrap();
     assert!(other.iter().any(|a| !rows.iter().any(|b| a.id == b.id)));
 }

@@ -162,6 +162,58 @@ impl Studio {
         self.changed = true;
         self.status = "Track and clips deleted  ·  Ctrl Z to undo".into()
     }
+    // Leaves the project and returns to the start page.
+    pub fn close_project(&mut self) {
+        let busy = if self.recording() {
+            Some("Finish the recording first")
+        } else if self.job.is_some() {
+            Some("Finish the export first")
+        } else {
+            None
+        };
+        if let Some(text) = busy {
+            self.notice = Some(text.into());
+            return;
+        }
+        self.finish_write();
+        if self.fx.window.is_some() && self.p.capture_changes().unwrap_or(true) {
+            self.dirty = true;
+        }
+        if (self.dirty || self.changed) && !self.demo {
+            use rfd::MessageDialogResult::*;
+            let answer = if cfg!(test) {
+                Yes
+            } else {
+                rfd::MessageDialog::new()
+                    .set_title("Rustle")
+                    .set_description(format!("Save the changes to \"{}\" before closing it?", self.p.title))
+                    .set_buttons(rfd::MessageButtons::YesNoCancel)
+                    .show()
+            };
+            let leave = match answer {
+                Yes => self.save(false),
+                No => true,
+                _ => false,
+            };
+            if !leave {
+                return;
+            }
+        }
+        self.leave_project();
+    }
+    fn leave_project(&mut self) {
+        self.hear_idea(false);
+        if self.notes.changed.is_some() {
+            self.write_notes();
+        }
+        // Nothing is left to ask about.
+        (self.dirty, self.changed, self.fx.window) = (false, false, None);
+        self.replace(Project::blank(), None);
+        (self.dirty, self.landing) = (false, true);
+        self.arrive = None;
+        (self.plugins, self.export, self.settings) = (false, false, false);
+        self.status = "Project closed".into();
+    }
     pub fn create_project(&mut self, demo: bool) {
         if demo {
             if self.recording() {

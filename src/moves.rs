@@ -190,10 +190,21 @@ impl Studio {
         Some(new[i])
     }
     pub fn reorder(&mut self, i: usize, d: isize) {
+        self.shift_track(i, d, false)
+    }
+    // Also past tracks that only the Mixer shows.
+    pub fn reorder_all(&mut self, i: usize, d: isize) {
+        self.shift_track(i, d, true)
+    }
+    fn shift_track(&mut self, i: usize, d: isize, all: bool) {
         // The next track on the same level, not a hidden subtrack.
         let Some(t) = self.p.tracks.get(i) else { return };
         let level = t.routing.parent;
-        let same = |k: &usize| self.p.tracks[*k].routing.parent == level;
+        let off = t.offstage();
+        let same = |k: &usize| {
+            let o = &self.p.tracks[*k];
+            o.routing.parent == level && (all || off || !o.offstage())
+        };
         let spot = if d < 0 {
             (0..i).rev().find(same).map(Spot::Before)
         } else {
@@ -334,4 +345,45 @@ mod tests {
         assert_eq!(list(&s, 1), [old[1].clone()]);
         assert_eq!(list(&s, 0).len(), 2);
     }
+}
+#[test]
+fn the_mixer_has_tracks_of_its_own() {
+    let mut s = Studio::new(None);
+    s.p = Project::blank();
+    for name in ["Lead", "Double"] {
+        s.push(Track::sample(name.into(), vec![[0.1; 2]; 48000], 48000, s.p.bpm, 0.));
+    }
+    let shown = |s: &Studio| s.p.rows(&Default::default()).iter().map(|r| r.0).collect::<Vec<_>>();
+    s.bus_track();
+    s.empty_track();
+    assert_eq!(shown(&s), [0, 1, 3], "the bus has no row");
+    // An empty track that gets a send turns into one. A sidechain changes nothing.
+    assert!(s.p.route(0, 3, 2) && s.p.make_bus(3));
+    assert_eq!(shown(&s), [0, 1]);
+    // Voices inside a bus stay in the Playlist, on the first level.
+    assert!(s.p.route(0, 2, 1) && s.p.route(1, 2, 1));
+    assert!(s.p.rows(&[2].into()).iter().all(|r| r.1 == 0) && shown(&s) == [0, 1]);
+    // Saved and opened again, and also from a file without the mark.
+    let file = std::env::temp_dir().join(format!("rustle-bus-{}.rustle", std::process::id()));
+    s.p.save(&file).unwrap();
+    let back = Project::load(&file).unwrap();
+    assert_eq!(back.tracks.iter().map(|t| t.bus).collect::<Vec<_>>(), [None, None, Some(true), Some(true)]);
+    assert!(back.tracks.iter().all(|t| t.native.lanes.is_empty()));
+    s.p.tracks[3].bus = None;
+    s.p.tracks[2].bus = Some(false);
+    s.p.save(&file).unwrap();
+    let back = Project::load(&file).unwrap();
+    assert_eq!((back.tracks[2].bus, back.tracks[3].bus), (Some(false), Some(true)));
+    std::fs::remove_file(&file).unwrap();
+    // Moving steps over what is not shown, and the sound goes through the bus as before.
+    s.p.tracks[2].bus = Some(true);
+    assert_eq!(s.p.stage(2), Some(false));
+    assert_eq!(s.p.stage(0), None, "a track with clips is always shown");
+    s.track_command(2, crate::editors::TrackCommand::Stage(true));
+    assert!(shown(&s).contains(&2));
+    // Content brings a track back by itself.
+    s.p.tracks[3].bus = Some(true);
+    let clip = s.p.tracks[0].clips[0].clone();
+    s.p.tracks[3].clips.push(clip);
+    assert!(shown(&s).contains(&3));
 }

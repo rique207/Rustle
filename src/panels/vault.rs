@@ -2,7 +2,7 @@
 // keyboard below.
 use super::*;
 use crate::native::{
-    shelf::{PADS, SHELF},
+    shelf::SHELF,
     vault::{self, Patch, Zone},
 };
 #[derive(Default)]
@@ -31,6 +31,7 @@ fn hue(group: &str) -> Color32 {
     match group {
         "Piano" => rgb(236, 190, 120),
         "Guitar and harp" => rgb(226, 146, 84),
+        "Organ and reeds" => rgb(232, 176, 96),
         "Bass" => rgb(214, 104, 92),
         "Orchestra" => rgb(204, 120, 110),
         "Voices" => rgb(166, 150, 232),
@@ -131,7 +132,16 @@ impl View<'_> {
         ScrollArea::vertical().id_salt("library").max_height(272.).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             let mut last = "";
-            for (i, m) in SHELF.iter().enumerate() {
+            // Newer instruments join the group of the older ones.
+            let mut groups: Vec<&str> = vec![];
+            for m in SHELF {
+                if !groups.contains(&m.group) {
+                    groups.push(m.group);
+                }
+            }
+            let mut list: Vec<_> = SHELF.iter().enumerate().collect();
+            list.sort_by_key(|(_, m)| groups.iter().position(|g| *g == m.group));
+            for (i, m) in list {
                 if !format!("{} {}", m.name, m.group).to_lowercase().contains(&find) {
                     continue;
                 }
@@ -267,7 +277,7 @@ impl View<'_> {
             let list: Vec<(u8, String)> = if own {
                 bank.zones.iter().take(18).map(|z| (z.0.root, vault::title(Path::new(&z.0.file)))).collect()
             } else {
-                PADS.iter().map(|p| (p.0, p.1.to_string())).collect()
+                SHELF[self.v[vault::INSTRUMENT] as usize].pads().iter().map(|p| (p.0, p.1.to_string())).collect()
             };
             Grid::new("pads").spacing(vec2(5., 5.)).show(ui, |ui| {
                 for (i, (key, name)) in list.iter().enumerate() {

@@ -5,10 +5,10 @@ use super::{block_limit, shell_class, N};
 use crate::project::{err, Result};
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, Ordering::*},
     Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vst3_host::{
     midi::{MidiChannel, MidiEvent},
     parameters::Parameter,
@@ -29,10 +29,34 @@ pub struct Live {
     pub audio: Mutex<Processor>,
     pub control: Arc<Mutex<Control>>,
     pub offline: Arc<AtomicBool>,
+    turns: Arc<Turns>,
+}
+
+// Many plug-ins take over a turned knob only with the next block of sound. Until then
+// their saved state still holds the old value.
+struct Turns {
+    asked: AtomicU32,
+    heard: AtomicU32,
+    start: Instant,
+    // Milliseconds since the start at the last block. Zero stands for none yet.
+    last: AtomicU32,
+}
+impl Turns {
+    fn now(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32 + 1
+    }
+    fn settled(&self) -> bool {
+        self.heard.load(Acquire) == self.asked.load(Acquire)
+    }
+    fn running(&self) -> bool {
+        let last = self.last.load(Acquire);
+        last > 0 && self.now().saturating_sub(last) < 150
+    }
 }
 
 pub struct Control {
     process: PluginHostProcess,
+    turns: Arc<Turns>,
     pub info: PluginInfo,
 }
 
@@ -94,7 +118,8 @@ impl Live {
             has_midi_output,
         };
         let endpoint = attach(&mut process)?;
-        let control = Arc::new(Mutex::new(Control { process, info }));
+        let turns = Arc::new(Turns { asked: AtomicU32::new(0), heard: AtomicU32::new(0), start: Instant::now(), last: AtomicU32::new(0) });
+        let control = Arc::new(Mutex::new(Control { process, turns: turns.clone(), info }));
         let offline = Arc::new(AtomicBool::new(false));
         let audio = Processor {
             transport: match endpoint {
@@ -104,12 +129,33 @@ impl Live {
             midi: Vec::with_capacity(MAX_RT_INPUT_MIDI),
             params: Vec::with_capacity(MAX_RT_INPUT_PARAMS),
             offline: offline.clone(),
+            turns: turns.clone(),
         };
         Ok(Self {
             audio: Mutex::new(audio),
             control,
             offline,
+            turns,
         })
+    }
+    // Gives the plug-in the block that it needs to take over its knobs, before its state
+    // is read. A running engine does that by itself. Nobody may hold 'control' here.
+    pub fn settle(&self) -> Result<()> {
+        let t = Instant::now();
+        while self.turns.running() {
+            if self.turns.settled() {
+                return Ok(());
+            }
+            if t.elapsed() > Duration::from_millis(200) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if self.offline.load(Relaxed) {
+            return Ok(());
+        }
+        let mut silent = AudioBuffers::new(2, 2, N, 48000.);
+        self.audio.lock().map_err(err)?.process_audio(&mut silent)
     }
 }
 
@@ -179,7 +225,9 @@ impl Control {
         self.send(Cmd::SetTransportState { state })
     }
     pub fn set_parameter(&mut self, id: u32, value: f64) -> Result<()> {
-        self.send(Cmd::SetParameter { id, value })
+        self.send(Cmd::SetParameter { id, value })?;
+        self.turns.asked.fetch_add(1, AcqRel);
+        Ok(())
     }
     pub fn get_parameters(&mut self) -> Result<Vec<Parameter>> {
         match self.process.send_command(Cmd::GetAllParameters)? {
@@ -246,6 +294,7 @@ pub struct Processor {
     midi: Vec<SharedMidiEvent>,
     params: Vec<SharedParamChange>,
     offline: Arc<AtomicBool>,
+    turns: Arc<Turns>,
 }
 
 impl Processor {
@@ -305,6 +354,7 @@ impl Processor {
         Ok(())
     }
     pub fn process_audio(&mut self, buf: &mut AudioBuffers) -> Result<()> {
+        let asked = self.turns.asked.load(Acquire);
         let result = match &mut self.transport {
             Transport::Shared(endpoint) => {
                 let report = endpoint.process_audio_buffers(
@@ -324,6 +374,10 @@ impl Processor {
         };
         self.midi.clear();
         self.params.clear();
+        if result.is_ok() {
+            self.turns.heard.store(asked, Release);
+            self.turns.last.store(self.turns.now(), Release);
+        }
         result
     }
 }

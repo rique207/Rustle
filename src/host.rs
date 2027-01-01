@@ -208,6 +208,8 @@ impl Insert {
     }
     pub fn capture(&mut self) -> Result<()> {
         if let Some(p) = &self.live {
+            // One that fails here is reported where it is played.
+            let _ = p.settle();
             let mut plug = p.control.lock().map_err(err)?;
             if self.offline.load(Relaxed) || plug.isolation_pid().is_none() {
                 return Ok(());
@@ -898,4 +900,39 @@ fn list_controls() {
         let texts: Vec<_> = [0., 0.3, 0.5, 0.7, 1.].iter().map(|v| plug.format_parameter(p.id, *v).unwrap_or_default()).collect();
         println!("{} | {} | {:.3} | {} {} | {}", p.id, p.name, p.value, p.unit, p.step_count, texts.join(" ; "));
     }
+}
+// What a knob is set to has to be in the saved state at once, also while nothing plays.
+#[cfg(test)]
+pub fn kept(path: &std::path::Path, name: &str, to: f64) -> (f64, f64, f64) {
+    let mut fx = Insert::load(path, 48000, &[]).unwrap();
+    let knob = |fx: &Insert| {
+        let live = fx.live.clone().unwrap();
+        let all = live.control.lock().unwrap().get_parameters().unwrap();
+        all.iter().find(|p| p.name == name).map(|p| (p.id, p.value)).unwrap()
+    };
+    let hear = |fx: &Insert| {
+        let (mut buf, mut top) = (AudioBuffers::new(2, 2, N, 48000.), 0f32);
+        for b in 0..300 {
+            let mut block: [Frame; N] = std::array::from_fn(|i| [0.05 * (((b * N + i) as f32) * 0.06).sin(); 2]);
+            fx.process(&mut block, &mut buf, 0.);
+            if b > 200 {
+                top = block.iter().fold(top, |a, f| a.max(f[0].abs()));
+            }
+        }
+        top as f64
+    };
+    let (id, _) = knob(&fx);
+    let live = fx.live.clone().unwrap();
+    live.control.lock().unwrap().set_parameter(id, to).unwrap();
+    fx.capture().unwrap();
+    let again = Insert::load(path, 48000, &fx.data).unwrap();
+    (knob(&again).1, hear(&again), hear(&fx))
+}
+#[test]
+#[ignore]
+fn a_knob_is_kept_while_nothing_plays() {
+    let (v, a, b) = kept(std::env::var("RUSTLE_TEST_FX").unwrap().as_ref(), &std::env::var("RUSTLE_TEST_KNOB").unwrap(), 0.3);
+    println!("knob {v:.3} copy {a:.4} original {b:.4}");
+    // Echoes that move on by themselves never come out quite the same.
+    assert!((v - 0.3).abs() < 0.02 && (a / b - 1.).abs() < 0.1, "knob {v:.3} copy {a:.4} original {b:.4}");
 }

@@ -531,7 +531,13 @@ fn dial(plug: &mut Control, id: u32, v: &Value) -> Result<f64> {
     let goal = goal.map(size);
     let mut best: Option<(f32, f64)> = None;
     let mut seen = vec![];
+    // Some, such as those of Valhalla, only tell what they are set to.
+    let deaf = plug.format_parameter(id, 0.)? == plug.format_parameter(id, 1.)?;
+    let old = plug.get_parameters()?.iter().find(|p| p.id == id).map(|p| p.value);
     let mut look = |plug: &mut Control, u: f64, best: &mut Option<(f32, f64)>| -> Result<bool> {
+        if deaf {
+            plug.set_parameter(id, u)?;
+        }
         let text = plug.format_parameter(id, u)?.trim().to_lowercase();
         if text == want {
             *best = Some((0., u));
@@ -549,21 +555,29 @@ fn dial(plug: &mut Control, id: u32, v: &Value) -> Result<f64> {
         }
         Ok(false)
     };
-    for k in 0..=128 {
-        if look(plug, k as f64 / 128., &mut best)? {
-            return Ok(best.unwrap().1);
-        }
-    }
-    let mut step = 1. / 256.;
-    while goal.is_some() && step > 1e-5 {
-        let Some((_, u)) = best else { break };
-        for x in [u - step, u + step] {
-            if (0. ..=1.).contains(&x) && look(plug, x, &mut best)? {
-                return Ok(x);
+    let mut search = || -> Result<()> {
+        for k in 0..=128 {
+            if look(plug, k as f64 / 128., &mut best)? {
+                return Ok(());
             }
         }
-        step /= 2.;
+        let mut step = 1. / 256.;
+        while goal.is_some() && step > 1e-5 {
+            let Some((_, u)) = best else { break };
+            for x in [u - step, u + step] {
+                if (0. ..=1.).contains(&x) && look(plug, x, &mut best)? {
+                    return Ok(());
+                }
+            }
+            step /= 2.;
+        }
+        Ok(())
+    };
+    let done = search();
+    if let Some(old) = old.filter(|_| deaf) {
+        plug.set_parameter(id, old)?;
     }
+    done?;
     best.map(|b| b.1).ok_or_else(|| format!("The plug-in never shows {v}. It shows: {}…", seen.join(", ")))
 }
 fn apply(slot: &mut Insert, settings: &Value) -> Result<Value> {
@@ -766,4 +780,21 @@ pub fn route(s: &mut Studio, a: Args) -> Result<Step> {
     }
     s.changed = true;
     tell(s, from)
+}
+// Words and numbers as a plug-in shows them, also for one that only tells its current value.
+#[test]
+#[ignore]
+fn a_real_knob_by_its_text() {
+    let var = |k: &str| std::env::var(k).unwrap();
+    let fx = Insert::load(var("RUSTLE_TEST_FX").as_ref(), 48000, &[]).unwrap();
+    let mut plug = fx.live.as_ref().unwrap().control.lock().unwrap();
+    for pair in var("RUSTLE_TEST_TEXT").split('|') {
+        let (name, want) = pair.split_once('=').unwrap();
+        let p = plug.get_parameters().unwrap().into_iter().find(|p| p.name == name).unwrap();
+        let u = dial(&mut plug, p.id, &want.into()).unwrap();
+        let now = plug.get_parameters().unwrap().into_iter().find(|q| q.id == p.id).unwrap().value;
+        assert!((now - p.value).abs() < 1e-3, "{name}: the search moved the knob from {} to {now}", p.value);
+        plug.set_parameter(p.id, u).unwrap();
+        println!("knob {name} wanted {want} got {u:.4} {}", plug.format_parameter(p.id, u).unwrap());
+    }
 }

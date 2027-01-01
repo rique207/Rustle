@@ -453,6 +453,7 @@ impl Studio {
         };
         match rx.try_recv() {
             Ok(Ok(mut fx)) => {
+                self.fx.refused.remove(&fx.path);
                 let Some(t) = self.p.channel_mut(i).filter(|t| t.name == name) else {
                     self.status = "Track changed while loading".into();
                     return;

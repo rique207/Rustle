@@ -98,7 +98,8 @@ impl Project {
             .flat_map(|t| {
                 std::iter::once(t).chain(t.clips.iter().filter_map(|c| c.source.as_deref()))
             })
-            .filter(|t| !t.audio.is_empty())
+            // What a friend is still sending is written once it is here.
+            .filter(|t| !t.audio.is_empty() && crate::co::store::marked(&t.audio).is_none())
         {
             // Cache only a weak reference. Released recordings can never alias new samples.
             type AudioKey = (std::sync::Weak<crate::wave::Wave>, u32, u64);

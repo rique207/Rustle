@@ -3,6 +3,7 @@
 // played, looked at and selected stays with each person, and only what is in the song is shared.
 mod doc;
 mod net;
+pub mod store;
 mod tape;
 mod view;
 #[cfg(test)]
@@ -180,11 +181,15 @@ pub struct Desk {
     // The place of a recording in memory stays taken for as long as its sum is known. A new
     // one that came to lie there would be given the sum of the old one.
     sums: HashMap<usize, (std::sync::Weak<crate::wave::Wave>, Hash)>,
-    summing: Option<Receiver<Vec<(Audio, Hash)>>>,
+    summing: Option<Receiver<Vec<(Audio, Hash, bool)>>>,
     // Silence stands in for these until they arrive.
     pub hollow: HashSet<Hash>,
     asked: HashMap<Hash, u32>,
     owed: Vec<(Hash, u32)>,
+    // How much of a sound is here, and how often it was lost on the way.
+    parts: HashMap<Hash, (usize, usize)>,
+    lost: HashMap<Hash, u32>,
+    again: Option<Instant>,
     plugs: HashMap<(u64, u64), Vec<u8>>,
     plug: Option<((u64, u64), Vec<u8>, String, Receiver<crate::Result<Insert>>)>,
     pub lacking: HashMap<(u64, u64), String>,
@@ -334,7 +339,30 @@ impl Studio {
             match rx.try_recv() {
                 Ok(list) => {
                     self.co.summing = None;
-                    list.into_iter().for_each(|(a, h)| self.co.keep(&a, h));
+                    for (a, h, hollow) in list {
+                        if !hollow {
+                            self.co.keep(&a, h);
+                            // It was added here in the meantime, and nobody has to send it.
+                            if self.co.hollow.contains(&h) {
+                                self.co_audio(h, a);
+                            }
+                            continue;
+                        }
+                        // A song that was closed before this sound had arrived.
+                        match self.co.audio.get(&h).cloned().filter(|_| !self.co.hollow.contains(&h)) {
+                            Some(real) => {
+                                self.co.sums.insert(Arc::as_ptr(&a) as usize, (Arc::downgrade(&a), h));
+                                self.co_fill(h, &real);
+                            }
+                            None => {
+                                self.co.keep(&a, h);
+                                self.co.hollow.insert(h);
+                            }
+                        }
+                    }
+                    if self.co.live {
+                        self.co_ask();
+                    }
                 }
                 Err(TryRecvError::Disconnected) => self.co.summing = None,
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(30)),
@@ -356,6 +384,12 @@ impl Studio {
             if self.co.live && self.p.capture_changes().unwrap_or(false) {
                 self.changed = true;
             }
+        }
+        if self.co.again.is_some_and(|t| t.elapsed().as_secs() >= 2) {
+            self.co.again = None;
+            self.co_ask();
+        } else if self.co.again.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         self.co_show();
         self.co_tape();
@@ -560,6 +594,16 @@ impl Studio {
             }
             In::Left(who) => self.co_gone(who),
             In::Audio(h, a) => self.co_audio(h, a),
+            In::Part(h, got, n) => drop(self.co.parts.insert(h, (got, n))),
+            In::Lost(h) => {
+                self.co.parts.remove(&h);
+                let n = self.co.lost.entry(h).or_default();
+                *n += 1;
+                if *n < 6 {
+                    self.co.asked.remove(&h);
+                    self.co.again = Some(Instant::now());
+                }
+            }
             In::Got(who, m) if self.co.guest => match m {
                 Msg::Wait => self.co.waiting = true,
                 Msg::No => {
@@ -667,6 +711,9 @@ impl Studio {
         self.co.asked.retain(|_, w| *w != who);
         if self.co.guest {
             self.co.online = false;
+            if self.co.live {
+                self.status = "The owner of the song is gone. This is your own copy until they are back".into();
+            }
             self.co.places.clear();
             self.co.tapes.clear();
             let me = self.co.me;
@@ -691,19 +738,31 @@ impl Studio {
     }
     // A recording is here and takes the place of its silence.
     fn co_audio(&mut self, h: Hash, a: Audio) {
-        let Some(old) = self.co.audio.get(&h).cloned().filter(|o| o.len() == a.len()) else { return };
-        if !self.co.hollow.remove(&h) {
+        if self.co.audio.get(&h).is_none_or(|o| o.len() != a.len()) || !self.co.hollow.remove(&h) {
             return;
         }
         self.co.asked.remove(&h);
+        self.co.parts.remove(&h);
+        self.co.lost.remove(&h);
         self.co.keep(&a, h);
+        self.co_fill(h, &a);
+        if self.co.hollow.is_empty() {
+            self.status = "All the sounds of your friends are here".into();
+        }
+        for (_, who) in self.co.owed.extract_if(.., |x| x.0 == h).collect::<Vec<_>>() {
+            self.co_need(who, h);
+        }
+    }
+    fn co_fill(&mut self, h: Hash, a: &Audio) {
+        let co = &self.co;
+        let old = |x: &Audio| !Arc::ptr_eq(x, a) && co.sum(x) == Some(h);
         for p in [&mut self.p, &mut self.prev] {
             let mut pool: HashMap<usize, Arc<crate::project::Track>> = HashMap::new();
             for t in &mut p.tracks {
-                if Arc::ptr_eq(&t.audio, &old) {
+                if old(&t.audio) {
                     (t.audio, t.peaks, t.voice) = (a.clone(), Default::default(), Default::default());
                 }
-                for s in t.clips.iter_mut().filter_map(|c| c.source.as_mut()).filter(|s| Arc::ptr_eq(&s.audio, &old)) {
+                for s in t.clips.iter_mut().filter_map(|c| c.source.as_mut()).filter(|s| old(&s.audio)) {
                     *s = pool
                         .entry(Arc::as_ptr(s) as usize)
                         .or_insert_with(|| {
@@ -716,9 +775,18 @@ impl Studio {
             }
         }
         (self.sync, self.dirty, self.unkept) = (true, true, true);
-        for (_, who) in self.co.owed.extract_if(.., |x| x.0 == h).collect::<Vec<_>>() {
-            self.co_need(who, h);
+    }
+    // What to write on a clip whose sound is still on its way.
+    pub fn co_arriving(&self, a: &Audio) -> Option<(String, Option<f32>)> {
+        if self.co.hollow.is_empty() {
+            return None;
         }
+        let h = self.co.sum(a).filter(|h| self.co.hollow.contains(h))?;
+        Some(match self.co.parts.get(&h) {
+            Some((got, n)) if *n > 0 => (format!("Receiving… {}%", got * 100 / n), Some(*got as f32 / *n as f32)),
+            Some((got, _)) => (format!("Receiving… {} MB", got >> 20), None),
+            None => ("Waiting for the sound…".into(), None),
+        })
     }
     // Sums up audio that has none yet, away from the window.
     fn co_sums(&mut self) -> bool {
@@ -735,7 +803,10 @@ impl Studio {
             let (tx, rx) = channel();
             self.co.summing = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(list.into_values().map(|a| (a.clone(), doc::audio_sum(&a))).collect());
+                let _ = tx.send(list.into_values().map(|a| {
+                    let hollow = store::marked(&a);
+                    (a.clone(), hollow.unwrap_or_else(|| doc::audio_sum(&a)), hollow.is_some())
+                }).collect());
             });
         }
         false
@@ -774,7 +845,9 @@ impl Studio {
             }
             self.co_welcome(who);
             // Guests may still hold audio that never got here.
-            self.co.asked.clear();
+            let parts = &self.co.parts;
+            self.co.asked.retain(|h, _| parts.contains_key(h));
+            self.co.lost.clear();
         }
         self.co.tell_people();
         self.co_ask();
@@ -919,6 +992,8 @@ impl Studio {
                     (self.co.me, self.co.people, self.co.waiting) = (you, people, false);
                     (self.co.online, self.co.trouble) = (true, String::new());
                     self.co.asked.clear();
+                    self.co.parts.clear();
+                    self.co.lost.clear();
                     // What was done while the connection was gone.
                     if let Some(n) = &self.co.net {
                         for (seq, edit) in &self.co.pending {
@@ -999,7 +1074,7 @@ impl Studio {
             if n == 0 || n > doc::LONGEST {
                 return None;
             }
-            let a: Audio = Arc::new(vec![[0.; 2]; n].into());
+            let a = store::hollow(h, n);
             co.keep(&a, h);
             co.hollow.insert(h);
             Some(a)
@@ -1046,6 +1121,14 @@ impl Studio {
         self.auto.touched();
         doc::name_tracks(&mut self.p);
         self.prev = self.p.clone();
+        // A friend with an older version still sends it. It changes nothing here.
+        for (k, v) in &news {
+            if let (Key::Track(_, f), Some(v)) = (k, v) {
+                if f == doc::MUTE {
+                    self.co.mirror.insert(k.clone(), v.clone());
+                }
+            }
+        }
         if let Some(d) = self.co.list(&self.p) {
             self.co.mirror = d;
         }
@@ -1057,6 +1140,11 @@ impl Studio {
         let Some(n) = &self.co.net else { return };
         for h in &self.co.hollow {
             if self.co.asked.contains_key(h) {
+                continue;
+            }
+            if store::has(*h) {
+                n.look(*h);
+                self.co.asked.insert(*h, u32::MAX);
                 continue;
             }
             if self.co.guest {
@@ -1183,4 +1271,8 @@ fn invites_survive_a_chat() {
     let (id, token) = read_invite(&format!("Entra ai: {}\n valeu!", code.to_uppercase())).unwrap();
     assert_eq!((id, token), (*iroh::SecretKey::from_bytes(&i.key).public().as_bytes(), i.token));
     assert!(read_invite(&code[..60]).is_none() && read_invite("rustle-").is_none());
+}
+#[cfg(test)]
+pub fn doc_sum(a: &[crate::project::Frame]) -> Hash {
+    doc::audio_sum(a)
 }

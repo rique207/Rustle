@@ -27,10 +27,17 @@ pub fn decode(path: &Path, bpm: f32, at: f32) -> Result<Track> {
         return Ok(Track::sample(name, frames, hz, bpm, at));
     }
     let path = &online::wait(path);
-    let input = Box::new(fs::File::open(path).map_err(err)?);
-    let (mut frames, rate) = read(input, path.extension().and_then(|x| x.to_str()), false)?;
+    let ext = path.extension().and_then(|x| x.to_str());
+    let data = fs::read(path).map_err(err)?;
+    let (mut frames, rate) = read(Box::new(std::io::Cursor::new(data.clone())), ext, false)?;
     if online::title(path).is_some() {
         lift(&mut frames);
+    } else if let Some(ext) = ext {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into();
+        let t = Track::sample(name, frames, rate, bpm, at);
+        // Friends get this file, which is much smaller than the sound in it.
+        crate::co::store::remember(&t.audio, ext, data);
+        return Ok(t);
     }
     let name = online::title(path)
         .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into());
@@ -59,6 +66,10 @@ pub fn decode_bytes(data: Vec<u8>, early: bool) -> Result<(Vec<Frame>, u32)> {
     let (mut frames, hz) = read(Box::new(std::io::Cursor::new(data)), Some(kind), early)?;
     lift(&mut frames);
     Ok((frames, hz))
+}
+// The sound of a file as it is, without making it louder.
+pub fn plain(data: Vec<u8>, kind: &str) -> Result<(Vec<Frame>, u32)> {
+    read(Box::new(std::io::Cursor::new(data)), Some(kind), false)
 }
 fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(Vec<Frame>, u32)> {
     let input = MediaSourceStream::new(input, Default::default());

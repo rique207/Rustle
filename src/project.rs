@@ -1177,6 +1177,39 @@ impl Project {
         }
         (order.len() == deg.len()).then_some(order)
     }
+    // How long changes may wait for the next automatic save. All the sounds are written each
+    // time, so a song of 200 MB would keep the disk busy without an end.
+    pub fn patience(&self) -> std::time::Duration {
+        let mut seen = std::collections::HashSet::new();
+        let sounds = self.tracks.iter().flat_map(|t| std::iter::once(&t.audio).chain(t.clips.iter().filter_map(|c| c.source.as_ref().map(|s| &s.audio))));
+        let size: usize = sounds.filter(|a| seen.insert(Arc::as_ptr(a) as usize)).map(|a| a.len() * 8).sum();
+        std::time::Duration::from_secs((size as u64 / 5_000_000).clamp(4, 60))
+    }
+    // The channel of the Mixer that this track plays through. None is its own one.
+    pub fn channel_of(&self, src: usize) -> Option<usize> {
+        let r = &self.tracks.get(src)?.routing;
+        r.parent.or_else(|| r.sends.iter().find(|e| r.cut && !e.2).map(|e| e.0))
+    }
+    // All of the sound goes through that channel and its effects, and only there.
+    pub fn play_through(&mut self, src: usize, dst: Option<usize>) -> bool {
+        if src >= self.tracks.len() || dst.is_some_and(|d| d == src || d >= self.tracks.len()) {
+            return false;
+        }
+        let before = self.channel_of(src);
+        let old = self.tracks[src].routing.clone();
+        let r = &mut self.tracks[src].routing;
+        r.sends.retain(|e| e.2 || Some(e.0) != before && Some(e.0) != dst);
+        (r.parent, r.cut) = (None, dst.is_some());
+        if let Some(d) = dst {
+            // First, because that is the one that counts as its channel.
+            r.sends.insert(0, (d, 1., false));
+        }
+        let fine = self.order().is_some();
+        if !fine {
+            self.tracks[src].routing = old;
+        }
+        fine
+    }
     pub fn route(&mut self, src: usize, dst: usize, kind: u8) -> bool {
         if src >= self.tracks.len() || src == dst {
             return false;

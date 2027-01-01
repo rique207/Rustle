@@ -284,9 +284,7 @@ Consolidate	Consolidar
 Make one audio clip of the selected clips, with the effects of their tracks\nThe old clips stay, muted  ·  Ctrl+Alt+C	Crea un clip de audio con los clips seleccionados y los efectos de sus pistas\nLos clips anteriores se quedan, silenciados  ·  Ctrl+Alt+C
 Consolidate selected clips   Ctrl+Alt+C	Consolidar clips seleccionados   Ctrl+Alt+C
 Consolidate from song start   Ctrl+Alt+Shift+C	Consolidar desde el inicio   Ctrl+Alt+Shift+C
-Mixer track	Pista del mezclador
 New track	Nueva pista
-The clip goes through the effects, volume and pan of this track	El clip pasa por los efectos, el volumen y el paneo de esta pista
 THIS CLIP	ESTE CLIP
 Fade in	Fundido de entrada
 Fade out	Fundido de salida
@@ -1143,6 +1141,16 @@ In the song now	En la canción ahora
 You	Tú
 Send away	Quitar
 {} recordings on their way…	{} grabaciones en camino…
+The owner of the song is gone. This is your own copy until they are back	El dueño de la canción se fue. Esta es tu copia hasta que vuelva
+Track of this clip	Pista de este clip
+Moves only this clip to another track	Mueve solo este clip a otra pista
+Mixer channel	Canal del Mixer
+Its own channel	Canal propio
+The whole track goes through the effects and the volume of this channel	Toda la pista pasa por los efectos y el volumen de este canal
+Receiving… {}%	Recibiendo… {}%
+Receiving… {} MB	Recibiendo… {} MB
+Waiting for the sound…	Esperando el sonido…
+All the sounds of your friends are here	Ya llegaron todos los sonidos de tus amigos
 {} is not installed here, so it stays silent for you	{} no está instalado aquí, así que no lo oirás
 Leave the song	Salir de la canción
 Friends with the invite can ask to enter	Los amigos con la invitación pueden pedir entrar

@@ -758,7 +758,24 @@ impl Studio {
                 }
                 let mid = cr.center().y + 7.;
                 let h = cr.height() - 19.;
-                if src.sound == Sound::Sample {
+                if let Some((text, part)) = self.co_arriving(&src.audio) {
+                    // What can be seen of the clip, so that it is also read far into a long one.
+                    let seen = cr.intersect(body);
+                    let at = pos2(seen.left() + 8., mid - 4.);
+                    label(&pc, at, text, fg, 12.);
+                    let bar = Rect::from_min_size(pos2(at.x, mid + 7.), vec2((seen.width() - 16.).clamp(0., 220.), 4.));
+                    pc.rect_filled(bar, 2, color.gamma_multiply(0.3));
+                    let fill = part.map_or_else(
+                        || {
+                            // How long it takes is not known, so a piece of it runs along.
+                            let u = (ui.input(|i| i.time) as f32 * 0.6).fract();
+                            Rect::from_min_size(bar.min + vec2(bar.width() * 0.75 * u, 0.), vec2(bar.width() * 0.25, 4.))
+                        },
+                        |u| bar.with_max_x(bar.left() + bar.width() * u),
+                    );
+                    pc.rect_filled(fill, 2, color);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                } else if src.sound == Sound::Sample {
                     let count = src.audio.len();
                     let scale = src.hz as f32 * 15. / self.p.bpm / step;
                     // Anchor bins to the clip, never to the viewport. A one-pixel

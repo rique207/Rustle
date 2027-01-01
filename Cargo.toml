@@ -1,6 +1,6 @@
 [package]
 name="rustle"
-version = "1.6.2"
+version = "1.6.3"
 license="MIT"
 edition="2021"
 [dependencies]

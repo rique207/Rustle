@@ -674,9 +674,16 @@ impl Studio {
                     self.record_peaks.clear();
                     self.dirty = true;
                     if self.path.is_none() {
-                        self.backup();
+                        // A guest may hold a song of hundreds of megabytes. The window does not
+                        // wait for it.
+                        if !self.demo {
+                            let p = self.p.clone();
+                            std::thread::spawn(move || p.save(&home().join("Autosave.rustle")));
+                        }
                     } else {
-                        self.lastsave = Instant::now() - Duration::from_secs(5);
+                        // A take is saved at once.
+                        let now = Instant::now();
+                        self.lastsave = now.checked_sub(self.p.patience()).unwrap_or(now);
                     }
                 }
             }
@@ -1298,7 +1305,7 @@ impl Studio {
         if !self.recording()
             && self.saving.is_none()
             && self.path.is_some()
-            && self.lastsave.elapsed().as_secs() >= 4
+            && self.lastsave.elapsed() >= self.p.patience()
             && !ctx.input(|i| i.pointer.any_down())
         {
             self.lastsave = Instant::now();

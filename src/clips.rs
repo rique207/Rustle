@@ -40,6 +40,10 @@ impl Studio {
         let names: Vec<String> =
             self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, crate::lang::own(&t.name))).collect();
         let off: Vec<bool> = self.p.tracks.iter().map(Track::offstage).collect();
+        // Subtracks have no channel, they play through their main track.
+        let strips: Vec<usize> = (0..names.len()).filter(|&k| k != i && self.p.tracks[k].routing.parent.is_none()).collect();
+        let channel = self.p.channel_of(i).unwrap_or(i);
+        let mut through = channel;
         let t = &mut self.p.tracks[i];
         let clip = self.clip.filter(|j| *j < t.clips.len());
         let heard = clip.filter(|j| source(t, *j).sound == Sound::Sample);
@@ -61,7 +65,7 @@ impl Studio {
                         clip_tools(ui, t, j, &mut ask);
                         ui.add_space(8.);
                         ui.horizontal(|ui| {
-                            txt(ui, "Mixer track");
+                            txt(ui, "Track of this clip");
                             let mut to = i;
                             ComboBox::from_id_salt("clip-out")
                                 .width(230.)
@@ -73,12 +77,28 @@ impl Studio {
                                     ui.choice(&mut to, names.len(), "New track");
                                 })
                                 .response
-                                .on_hover_text("The clip goes through the effects, volume and pan of this track");
+                                .on_hover_text("Moves only this clip to another track");
                             ask.out = (to != i).then_some(to);
                         });
                         ui.add_space(10.);
                     }
                     ask.change |= name_row(ui, t, clip.is_some(), peak, color);
+                    ui.add_space(8.);
+                    ui.horizontal(|ui| {
+                        txt(ui, "Mixer channel");
+                        ComboBox::from_id_salt("track-out")
+                            .width(230.)
+                            .selected_text(if channel == i { "Its own channel" } else { names[channel].as_str() })
+                            .show_ui(ui, |ui| {
+                                ui.choice(&mut through, i, "Its own channel");
+                                for &k in &strips {
+                                    ui.choice(&mut through, k, names[k].as_str());
+                                }
+                                ui.choice(&mut through, names.len(), "New channel");
+                            })
+                            .response
+                            .on_hover_text("The whole track goes through the effects and the volume of this channel");
+                    });
                     ui.add_space(10.);
                     ui.horizontal_top(|ui| {
                         if let Some(j) = clip {
@@ -125,6 +145,10 @@ impl Studio {
             });
         self.inspect = open;
         self.changed |= ask.change;
+        if through != channel {
+            self.choose_channel(i, through);
+            return;
+        }
         if let Some((to, j)) = ask.out.zip(heard) {
             self.send_clip(i, j, to);
             return;
@@ -148,6 +172,24 @@ impl Studio {
             if let Some(path) = crate::ask::FileDialog::new().pick_file() {
                 self.replace_sample(i, path);
             }
+        }
+    }
+    // `to` is the track itself for its own channel, and behind the last one for a new channel.
+    pub fn choose_channel(&mut self, i: usize, to: usize) {
+        if i >= self.p.tracks.len() {
+            return;
+        }
+        if to >= self.p.tracks.len() {
+            let mut t = Track::new(Sound::Keys, self.p.tracks.len() % crate::ui::PAL.len());
+            let n = self.p.tracks.iter().filter(|t| t.bus == Some(true)).count() + 1;
+            (t.name, t.level, t.bus) = (format!("Bus {n}"), 1., Some(true));
+            t.clips.clear();
+            self.p.tracks.push(t);
+        }
+        if self.p.play_through(i, (to != i).then_some(to.min(self.p.tracks.len() - 1))) {
+            self.changed = true;
+        } else {
+            self.notice = Some("Connection blocked to prevent feedback.".into());
         }
     }
     // The clip keeps its time and plays through another track.

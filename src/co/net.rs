@@ -1,8 +1,9 @@
 // The way between the computers. It goes straight from one to the other, and through a
 // public relay only where a router allows nothing else. Everything is encrypted between them.
-use super::doc::{audio_sum, Audio, Doc, Edit, Hash, LONGEST};
+use super::doc::{Audio, Doc, Edit, Hash, LONGEST};
+use super::store;
 use iroh::{
-    endpoint::{presets, Connection, RecvStream, SendStream},
+    endpoint::{presets, ConnectOptions, Connection, RecvStream, SendStream},
     Endpoint, EndpointId, SecretKey,
 };
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,10 @@ use std::{
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-// Both sides need the same one.
-const ALPN: &[u8] = b"rustle/co-op/1";
+// The newest one that both sides know is taken. Since the second, sounds travel as the file
+// they came from, and say how long they are.
+const ALPN: &[u8] = b"rustle/co-op/2";
+const OLD: &[u8] = b"rustle/co-op/1";
 // People in one song, with the host.
 pub const SEATS: usize = 4;
 // Calls at once, also of those who still wait at the door.
@@ -75,11 +78,16 @@ pub enum In {
     Came(u32, [u8; 32]),
     Got(u32, Msg),
     Audio(Hash, Audio),
+    // How many bytes of a sound are here, and of how many. Older friends do not tell, which is 0.
+    Part(Hash, usize, usize),
+    // A sound did not get here.
+    Lost(Hash),
     Left(u32),
 }
 enum Out {
     Send(Option<u32>, Arc<Vec<u8>>),
     Audio(u32, Hash, Audio),
+    Look(Hash),
     Trust(u32),
     Drop(u32),
 }
@@ -168,6 +176,10 @@ impl Net {
     pub fn audio(&self, to: u32, h: Hash, a: Audio) {
         let _ = self.out.send(Out::Audio(to, h, a));
     }
+    // Looks for a sound among the ones that were kept here.
+    pub fn look(&self, h: Hash) {
+        let _ = self.out.send(Out::Look(h));
+    }
     pub fn trust(&self, who: u32) {
         let _ = self.out.send(Out::Trust(who));
     }
@@ -198,14 +210,28 @@ fn order(s: &Arc<Shared>, o: Out) {
                 });
             }
         }
+        Out::Look(h) => {
+            let s = s.clone();
+            tokio::task::spawn_blocking(move || match store::dir().and_then(|d| store::find(&d, h)) {
+                Some(a) => s.tell(In::Audio(h, a)),
+                None => {
+                    store::forget(h);
+                    s.tell(In::Lost(h));
+                }
+            });
+        }
         Out::Audio(to, h, a) => {
             let Some(link) = peers.get(&to).map(|p| p.link.clone()) else { return };
             tokio::spawn(async move {
-                let bytes = tokio::task::spawn_blocking(move || squeeze(&a)).await?;
+                let new = link.alpn() == ALPN;
+                let bytes = tokio::task::spawn_blocking(move || store::load(h, &a, new)).await?;
                 let mut w = link.open_uni().await?;
                 // What people do goes first, the audio fills the rest.
                 let _ = w.set_priority(-1);
                 w.write_all(&h).await?;
+                if new {
+                    w.write_all(&(bytes.len() as u64).to_le_bytes()).await?;
+                }
                 w.write_all(&bytes).await?;
                 w.finish()?;
                 let _ = w.stopped().await;
@@ -213,6 +239,13 @@ fn order(s: &Arc<Shared>, o: Out) {
             });
         }
     }
+}
+fn known() -> Vec<Vec<u8>> {
+    #[cfg(test)]
+    if std::env::var_os("RUSTLE_OLD_LINE").is_some() {
+        return vec![OLD.to_vec()];
+    }
+    vec![ALPN.to_vec(), OLD.to_vec()]
 }
 async fn keep(key: [u8; 32], to: Option<[u8; 32]>, s: Arc<Shared>) {
     loop {
@@ -227,7 +260,7 @@ async fn keep(key: [u8; 32], to: Option<[u8; 32]>, s: Arc<Shared>) {
 async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result<(), Fault> {
     let here = Endpoint::builder(presets::N0)
         .secret_key(SecretKey::from_bytes(&key))
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(known())
         .bind()
         .await?;
     if let Some(to) = to {
@@ -235,7 +268,11 @@ async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result
         // A call that gets lost is soon tried again. Who is far away gets more time.
         let mut patience = [6, 10, 20].into_iter().chain(std::iter::repeat(20));
         loop {
-            match tokio::time::timeout(Duration::from_secs(patience.next().unwrap_or(20)), here.connect(id, ALPN)).await {
+            let call = async {
+                let both = ConnectOptions::new().with_additional_alpns(vec![OLD.to_vec()]);
+                Ok::<_, Fault>(here.connect_with_opts(id, ALPN, both).await?.await?)
+            };
+            match tokio::time::timeout(Duration::from_secs(patience.next().unwrap_or(20)), call).await {
                 Ok(Ok(link)) => {
                     let (w, r) = link.open_bi().await?;
                     s.tell(In::Online);
@@ -272,6 +309,33 @@ async fn session(key: [u8; 32], to: Option<[u8; 32]>, s: &Arc<Shared>) -> Result
     watch.abort();
     Err("Offline".into())
 }
+async fn sound(s: &Shared, h: Hash, r: &mut RecvStream, new: bool) -> Result<Vec<u8>, Fault> {
+    const MOST: usize = LONGEST * 8 + 64;
+    let mut total = 0;
+    if new {
+        let mut n = [0; 8];
+        r.read_exact(&mut n).await?;
+        total = u64::from_le_bytes(n) as usize;
+    }
+    if total > MOST {
+        return Err("Too long".into());
+    }
+    let (mut bytes, mut told) = (vec![], 0);
+    while let Some(part) = r.read_chunk(1 << 16).await? {
+        bytes.extend_from_slice(&part);
+        if bytes.len() > if new { total } else { MOST } {
+            return Err("Too long".into());
+        }
+        if bytes.len() - told > 1 << 18 {
+            told = bytes.len();
+            s.tell(In::Part(h, told, total));
+        }
+    }
+    if new && bytes.len() != total {
+        return Err("Cut off".into());
+    }
+    Ok(bytes)
+}
 // Everything with one other computer, until it leaves.
 async fn talk(s: &Arc<Shared>, who: u32, link: Connection, mut w: SendStream, mut r: RecvStream, trusted: bool) {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -293,15 +357,28 @@ async fn talk(s: &Arc<Shared>, who: u32, link: Connection, mut w: SendStream, mu
                 if !trusted.load(Relaxed) {
                     continue;
                 }
-                let s = s.clone();
+                let (s, new) = (s.clone(), link.alpn() == ALPN);
                 tokio::spawn(async move {
                     let mut h = [0; 32];
                     r.read_exact(&mut h).await?;
-                    let bytes = r.read_to_end(LONGEST * 8 + 64).await?;
-                    let a = tokio::task::spawn_blocking(move || unfold(&bytes).filter(|a| audio_sum(a) == h)).await?;
-                    if let Some(a) = a {
-                        s.tell(In::Audio(h, Arc::new(a.into())));
-                    }
+                    let bytes = match sound(&s, h, &mut r, new).await {
+                        Ok(b) => b,
+                        Err(e) => {
+                            s.tell(In::Lost(h));
+                            return Err(e);
+                        }
+                    };
+                    let a = tokio::task::spawn_blocking(move || {
+                        let (a, same) = store::open(h, &bytes)?;
+                        if let Some(d) = store::dir().filter(|_| same) {
+                            store::keep(&d, h, &bytes);
+                        }
+                        Some(a)
+                    });
+                    s.tell(match a.await {
+                        Ok(Some(a)) => In::Audio(h, a),
+                        _ => In::Lost(h),
+                    });
                     Ok::<_, Fault>(())
                 });
             }
@@ -462,6 +539,10 @@ fn audio_arrives_exactly() {
     }
 }
 
+#[cfg(test)]
+pub static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub static LOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 // Computers on one desk, for tests: the first is the host.
 #[cfg(test)]
 pub fn desk(n: usize) -> Vec<Net> {
@@ -483,10 +564,17 @@ pub fn desk(n: usize) -> Vec<Net> {
                     match o {
                         Out::Send(Some(k), m) => got(k as usize, &m),
                         Out::Send(None, m) => trusted.iter().for_each(|k| got(*k, &m)),
+                        Out::Look(_) => {}
                         Out::Trust(k) => trusted.push(k as usize),
                         Out::Audio(k, h, a) => {
-                            let a = unfold(&squeeze(&a)).filter(|a| audio_sum(a) == h).unwrap();
-                            let _ = to[k as usize].send(In::Audio(h, Arc::new(a.into())));
+                            let load = store::load(h, &a, true);
+                            SENT.fetch_add(load.len(), std::sync::atomic::Ordering::Relaxed);
+                            // The first one is lost on the way.
+                            let m = match LOSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                                true => In::Lost(h),
+                                false => In::Audio(h, store::open(h, &load).unwrap().0),
+                            };
+                            let _ = to[k as usize].send(m);
                         }
                         Out::Drop(k) => trusted.retain(|x| *x != k as usize),
                     }
@@ -495,4 +583,47 @@ pub fn desk(n: usize) -> Vec<Net> {
             Net { out, inbox }
         })
         .collect()
+}
+// Two computers on the real line.
+#[test]
+#[ignore = "Network"]
+fn sounds_cross_the_real_line() {
+    let wait = |n: &Net, mut f: Box<dyn FnMut(In) -> bool>| {
+        let t = std::time::Instant::now();
+        loop {
+            assert!(t.elapsed().as_secs() < 40);
+            let Ok(m) = n.inbox.recv_timeout(Duration::from_secs(20)) else { panic!("silence") };
+            if f(m) {
+                break;
+            }
+        }
+    };
+    let (a, b) = (SecretKey::from_bytes(&[7; 32]), [9; 32]);
+    let host = Net::open(a.to_bytes(), None, || {});
+    wait(&host, Box::new(|m| matches!(m, In::Online)));
+    let guest = Net::open(b, Some(*a.public().as_bytes()), || {});
+    wait(&guest, Box::new(|m| matches!(m, In::Came(..))));
+    // The first words open the line.
+    guest.send(0, &Msg::Name("Ana".into()));
+    wait(&host, Box::new(|m| matches!(m, In::Came(..))));
+    host.trust(1);
+    std::thread::sleep(Duration::from_millis(500));
+    let wave: Vec<[f32; 2]> = (0..700000).map(|i| [(i as f32 * 0.013).sin() * 0.77, (i as f32 * 0.017).sin() * 0.31]).collect();
+    let (h, clock) = (super::doc::audio_sum(&wave), std::time::Instant::now());
+    guest.audio(0, h, Arc::new(wave.clone().into()));
+    let parts = Arc::new(Mutex::new(0));
+    let p = parts.clone();
+    wait(&host, Box::new(move |m| match m {
+        In::Part(x, got, n) => {
+            // An older friend does not say how much it is.
+            let old = std::env::var_os("RUSTLE_OLD_LINE").is_some();
+            assert!(x == h && if old { n == 0 } else { got <= n && n > 5_000_000 });
+            *p.lock().unwrap() += 1;
+            false
+        }
+        In::Audio(x, got) => x == h && *got == wave,
+        _ => false,
+    }));
+    assert!(*parts.lock().unwrap() > 5);
+    println!("5.6 MB in {:?}", clock.elapsed());
 }

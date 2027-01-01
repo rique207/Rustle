@@ -616,7 +616,8 @@ fn an_ai_and_friends_work_together() {
     assert!(a[1].p.tracks[1].mute && a[1].p.tracks[1].name == names[2]);
     a[1].changed = false;
     done(&mut a[1]);
-    run(&mut a, "the mute", |a| same(a) && a.iter().all(|s| s.p.tracks[1].mute));
+    run(&mut a, "the mute", |a| same(a));
+    assert_eq!(a.iter().filter(|s| s.p.tracks[1].mute).count(), 1, "a mute is for oneself");
     // The same for the clips of a track.
     let i = a[1].p.tracks.iter().position(|t| t.clips.len() > 1).unwrap();
     now(&mut a[1], "get_song", json!({})).unwrap();
@@ -675,7 +676,7 @@ fn several_ais_share_a_song() {
         s.p.validate().unwrap();
         assert!(s.p.tracks.iter().filter(|t| t.name.starts_with("AI ")).all(|t| t.patterns[0].len() == 2 && t.clips.len() == 2));
         let t = s.p.tracks.iter().find(|t| t.name == "AI 0 0").unwrap();
-        assert!((t.pan - 0.5).abs() < 1e-3 && !t.mute && (t.level - 10f32.powf(-5. / 20.)).abs() < 0.01, "{} {} {}", t.pan, t.mute, t.level);
+        assert!((t.pan - 0.5).abs() < 1e-3 && (t.level - 10f32.powf(-5. / 20.)).abs() < 0.01, "{} {} {}", t.pan, t.mute, t.level);
     }
     // Each takes back and repeats only its own.
     let pan = |s: &Studio| s.p.tracks.iter().find(|t| t.name == "AI 0 0").unwrap().pan;
@@ -751,4 +752,150 @@ fn a_take_survives_the_loss_of_its_track() {
     let lane = a[1].recording_lane;
     a[1].put_audio(Track::sample("Take".into(), vec![[0.2; 2]; 9000], 48000, 106., 4.), Some(lane));
     assert_eq!((a[1].p.tracks.len(), a[1].p.tracks[0].clips.len()), (n, first));
+}
+#[test]
+fn a_sound_that_a_friend_adds_arrives_whole() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut all = party(3);
+    let wave: Vec<_> = (0..60000).map(|i| [(i as f32 * 0.03).sin() * 0.4, (i as f32 * 0.07).cos() * 0.1234567]).collect();
+    let t = Track::sample("Guitar".into(), wave.clone(), 44100, 120., 0.);
+    all[1].p.tracks.push(t);
+    net::LOSE.store(true, Relaxed);
+    done(&mut all[1]);
+    let ctx = Context::default();
+    let clock = Instant::now();
+    let mut seen = false;
+    while !same(&all) || all.iter().any(|s| s.p.tracks.last().unwrap().name != "Guitar") {
+        all.iter_mut().for_each(|s| s.co_step(&ctx));
+        let t = all[0].p.tracks.last().unwrap();
+        if t.name == "Guitar" && all[0].co_arriving(&t.audio).is_some() {
+            seen = true;
+        }
+        assert!(clock.elapsed().as_secs() < 30, "the sound that was lost is asked for again");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert!(seen, "the clip says that its sound is on the way");
+    for s in &all {
+        let t = s.p.tracks.last().unwrap();
+        assert!(*t.audio == wave && s.co_arriving(&t.audio).is_none() && s.dirty);
+    }
+}
+#[test]
+fn a_song_closed_too_early_still_gets_its_sounds() {
+    let mut all = party(2);
+    let wave: Vec<_> = (0..50000).map(|i| [(i as f32 * 0.05).sin() * 0.3; 2]).collect();
+    let real = Arc::new(wave.clone().into());
+    let h = doc::audio_sum(&wave);
+    // The host opened a song in which this sound had not arrived, and the friend has it.
+    let mut t = Track::sample("Late".into(), store::hollow(h, wave.len()).to_vec(), 44100, 120., 0.);
+    t.id = 0;
+    all[0].p.tracks.push(t);
+    all[1].co.keep(&real, h);
+    done(&mut all[0]);
+    run(&mut all, "the late sound", |a| same(a) && a.iter().all(|s| s.p.tracks.last().is_some_and(|t| t.name == "Late" && *t.audio == wave)));
+}
+#[test]
+fn mute_and_solo_are_for_oneself() {
+    let mut all = party(3);
+    all[1].p.tracks[0].mute = true;
+    all[1].p.tracks[1].solo = true;
+    done(&mut all[1]);
+    // Something that is shared, on the same track, goes after it.
+    all[1].p.tracks[0].level = 0.37;
+    done(&mut all[1]);
+    run(&mut all, "the volume", |a| same(a) && a.iter().all(|s| s.p.tracks[0].level == 0.37));
+    let heard = |s: &Studio| (s.p.tracks[0].mute, s.p.tracks[1].solo);
+    assert_eq!([heard(&all[0]), heard(&all[1]), heard(&all[2])], [(false, false), (true, true), (false, false)]);
+    // What a friend does on that track leaves the own mute alone.
+    all[0].p.tracks[0].pan = 0.5;
+    done(&mut all[0]);
+    run(&mut all, "the pan", |a| same(a) && a.iter().all(|s| s.p.tracks[0].pan == 0.5));
+    assert!(heard(&all[1]) == (true, true) && heard(&all[0]) == (false, false));
+}
+// The same song for all. The list may still name the place of a track that is gone.
+fn alike(all: &[Studio]) -> bool {
+    let quiet = |s: &Studio| !s.co.due && s.co.pending.is_empty() && s.co.queue.is_empty() && s.co.hollow.is_empty();
+    all.iter().all(|s| quiet(s) && s.co.mirror == all[0].co.mirror && s.co.truth == all[0].co.truth)
+}
+// Three friends record, delete, move and take back at once, each with the whole window drawn.
+#[test]
+fn nobody_falls_out_after_a_take() {
+    use eframe::App;
+    let hand = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        // RUSTLE_ROUNDS makes it look longer.
+        let rounds = std::env::var("RUSTLE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(4u32);
+        for seed in 1..=rounds {
+            let mut all = party(3);
+            let mut dice = seed.wrapping_mul(0x9e37_79b9);
+            let mut roll = move |n: usize| {
+                dice ^= dice << 13;
+                dice ^= dice >> 17;
+                dice ^= dice << 5;
+                (dice >> 7) as usize % n.max(1)
+            };
+            let eyes: Vec<Context> = (0..3).map(|_| Context::default()).collect();
+            let mut own = eframe::Frame::_new_kittest();
+            for s in &mut all {
+                s.a = None;
+                s.prefs.skip_updates = true;
+                (s.landing, s.demo) = (false, false);
+            }
+            let mut taking = [false; 3];
+            for step in 0..150 {
+                let k = roll(3);
+                let s = &mut all[k];
+                let n = s.p.tracks.len();
+                match roll(9) {
+                    0 | 1 if !taking[k] => {
+                        s.prefs.nested = roll(2) == 0 && n > 0;
+                        s.select(roll(n));
+                        s.new_take();
+                        taking[k] = true;
+                    }
+                    0..=2 if taking[k] => {
+                        // What the end of a recording does.
+                        let long = [1, 300, 20_000, 200_000][roll(4)];
+                        let t = Track::sample("Take".into(), (0..long).map(|i| [(i as f32 * 0.01).sin() * 0.3; 2]).collect(), 48000, s.p.bpm, roll(64) as f32);
+                        let lane = s.recording_lane;
+                        s.put_audio(t, Some(lane));
+                        s.record_peaks.clear();
+                        taking[k] = false;
+                    }
+                    3 if n > 2 => s.drop_track(roll(n)),
+                    4 if n > 1 => s.reorder(roll(n), if roll(2) == 0 { 1 } else { -1 }),
+                    5 => s.undo(roll(3) == 0),
+                    6 if n > 0 => {
+                        s.select(roll(n));
+                        s.inspect_track(s.sel);
+                    }
+                    7 if n > 1 => s.choose_channel(roll(n), roll(n + 1)),
+                    _ => s.tab = roll(3),
+                }
+                for (i, s) in all.iter_mut().enumerate() {
+                    let time = Some(1. + step as f64 * 0.05);
+                    let at = pos2(roll(1280) as f32, roll(760) as f32);
+                    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.))), time, events: vec![Event::PointerMoved(at)], ..Default::default() };
+                    let out = eyes[i].run(input, |ctx| s.update(ctx, &mut own));
+                    let _ = eyes[i].tessellate(out.shapes, 1.);
+                    s.p.validate().unwrap();
+                }
+            }
+            // And in the end all have the same song.
+            for n in 0..400 {
+                for (i, s) in all.iter_mut().enumerate() {
+                    s.inspect = false;
+                    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.))), time: Some(20. + n as f64 * 0.05), ..Default::default() };
+                    let _ = eyes[i].run(input, |ctx| s.update(ctx, &mut own));
+                }
+                if n > 5 && alike(&all) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            assert!(alike(&all), "round {seed}");
+        }
+    });
+    if let Err(e) = hand.unwrap().join() {
+        std::panic::resume_unwind(e);
+    }
 }

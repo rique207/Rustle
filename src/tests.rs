@@ -1765,3 +1765,85 @@ fn perf_ready() {
         println!("demo song, ready  digest {:016x}", digest(&p, 48000 * 20).0);
     }
 }
+#[test]
+fn a_track_plays_through_the_channel_that_was_chosen() {
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    let tone = || (0..48000).map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect::<Vec<_>>();
+    s.p.tracks = (0..3).map(|k| Track::sample(format!("T{k}"), tone(), 48000, 120., 0.)).collect();
+    s.p.tracks[1].clips.clear();
+    s.p.tracks[2].clips.clear();
+    s.p.tracks.iter_mut().for_each(|t| t.level = 1.);
+    let loud = |p: &Project| {
+        let mut e = Engine::new(p, 48000);
+        (0..20000).map(|i| e.frame(i, false)[0].abs()).fold(0f32, f32::max)
+    };
+    let own = loud(&s.p);
+    s.choose_channel(0, 1);
+    assert_eq!(s.p.channel_of(0), Some(1));
+    assert!((loud(&s.p) - own).abs() < 0.01, "as loud as before, and not twice");
+    s.p.tracks[1].level = 0.;
+    assert_eq!(loud(&s.p), 0., "only through that channel");
+    // No circle.
+    s.choose_channel(1, 0);
+    assert!(s.p.channel_of(1).is_none() && s.notice.take().is_some());
+    // Another one takes its place, and other copies and sidechains stay.
+    s.p.route(0, 2, 3);
+    s.choose_channel(0, 3);
+    assert_eq!((s.p.channel_of(0), s.p.tracks.len()), (Some(3), 4));
+    assert!(s.p.tracks[3].offstage());
+    assert_eq!(s.p.tracks[0].routing.sends, [(3, 1., false), (2, 1., true)]);
+    s.choose_channel(0, 0);
+    assert!(s.p.channel_of(0).is_none() && s.p.tracks[0].routing.to_master());
+    assert!((loud(&s.p) - own).abs() < 0.01);
+    // A subtrack leaves its main track.
+    assert!(s.p.route(0, 1, 1) && s.p.channel_of(0) == Some(1));
+    s.choose_channel(0, 2);
+    assert!(s.p.channel_of(0) == Some(2) && s.p.tracks[0].routing.parent.is_none());
+}
+#[test]
+#[ignore = "Needs an MP3 in RUSTLE_TEST_MP3"]
+fn an_mp3_travels_as_its_file() {
+    let t = crate::library::decode(std::path::Path::new(&std::env::var("RUSTLE_TEST_MP3").unwrap()), 120., 0.).unwrap();
+    let h = crate::co::doc_sum(&t.audio);
+    let load = crate::co::store::load(h, &t.audio, true);
+    let (a, same) = crate::co::store::open(h, &load).unwrap();
+    println!("{} KB for {} KB of sound", load.len() / 1024, t.audio.len() * 8 / 1024);
+    assert!(same && *a == *t.audio && load.len() * 4 < t.audio.len() * 8);
+    assert!(crate::co::store::load(h, &t.audio, false).len() > load.len());
+}
+// What the window waits for when a take ends, in a song with two sounds of five minutes.
+#[test]
+#[ignore = "Performance measurement"]
+fn perf_take() {
+    let long = |f: f32| (0..44100 * 283).map(|i| [(i as f32 * f).sin() * 0.4, (i as f32 * f * 1.3).cos() * 0.3]).collect::<Vec<_>>();
+    let mut s = super::Studio::new(None);
+    s.a = None;
+    s.p.tracks = vec![Track::sample("A".into(), long(0.011), 44100, 120., 0.), Track::sample("B".into(), long(0.017), 44100, 120., 0.)];
+    let clock = |name: &str, f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        f();
+        println!("{name:20} {:.1?}", t.elapsed());
+    };
+    let file = std::env::temp_dir().join("rustle-perf-take.rustle");
+    clock("save", &mut || s.p.save(&file).unwrap());
+    let mut a = vec![];
+    clock("copy of a take", &mut || a = long(0.02));
+    let mut t = None;
+    clock("take into a track", &mut || t = Some(Track::sample("T".into(), std::mem::take(&mut a), 48000, 120., 0.)));
+    clock("clone of the song", &mut || drop(s.p.clone()));
+    clock("new engine", &mut || drop(Engine::new(&s.p, 48000)));
+    clock("peaks", &mut || drop(t.as_ref().unwrap().range(0, 100000)));
+    clock("sum", &mut || drop(crate::co::doc_sum(&t.as_ref().unwrap().audio)));
+    clock("validate", &mut || s.p.validate().unwrap());
+    std::fs::remove_file(file).unwrap();
+}
+#[test]
+fn large_songs_are_saved_less_often() {
+    let mut p = Project::blank();
+    assert_eq!(p.patience().as_secs(), 4);
+    let t = Track::sample("A".into(), vec![[0.1; 2]; 12_500_000], 44100, 120., 0.);
+    p.tracks = vec![t.clone(), t];
+    // The same sound twice counts once.
+    assert_eq!(p.patience().as_secs(), 20);
+}

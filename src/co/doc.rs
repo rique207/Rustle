@@ -44,6 +44,7 @@ impl Key {
     }
 }
 // Listening to one track alone is up to everybody.
+pub const MUTE: &str = "mute";
 const OWN: [&str; 5] = ["patterns", "clips", "audio", "inserts", "solo"];
 const SLOT: [u8; 5] = [0, 1, 2, 3, 4];
 // An instrument is the slot with this number.
@@ -163,7 +164,11 @@ pub fn of(p: &Project, names: &mut Names, old: &Doc, sums: Sums) -> Option<Doc> 
         let light = Track { patterns: vec![], clips: vec![], inserts: vec![], audio: Arc::default(), ..t.clone() };
         let Ok(Value::Object(fields)) = serde_json::to_value(&light) else { return None };
         for (k, v) in fields.iter().filter(|(k, _)| !OWN.contains(&k.as_str())) {
-            doc.insert(Key::Track(id, k.clone()), json(v));
+            let k = Key::Track(id, k.clone());
+            // Everybody mutes for themselves. The list keeps how it was in the beginning, for
+            // those who come in later.
+            let first = old.get(&k).filter(|_| matches!(&k, Key::Track(_, k) if k == MUTE)).cloned();
+            doc.insert(k, first.unwrap_or_else(|| json(v)));
         }
         let mut field = |k: &str, v: Vec<u8>| doc.insert(Key::Track(id, k.into()), v);
         if !t.audio.is_empty() {
@@ -439,6 +444,9 @@ fn build(
     }
     for k in ["patterns", "clips", "audio", "inserts"] {
         fields.insert(k.into(), Value::Array(vec![]));
+    }
+    if let Some(t) = old {
+        fields.insert(MUTE.into(), t.mute.into());
     }
     fields.insert("solo".into(), old.is_some_and(|t| t.solo).into());
     let mut t: Track = serde_json::from_value(Value::Object(fields)).ok()?;

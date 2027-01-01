@@ -28,6 +28,8 @@ use std::{
 pub use doc::name_tracks as name;
 pub use view::{Lanes, Sight};
 
+// Many messages of friends are drawn at once. Each pointer that moves sends a lot of them.
+const SOON: std::time::Duration = std::time::Duration::from_millis(15);
 // What a step of undo takes back: each value before and after.
 type Change = Vec<(Key, Option<Vec<u8>>, Option<Vec<u8>>)>;
 
@@ -456,7 +458,7 @@ impl Studio {
         };
         let ctx = ctx.clone();
         self.co.way = Some(Way::new(book.took[0].unwrap_or(4.)));
-        self.co.net = Some(Net::open(invite.key, None, move || ctx.request_repaint()));
+        self.co.net = Some(Net::open(invite.key, None, move || ctx.request_repaint_after(SOON)));
         self.co.invite = Some(invite);
         self.co.people = vec![Person { id: 0, name: self.co_name(), color: 0 }];
     }
@@ -492,7 +494,7 @@ impl Studio {
         book.save();
         self.co.way = Some(Way::new(usual));
         let ctx = ctx.clone();
-        self.co.net = Some(Net::open(device, Some(id), move || ctx.request_repaint()));
+        self.co.net = Some(Net::open(device, Some(id), move || ctx.request_repaint_after(SOON)));
         (self.co.guest, self.co.token, self.co.open) = (true, token, true);
         true
     }

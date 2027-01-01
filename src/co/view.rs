@@ -307,7 +307,7 @@ impl Studio {
             }
         }
         if busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
     }
     pub fn co_menu(&mut self, ui: &mut Ui) {

@@ -80,6 +80,8 @@ struct Prefs {
     compensation: f32,
     // What was measured, for each pair of output and microphone.
     delays: Vec<(String, f32)>,
+    // How far the buffer had to grow, for each driver and output.
+    steps: Vec<(String, usize)>,
     light: bool,
     theme: usize,
     scale: f32,
@@ -285,6 +287,8 @@ struct Studio {
     meter: f32,
     peaks: Vec<f32>,
     lastsave: Instant,
+    // When the window was drawn last.
+    drawn: Instant,
     // The last automatic save went wrong.
     save_failed: bool,
     // Changed since the last copy of a song that has no file.
@@ -330,7 +334,7 @@ impl Studio {
         let path: Option<PathBuf> = None;
         let p = Project::blank();
         prefs.driver = prefs.driver.min(driver::NAMES.len() - 1);
-        let a = Audio::configured(&p, prefs.driver, &prefs.output, &prefs.input, prefs.buf)
+        let a = Audio::configured(&p, prefs.driver, &prefs.output, &prefs.input, dialogs::AutoSize::recall(&prefs).of(prefs.driver, prefs.buf))
             .or_else(|e| {
                 status = format!(
                     "{} unavailable ({e}). Using WASAPI.",
@@ -371,7 +375,7 @@ impl Studio {
             browser: Default::default(),
             config_tab: 0,
             audio_error: None,
-            auto_size: Default::default(),
+            auto_size: dialogs::AutoSize::recall(&prefs),
             pulse: Default::default(),
             delay: None,
             delay_said: String::new(),
@@ -433,6 +437,7 @@ impl Studio {
             meter: 0.,
             peaks: vec![],
             lastsave: Instant::now(),
+            drawn: Instant::now(),
             save_failed: false,
             unkept: false,
             check: Instant::now(),

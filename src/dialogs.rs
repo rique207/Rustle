@@ -615,13 +615,13 @@ impl Studio {
                     frames as f32 * 1000. / a.hz as f32
                 );
             }
-            let own = self.prefs.buf == 0;
+            let own = AutoSize::grows(self.prefs.driver, self.prefs.buf);
             ui.weak(line).on_hover_text(format!(
                 "Last block rendered in {:.2} ms",
                 a.state.render_us.load(Relaxed) as f32 / 1000.
             ));
             let lost = a.state.xruns.load(Relaxed);
-            let size = driver::sizes(self.prefs.driver)[self.auto_size.step];
+            let size = if self.auto_size.step > 0 { driver::sizes(self.prefs.driver)[self.auto_size.step] } else { 0 };
             if own && self.auto_size.stuck {
                 ui.colored_label(
                     rgb(235, 165, 86),
@@ -833,7 +833,7 @@ impl Studio {
     pub fn tend_audio(&mut self, now: std::time::Instant) {
         let Some(a) = &self.a else { return };
         let lost = a.state.xruns.load(Relaxed);
-        let steady = self.prefs.buf == 0 && self.playing() && !self.recording();
+        let steady = AutoSize::grows(self.prefs.driver, self.prefs.buf) && self.playing() && !self.recording();
         if !self.auto_size.hears(lost, steady, now) {
             return;
         }
@@ -842,13 +842,20 @@ impl Studio {
             self.auto_size.stuck = true;
             return;
         }
-        self.audio_draft = (self.prefs.driver, self.prefs.output.clone(), self.prefs.input.clone(), 0);
+        self.audio_draft = (self.prefs.driver, self.prefs.output.clone(), self.prefs.input.clone(), self.prefs.buf);
         self.auto_size.step += 1;
         if self.apply_audio().is_err() {
             self.auto_size.step = before;
             self.auto_size.stuck = true;
             if self.a.is_none() {
                 let _ = self.apply_audio();
+            }
+        } else {
+            let way = format!("{}|{}", self.prefs.driver, self.prefs.output);
+            self.prefs.steps.retain(|s| s.0 != way);
+            self.prefs.steps.push((way, self.auto_size.step));
+            if !cfg!(test) {
+                self.persist();
             }
         }
         self.audio_draft = draft;
@@ -1512,7 +1519,25 @@ pub struct AutoSize {
 }
 impl AutoSize {
     pub fn of(&self, driver: usize, buf: u32) -> u32 {
-        if buf > 0 { buf } else { driver::sizes(driver)[self.step] }
+        let own = driver::sizes(driver)[self.step];
+        if buf == 0 {
+            own
+        } else if self.step > 0 && Self::grows(driver, buf) {
+            buf.max(own)
+        } else {
+            buf
+        }
+    }
+    // Windows never goes below about 20 ms on its own outputs. A smaller size that somebody
+    // chose there gains nothing, so it is the least and not a rule.
+    pub fn grows(driver: usize, buf: u32) -> bool {
+        buf == 0 || matches!(driver, 0 | 2 | 3)
+    }
+    // A song that needed a larger buffer yesterday crackles again today, until it grew anew.
+    pub fn recall(prefs: &crate::Prefs) -> Self {
+        let way = format!("{}|{}", prefs.driver, prefs.output);
+        let step = prefs.steps.iter().find(|s| s.0 == way).map_or(0, |s| s.1.min(2));
+        Self { step, ..Default::default() }
     }
     // Whether the sound dropped out again and again. One gap, as when a plug-in loads, does
     // not count, nor does the first second of playing.
@@ -1582,7 +1607,13 @@ fn automatic_buffer_grows_only_when_the_sound_drops_out() {
         s.tend_audio(at(ms));
     }
     assert!(s.auto_size.stuck && size(&s) == 6144);
-    // A size of your own is never changed.
+    // The next start begins where the sound was whole, but never with the largest ones.
+    assert_eq!(AutoSize::recall(&s.prefs).step, 2);
+    // On the outputs of Windows, a size of your own is only the least.
+    assert!(AutoSize::grows(0, 32) && !AutoSize::grows(1, 32));
+    let grown = AutoSize { step: 1, ..Default::default() };
+    assert_eq!((grown.of(0, 32), grown.of(0, 4096), grown.of(1, 32), AutoSize::default().of(0, 32)), (2048, 4096, 32, 32));
+    // With a driver of its own it is never changed.
     s.audio_draft.3 = 256;
     s.settle_audio(false);
     for _ in 0..8 {

@@ -669,6 +669,13 @@ impl eframe::App for Studio {
         }
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        // A mouse that moves asks for a picture each time, which is 180 a second on a fast
+        // screen and keeps the graphics card busy for nothing.
+        const LEAST: Duration = Duration::from_millis(9);
+        if !cfg!(test) {
+            std::thread::sleep(LEAST.saturating_sub(self.drawn.elapsed()));
+            self.drawn = std::time::Instant::now();
+        }
         if matches!(ctx.cumulative_pass_nr(), 1 | 4) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }

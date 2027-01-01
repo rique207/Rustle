@@ -134,6 +134,9 @@ impl Studio {
     pub fn guessed_delay(&self) -> f32 {
         let Some(a) = &self.a else { return 0. };
         let block = a.state.block_frames.load(std::sync::atomic::Ordering::Relaxed) as f32 * 1000. / a.hz as f32;
+        let whole = self.auto_size.of(self.prefs.driver, self.prefs.buf) as f32 * 1000. / a.hz as f32;
+        // Windows asks for small pieces, and keeps the whole buffer full.
+        let block = if self.prefs.driver == 0 { block.max(whole) } else { block };
         guess(self.prefs.driver, by_air(&a.name, &outputs()), block)
     }
     fn delay_way(&self) -> String {

@@ -66,6 +66,9 @@ impl View<'_> {
                 p.text(r.left_top() + vec2(16., 14.), Align2::LEFT_TOP, &name, FontId::proportional(25.), rgb(244, 244, 246));
                 let note = match (&bank, made) {
                     (None, _) => format!("Preparing the samples… {:.0}%", slot.progress() * 100.),
+                    (Some(b), _) if !b.missing.is_empty() && vault::AWAITED.load(std::sync::atomic::Ordering::Relaxed) > 0 => {
+                        format!("Receiving the samples of a friend… {} left", vault::AWAITED.load(std::sync::atomic::Ordering::Relaxed))
+                    }
                     (Some(b), _) if !b.missing.is_empty() => {
                         let first = Path::new(&b.missing[0]).file_name().unwrap_or_default().to_string_lossy();
                         format!("{} not found: {first}", b.missing.len())

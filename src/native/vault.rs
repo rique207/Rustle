@@ -184,6 +184,25 @@ impl Slot {
 }
 static OPEN: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
 static FILES: Mutex<Option<HashMap<String, Weak<Sample>>>> = Mutex::new(None);
+// Samples of friends, which lie somewhere else here. The song keeps the names they have there.
+static REAL: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+// How many are still on their way.
+pub static AWAITED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn real(file: &str) -> PathBuf {
+    let list = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    list.as_ref().and_then(|l| l.get(file).cloned()).unwrap_or_else(|| file.into())
+}
+pub fn stand_in(list: Vec<(String, PathBuf)>) {
+    let names: std::collections::HashSet<String> = list.iter().map(|x| x.0.clone()).collect();
+    REAL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).extend(list);
+    if let Some(f) = FILES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        f.retain(|k, _| !names.contains(k));
+    }
+    // Instruments that were opened without them are opened again.
+    if let Some(o) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        o.retain(|k, _| !serde_json::from_str::<Patch>(k).is_ok_and(|p| p.zones.iter().any(|z| names.contains(&z.file))));
+    }
+}
 pub fn fetch(data: &[u8]) -> Arc<Slot> {
     let v = super::Kind::Vault.values(data);
     let own = v[INSTRUMENT] as usize >= shelf::SHELF.len();
@@ -247,7 +266,7 @@ fn gather(patch: &Patch, step: &dyn Fn(f32)) -> Bank {
                 bank.full = true;
                 continue;
             }
-            None => match crate::library::decode(Path::new(&z.file), 120., 0.) {
+            None => match crate::library::decode(&real(&z.file), 120., 0.) {
                 Ok(t) => {
                     let s = Arc::new(Sample { frames: t.audio.to_vec(), hz: t.hz as f32 });
                     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());

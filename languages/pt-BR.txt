@@ -1142,6 +1142,7 @@ You	Você
 Send away	Remover
 {} recordings on their way…	{} gravações a caminho…
 The owner of the song is gone. This is your own copy until they are back	O dono da música saiu. Esta é a sua cópia até ele voltar
+Receiving the samples of a friend… {} left	Recebendo os samples de um amigo… faltam {}
 Track of this clip	Track deste clip
 Moves only this clip to another track	Move só este clip para outra track
 Mixer channel	Canal do Mixer

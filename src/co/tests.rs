@@ -755,12 +755,11 @@ fn a_take_survives_the_loss_of_its_track() {
 }
 #[test]
 fn a_sound_that_a_friend_adds_arrives_whole() {
-    use std::sync::atomic::Ordering::Relaxed;
     let mut all = party(3);
     let wave: Vec<_> = (0..60000).map(|i| [(i as f32 * 0.03).sin() * 0.4, (i as f32 * 0.07).cos() * 0.1234567]).collect();
     let t = Track::sample("Guitar".into(), wave.clone(), 44100, 120., 0.);
     all[1].p.tracks.push(t);
-    net::LOSE.store(true, Relaxed);
+    *net::LOSE.lock().unwrap() = Some(doc::audio_sum(&wave));
     done(&mut all[1]);
     let ctx = Context::default();
     let clock = Instant::now();
@@ -898,4 +897,74 @@ fn nobody_falls_out_after_a_take() {
     if let Err(e) = hand.unwrap().join() {
         std::panic::resume_unwind(e);
     }
+}
+#[test]
+fn friends_hear_the_samples_and_read_the_notes() {
+    use crate::native::{vault, Kind};
+    let dir = std::env::temp_dir().join(format!("rustle-co-vault-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wave = |f: f32| (0..9000).map(|i| [(i as f32 * f).sin() * 0.4; 2]).collect::<Vec<_>>();
+    let write = |name: &str, x: &[[f32; 2]]| {
+        let spec = hound::WavSpec { channels: 2, sample_rate: 44100, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut w = hound::WavWriter::create(dir.join(name), spec).unwrap();
+        x.iter().flatten().for_each(|v| w.write_sample(*v).unwrap());
+        w.finalize().unwrap();
+    };
+    let names: Vec<String> = (0..5).map(|k| format!("Hit {k}.wav")).collect();
+    names.iter().enumerate().for_each(|(k, n)| write(n, &wave(0.01 * (k + 1) as f32)));
+    write("Secret.wav", &wave(0.3));
+    let mut all = party(3);
+    let sampler = |files: &[String]| {
+        let zones = files.iter().enumerate().map(|(k, f)| vault::Zone { file: dir.join(f).display().to_string(), lo: k as u8, hi: k as u8, ..Default::default() }).collect();
+        let patch = vault::Patch { name: "Hits".into(), zones };
+        let mut v = vault::ready(0);
+        v[vault::INSTRUMENT] = vault::OWN as f32;
+        let mut t = Track::new(Sound::Keys, 1);
+        t.instrument = Some(Kind::Vault.restore(&vault::join(&v, Some(&serde_json::to_string(&patch).unwrap()))));
+        t
+    };
+    // A guest brings an instrument of five samples.
+    all[1].p.tracks.push(sampler(&names));
+    done(&mut all[1]);
+    let files = |s: &Studio| names.iter().filter(|n| s.co.files.here.values().len() >= 5 && !n.is_empty()).count();
+    run(&mut all, "the samples", |a| same(a) && a.iter().all(|s| files(s) == 5));
+    let data = all[2].p.tracks.last().unwrap().instrument.as_ref().unwrap().data.clone();
+    for z in vault::patch(&data).unwrap().zones {
+        let here = vault::real(&z.file);
+        assert!(here != std::path::Path::new(&z.file) && std::fs::read(here).unwrap() == std::fs::read(&z.file).unwrap());
+    }
+    // Saving writes them beside the song of a friend, even when the first ones are gone.
+    names.iter().for_each(|n| std::fs::remove_file(dir.join(n)).unwrap());
+    assert!(vault::fetch(&data).wait().missing.is_empty());
+    let song = dir.join("copy/Song.rustle");
+    std::fs::create_dir_all(song.parent().unwrap()).unwrap();
+    all[2].p.archive(&song).unwrap();
+    let saved = std::fs::read_dir(song.with_file_name("Samples")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("Vault-")).count();
+    assert_eq!(saved, 5);
+    // A name that somebody else wrote never makes this computer give a file away.
+    all[2].co.files.tried.insert(dir.join("Secret.wav").display().to_string());
+    all[2].p.tracks.push(sampler(&["Secret.wav".into()]));
+    done(&mut all[2]);
+    run(&mut all, "the name", |a| same(a) && a[0].p.tracks.len() == a[2].p.tracks.len());
+    let ctx = Context::default();
+    for _ in 0..40 {
+        all.iter_mut().for_each(|s| s.co_step(&ctx));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(all.iter().all(|s| s.co.files.here.values().all(|p| !p.ends_with("Secret.wav"))));
+
+    // Two people write into the notes at the same moment.
+    let steps = all[0].co.undo.len();
+    let put = |s: &mut Studio, text: &str| {
+        let text = format!("{}\n{text}", s.notes.text().trim_end());
+        s.notes.add(&text[text.rfind('\n').unwrap() + 1..]);
+    };
+    put(&mut all[0], "- [ ] Mix the bass");
+    run(&mut all, "the first line", |a| same(a) && a.iter().all(|s| s.notes.text().contains("bass")));
+    put(&mut all[1], "- From Ana");
+    put(&mut all[2], "- From Leo");
+    run(&mut all, "both lines", |a| same(a) && a.iter().all(|s| ["bass", "Ana", "Leo"].iter().all(|w| s.notes.text().contains(w))));
+    assert!(all.iter().all(|s| s.notes.text() == all[0].notes.text()));
+    assert_eq!(all[0].co.undo.len(), steps, "Ctrl Z of the song leaves the notes alone");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,5 +1,6 @@
 // Project notes: pages made of blocks, saved next to the project as a Markdown text file.
 use super::*;
+use crate::co::{doc::{json, read}, files::{NOTE, NOTES}};
 use crate::ui::{rgb, sub, txt, StudioButton as _};
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
@@ -129,7 +130,8 @@ impl Book {
         let mut book = Self {
             pages: vec![],
             page: 0,
-            next: 1,
+            // Friends write in the same notes, each with numbers of their own.
+            next: crate::co::doc::fresh() >> 12,
             focus: None,
             choice: 0,
             quiet: None,
@@ -197,6 +199,60 @@ impl Book {
         }
         out
     }
+    // For friends: the pages with the numbers of their blocks, and each block by itself.
+    pub fn share(&self) -> Vec<(String, Vec<u8>)> {
+        let pages: Vec<(&str, Vec<u64>)> = self.pages.iter().map(|p| (&p.title[..], p.blocks.iter().map(|b| b.id).collect())).collect();
+        let mut out = vec![(NOTES.to_owned(), json(&pages))];
+        for b in self.pages.iter().flat_map(|p| &p.blocks) {
+            let kind = match b.kind {
+                Text => 0,
+                Title(n) => n.clamp(1, 3),
+                Bullet => 4,
+                Number => 5,
+                Todo(done) => 6 + done as u8,
+                Quote => 8,
+                Divider => 9,
+            };
+            out.push((format!("{NOTE}{}", b.id), json(&(kind, b.indent, &b.text))));
+        }
+        out
+    }
+    // The notes as they are for everybody. False when nothing is new.
+    pub fn take<'a>(&mut self, get: &dyn Fn(&str) -> Option<&'a [u8]>, mut all: std::collections::BTreeSet<u64>) -> bool {
+        let Some(list) = get(NOTES).and_then(|v| read::<Vec<(String, Vec<u64>)>>(v)) else { return false };
+        let block = |id: u64| {
+            let (kind, indent, text) = read::<(u8, u8, String)>(get(&format!("{NOTE}{id}"))?)?;
+            let kind = match kind {
+                n @ 1..=3 => Title(n),
+                4 => Bullet,
+                5 => Number,
+                6 | 7 => Todo(kind == 7),
+                8 => Quote,
+                9 => Divider,
+                _ => Text,
+            };
+            Some(Block { id, kind, indent: indent.min(4), text })
+        };
+        let mut pages: Vec<Page> = list
+            .into_iter()
+            .map(|(title, ids)| Page { title, blocks: ids.into_iter().filter(|id| all.remove(id)).filter_map(block).collect() })
+            .collect();
+        // Written by two people at once, so the list of one of them does not know these.
+        if let Some(p) = pages.last_mut() {
+            p.blocks.extend(all.into_iter().filter_map(block));
+        }
+        for p in pages.iter_mut().filter(|p| p.blocks.is_empty()) {
+            p.blocks.push(self.block(Text, 0, String::new()));
+        }
+        if pages.is_empty() || pages == self.pages {
+            return false;
+        }
+        self.page = self.page.min(pages.len() - 1);
+        self.pages = pages;
+        // A step back would take away what the others wrote.
+        self.undo.clear();
+        true
+    }
     pub fn is_empty(&self) -> bool {
         self.pages.len() == 1
             && self.pages[0].title == "Notes"
@@ -213,6 +269,13 @@ impl Book {
             indent,
             text,
         }
+    }
+    #[cfg(test)]
+    pub fn add(&mut self, line: &str) {
+        let (kind, indent, text) = read_line(line);
+        let b = self.block(kind, indent, text);
+        self.blocks().push(b);
+        self.touch();
     }
     fn blocks(&mut self) -> &mut Vec<Block> {
         &mut self.pages[self.page].blocks

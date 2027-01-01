@@ -37,7 +37,8 @@ impl Project {
                 let file = Path::new(&z.file);
                 let out = dir.join(own_name(file));
                 let state = |f: &Path| fs::metadata(f).ok().map(|m| (m.len(), m.modified().ok()));
-                let Some(now) = state(file).filter(|_| file.parent() != Some(dir)) else {
+                let from = crate::native::vault::real(&z.file);
+                let Some(now) = state(&from).filter(|_| file.parent() != Some(dir)) else {
                     continue;
                 };
                 // Windows keeps the time of a file in its copy.
@@ -45,7 +46,7 @@ impl Project {
                     continue;
                 }
                 let tmp = dir.join(format!("Vault-{}.part", std::process::id()));
-                if fs::copy(file, &tmp).and_then(|_| fs::rename(&tmp, &out)).is_err() {
+                if fs::copy(&from, &tmp).and_then(|_| fs::rename(&tmp, &out)).is_err() {
                     let _ = fs::remove_file(tmp);
                 }
             }

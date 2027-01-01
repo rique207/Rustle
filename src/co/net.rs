@@ -80,6 +80,8 @@ pub enum In {
     Audio(Hash, Audio),
     // How many bytes of a sound are here, and of how many. Older friends do not tell, which is 0.
     Part(Hash, usize, usize),
+    // A file of an instrument.
+    File(Hash, std::path::PathBuf),
     // A sound did not get here.
     Lost(Hash),
     Left(u32),
@@ -87,6 +89,7 @@ pub enum In {
 enum Out {
     Send(Option<u32>, Arc<Vec<u8>>),
     Audio(u32, Hash, Audio),
+    File(u32, Hash, std::path::PathBuf),
     Look(Hash),
     Trust(u32),
     Drop(u32),
@@ -176,6 +179,9 @@ impl Net {
     pub fn audio(&self, to: u32, h: Hash, a: Audio) {
         let _ = self.out.send(Out::Audio(to, h, a));
     }
+    pub fn file(&self, to: u32, h: Hash, path: std::path::PathBuf) {
+        let _ = self.out.send(Out::File(to, h, path));
+    }
     // Looks for a sound among the ones that were kept here.
     pub fn look(&self, h: Hash) {
         let _ = self.out.send(Out::Look(h));
@@ -218,6 +224,21 @@ fn order(s: &Arc<Shared>, o: Out) {
                     store::forget(h);
                     s.tell(In::Lost(h));
                 }
+            });
+        }
+        Out::File(to, h, path) => {
+            // Versions that do not know this never ask for it.
+            let Some(link) = peers.get(&to).map(|p| p.link.clone()).filter(|l| l.alpn() == ALPN) else { return };
+            tokio::spawn(async move {
+                let Some(bytes) = tokio::task::spawn_blocking(move || super::files::load(h, &path)).await? else { return Ok(()) };
+                let mut w = link.open_uni().await?;
+                let _ = w.set_priority(-2);
+                w.write_all(&h).await?;
+                w.write_all(&(bytes.len() as u64).to_le_bytes()).await?;
+                w.write_all(&bytes).await?;
+                w.finish()?;
+                let _ = w.stopped().await;
+                Ok::<_, Fault>(())
             });
         }
         Out::Audio(to, h, a) => {
@@ -368,6 +389,11 @@ async fn talk(s: &Arc<Shared>, who: u32, link: Connection, mut w: SendStream, mu
                             return Err(e);
                         }
                     };
+                    if super::files::is_raw(&bytes) {
+                        let to = tokio::task::spawn_blocking(move || super::files::store(h, &bytes)).await;
+                        s.tell(to.ok().flatten().map_or(In::Lost(h), |p| In::File(h, p)));
+                        return Ok(());
+                    }
                     let a = tokio::task::spawn_blocking(move || {
                         let (a, same) = store::open(h, &bytes)?;
                         if let Some(d) = store::dir().filter(|_| same) {
@@ -542,7 +568,7 @@ fn audio_arrives_exactly() {
 #[cfg(test)]
 pub static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-pub static LOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static LOSE: Mutex<Option<Hash>> = Mutex::new(None);
 // Computers on one desk, for tests: the first is the host.
 #[cfg(test)]
 pub fn desk(n: usize) -> Vec<Net> {
@@ -565,12 +591,16 @@ pub fn desk(n: usize) -> Vec<Net> {
                         Out::Send(Some(k), m) => got(k as usize, &m),
                         Out::Send(None, m) => trusted.iter().for_each(|k| got(*k, &m)),
                         Out::Look(_) => {}
+                        Out::File(k, h, path) => {
+                            let load = super::files::load(h, &path).unwrap();
+                            let _ = to[k as usize].send(In::File(h, super::files::store(h, &load).unwrap()));
+                        }
                         Out::Trust(k) => trusted.push(k as usize),
                         Out::Audio(k, h, a) => {
                             let load = store::load(h, &a, true);
                             SENT.fetch_add(load.len(), std::sync::atomic::Ordering::Relaxed);
                             // The first one is lost on the way.
-                            let m = match LOSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            let m = match LOSE.lock().unwrap().take_if(|x| *x == h).is_some() {
                                 true => In::Lost(h),
                                 false => In::Audio(h, store::open(h, &load).unwrap().0),
                             };
@@ -626,4 +656,17 @@ fn sounds_cross_the_real_line() {
     }));
     assert!(*parts.lock().unwrap() > 5);
     println!("5.6 MB in {:?}", clock.elapsed());
+    if std::env::var_os("RUSTLE_OLD_LINE").is_some() {
+        return;
+    }
+    // A sample of an instrument goes as its file.
+    use sha2::Digest;
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let file = std::env::temp_dir().join(format!("rustle-line-{}.wav", std::process::id()));
+    std::fs::write(&file, &data).unwrap();
+    let h: Hash = sha2::Sha256::digest(&data).into();
+    host.file(1, h, file.clone());
+    wait(&guest, Box::new(move |m| matches!(m, In::File(x, to) if x == h && std::fs::read(&to).unwrap() == data)));
+    std::fs::remove_file(file).unwrap();
+    println!("sample arrived");
 }

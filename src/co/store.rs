@@ -55,12 +55,19 @@ pub fn forget(h: Hash) {
 }
 pub fn keep(dir: &Path, h: Hash, load: &[u8]) {
     let to = place(dir, h);
-    if to.is_file() || fs::create_dir_all(dir).is_err() {
-        return;
+    write(dir, &to, load);
+}
+pub fn write(dir: &Path, to: &Path, load: &[u8]) -> bool {
+    if to.is_file() {
+        return true;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return false;
     }
     let part = to.with_extension(format!("{}.part", std::process::id()));
-    if fs::write(&part, load).and_then(|_| fs::rename(&part, &to)).is_err() {
+    if fs::write(&part, load).and_then(|_| fs::rename(&part, to)).is_err() {
         let _ = fs::remove_file(part);
+        return false;
     }
     // The ones that were not used for the longest time make room.
     let mut all: Vec<_> = fs::read_dir(dir)
@@ -71,12 +78,15 @@ pub fn keep(dir: &Path, h: Hash, load: &[u8]) {
         .collect();
     all.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut total = 0;
-    for (_, n, f) in all {
+    for (time, n, f) in all {
         total += n;
-        if total > ROOM && f != to {
+        // What came today may be playing right now.
+        let old = time.and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 12 * 3600);
+        if total > ROOM && f != to && (old || total > 4 * ROOM) {
             let _ = fs::remove_file(f);
         }
     }
+    true
 }
 pub fn find(dir: &Path, h: Hash) -> Option<Audio> {
     let file = place(dir, h);

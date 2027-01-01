@@ -48,7 +48,7 @@ pub const MUTE: &str = "mute";
 const OWN: [&str; 5] = ["patterns", "clips", "audio", "inserts", "solo"];
 const SLOT: [u8; 5] = [0, 1, 2, 3, 4];
 // An instrument is the slot with this number.
-const SYNTH: u64 = 0;
+pub const SYNTH: u64 = 0;
 
 pub fn fresh() -> u64 {
     use std::hash::{BuildHasher, RandomState};
@@ -111,13 +111,13 @@ fn follow(names: &[u64], old: impl Fn(u64) -> Option<Vec<u8>>, new: &[Vec<u8>]) 
     }
     out
 }
-fn json(v: &impl Serialize) -> Vec<u8> {
+pub fn json(v: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 fn pack(v: &impl Serialize) -> Vec<u8> {
     bincode::serialize(v).unwrap_or_default()
 }
-fn read<'a, T: Deserialize<'a>>(v: &'a [u8]) -> Option<T> {
+pub fn read<'a, T: Deserialize<'a>>(v: &'a [u8]) -> Option<T> {
     serde_json::from_slice(v).ok()
 }
 fn unpack<T: serde::de::DeserializeOwned>(v: &[u8]) -> Option<T> {

@@ -1,8 +1,9 @@
 // Several people work on one song, each in their own Rustle. Whoever opened the song is the
 // host: changes of the others pass through that computer, which decides their order. What is
 // played, looked at and selected stays with each person, and only what is in the song is shared.
-mod doc;
+pub mod doc;
 mod net;
+pub mod files;
 pub mod store;
 mod tape;
 mod view;
@@ -178,6 +179,7 @@ pub struct Desk {
     undo: Vec<Change>,
     redo: Vec<Change>,
     audio: HashMap<Hash, Audio>,
+    files: files::Files,
     // The place of a recording in memory stays taken for as long as its sum is known. A new
     // one that came to lie there would be given the sum of the old one.
     sums: HashMap<usize, (std::sync::Weak<crate::wave::Wave>, Hash)>,
@@ -231,7 +233,8 @@ impl Desk {
     // The song as a list. None while some new audio is still being summed up.
     fn list(&mut self, p: &Project) -> Option<Doc> {
         let mut names = self.names.clone();
-        let doc = doc::of(p, &mut names, &self.mirror, &|a| self.sum(a))?;
+        let mut doc = doc::of(p, &mut names, &self.mirror, &|a| self.sum(a))?;
+        doc.extend(self.files.list.iter().map(|(k, v)| (k.clone(), v.clone())));
         self.names = names;
         Some(doc)
     }
@@ -312,7 +315,7 @@ fn sounds(p: &Project) -> impl Iterator<Item = &Audio> {
         .filter(|a| !a.is_empty())
 }
 fn change(old: &Doc, edit: &Edit, new: &Doc) -> Change {
-    edit.iter().map(|(k, _)| (k.clone(), old.get(k).cloned(), new.get(k).cloned())).filter(|c| c.1 != c.2).collect()
+    edit.iter().filter(|(k, _)| !files::beside(k)).map(|(k, _)| (k.clone(), old.get(k).cloned(), new.get(k).cloned())).filter(|c| c.1 != c.2).collect()
 }
 fn short(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(24).collect::<String>().trim().to_string()
@@ -372,6 +375,7 @@ impl Studio {
         if !self.history && !self.changed {
             self.co_enter();
             self.co_local();
+            self.co_beside();
             if !self.co.due {
                 self.co_take();
             }
@@ -594,6 +598,8 @@ impl Studio {
             }
             In::Left(who) => self.co_gone(who),
             In::Audio(h, a) => self.co_audio(h, a),
+            In::File(h, path) => self.co_file(h, path),
+            In::Part(h, ..) | In::Lost(h) if self.co.files.alive(h) => {}
             In::Part(h, got, n) => drop(self.co.parts.insert(h, (got, n))),
             In::Lost(h) => {
                 self.co.parts.remove(&h);
@@ -727,6 +733,12 @@ impl Studio {
         }
     }
     fn co_need(&mut self, who: u32, h: Hash) {
+        if let Some(path) = self.co.files.here.get(&h) {
+            if let Some(n) = &self.co.net {
+                n.file(who, h, path.clone());
+            }
+            return;
+        }
         match self.co.audio.get(&h).filter(|_| !self.co.hollow.contains(&h)) {
             Some(a) => {
                 if let Some(n) = &self.co.net {
@@ -833,7 +845,7 @@ impl Studio {
             }
             self.co.undo = steps.into_iter().skip(1).filter(|c| !c.is_empty()).collect();
             self.co.truth = self.co.mirror.clone();
-            (self.co.live, self.co.run) = (true, doc::fresh());
+            (self.co.live, self.co.run, self.co.files.look) = (true, doc::fresh(), true);
         }
         for (who, name) in std::mem::take(&mut self.co.entering) {
             let color = (0..8).find(|c| !self.co.people.iter().any(|p| p.color == *c)).unwrap_or(who as u8 % 8);
@@ -910,6 +922,7 @@ impl Studio {
             if let (Key::Slot(t, n, 3), Some(v)) = (k, v) {
                 self.co.plugs.insert((*t, *n), v.clone());
             }
+            self.co.files.look |= files::is_vault(k);
         }
         let step = match base {
             Some(b) => change(&b, &doc::diff(&b, &self.co.mirror), &self.co.mirror),
@@ -991,6 +1004,7 @@ impl Studio {
                     self.co_arrive(doc, title, run, seen);
                     (self.co.me, self.co.people, self.co.waiting) = (you, people, false);
                     (self.co.online, self.co.trouble) = (true, String::new());
+                    self.co.files.anew();
                     self.co.asked.clear();
                     self.co.parts.clear();
                     self.co.lost.clear();
@@ -1049,6 +1063,11 @@ impl Studio {
         if news.is_empty() {
             return;
         }
+        if news.iter().all(|(k, _)| files::beside(k)) {
+            doc::apply(&mut self.co.mirror, &news);
+            return self.co_besides(&news, &view, None);
+        }
+        let before = self.co_samples(&news);
         let touched: HashSet<u64> = news.iter().filter_map(|(k, _)| k.track()).collect();
         // What is selected here is held by name while the numbers change.
         let names = &self.co.names.0;
@@ -1129,6 +1148,7 @@ impl Studio {
                 }
             }
         }
+        self.co_besides(&news, &view, before);
         if let Some(d) = self.co.list(&self.p) {
             self.co.mirror = d;
         }

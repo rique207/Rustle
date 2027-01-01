@@ -183,6 +183,8 @@ impl Studio {
             use rfd::MessageDialogResult::*;
             let answer = if cfg!(test) {
                 Yes
+            } else if let Some(yes) = ask::answer("Save the changes before closing the project?") {
+                yes.map_or(Cancel, |y| if y { Yes } else { No })
             } else {
                 rfd::MessageDialog::new()
                     .set_title("Rustle")

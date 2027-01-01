@@ -1,7 +1,8 @@
 // The drum kits of Vault. Every pad is a small model of what is hit and what hits it:
 // heads with their overtones, snare wires, plates of metal, seeds in a shell, and the
-// room around them.
+// room around them. The kits of a real drummer play recordings of a real set instead.
 use super::*;
+use crate::native::real::{self, Part};
 
 pub const KEYS: [u8; 17] = [35, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 48, 49, 51, 54, 56, 58];
 #[derive(Clone, Copy)]
@@ -72,6 +73,60 @@ pub struct Kit {
     dust: f32,
     // Machines hit the same way every time.
     pub exact: bool,
+    pub live: Option<Live>,
+}
+// How a kit plays the recorded set: speed of every drum, and how long it rings.
+pub struct Live {
+    kick: f32,
+    snare: f32,
+    toms: f32,
+    metal: f32,
+    ring: f32,
+}
+// The recording of a pad, and how fast it turns.
+fn live(kit: &Kit, pad: usize) -> Option<(Part, f32)> {
+    let l = kit.live.as_ref()?;
+    Some(match (pad, kit.pads[pad].1) {
+        (0, Kick(_)) => (Part::SoftKick, l.kick),
+        (1, Kick(_)) => (Part::Kick, l.kick),
+        (2, Stick(_)) => (Part::Stick, l.snare),
+        (3, Snare(_)) => (Part::Snare, l.snare),
+        (5, Snare(_)) => (Part::Rimshot, l.snare * 1.06),
+        (6, Tom(..)) => (Part::LowTom, l.toms),
+        // There are two toms; the one in between is the large one, tuned up.
+        (9, Tom(..)) => (Part::LowTom, l.toms * 1.27),
+        (11, Tom(..)) => (Part::HighTom, l.toms * 1.05),
+        (7, Hat(..)) => (Part::Closed, l.metal),
+        (8, Pedal(_)) => (Part::Pedal, l.metal),
+        (10, Hat(..)) => (Part::Open, l.metal),
+        (12, Crash(..)) => (Part::Crash, l.metal),
+        (13, Ride(..)) => (Part::Ride, l.metal),
+        _ => return None,
+    })
+}
+fn recorded(part: Part, speed: f32, ring: f32, vel: f32, turn: u8) -> Buf {
+    let levels = real::takes(part).1;
+    let level = ((vel * levels as f32).ceil() as usize).clamp(1, levels) - 1;
+    let x = real::hit(part, level, turn as usize);
+    let at = |i: isize| x.get(i.max(0) as usize).copied().unwrap_or([0.; 2]);
+    let top = loudest(&x);
+    let first = x.iter().position(|f| f[0].abs().max(f[1].abs()) > top * 0.3).unwrap_or(0) as f32 / speed;
+    let natural = x.len() as f32 / speed;
+    let long = (natural * ring.min(1.)) as usize;
+    (0..long)
+        .map(|i| {
+            let t = i as f32 * speed;
+            let (k, u) = (t as isize, t.fract());
+            let (a, b, c, d) = (at(k - 1), at(k), at(k + 1), at(k + 2));
+            // A shorter drum is damped after the stroke, not cut.
+            let damp = if ring < 1. { (-4.6 * (1. / ring - 1.) * (i as f32 - first).max(0.) / natural).exp() } else { 1. };
+            std::array::from_fn(|s| {
+                let (p, q) = ((c[s] - a[s]) * 0.5, (d[s] - b[s]) * 0.5);
+                let e = b[s] - c[s];
+                (((2. * e + p + q) * u - 3. * e - 2. * p - q) * u * u + p * u + b[s]) * damp
+            })
+        })
+        .collect()
 }
 const fn kick(hz: f32, drop: f32, speed: f32, fall: f32, skin: f32, beat: (f32, f32), drive: f32) -> Hit {
     Kick(self::Kick { hz, drop, speed, fall, skin, beat, drive })
@@ -107,7 +162,7 @@ pub static STUDIO: Kit = Kit {
         ("Cowbell", COW),
         ("Shaker", Seeds(7200., 0.1, false)),
     ],
-    room: (0.42, 1., 0.17), push: 1., dust: 0., exact: false,
+    room: (0.42, 1., 0.17), push: 1., dust: 0., exact: false, live: Some(Live { kick: 1., snare: 1., toms: 1., metal: 1., ring: 1. }),
 };
 pub static TAPE: Kit = Kit {
     pads: [
@@ -129,7 +184,7 @@ pub static TAPE: Kit = Kit {
         ("Cowbell", COW),
         ("Shaker", Seeds(5600., 0.1, false)),
     ],
-    room: (0.3, 0.8, 0.14), push: 2., dust: 6200., exact: false,
+    room: (0.3, 0.8, 0.14), push: 2., dust: 6200., exact: false, live: Some(Live { kick: 0.93, snare: 0.92, toms: 0.95, metal: 0.92, ring: 0.7 }),
 };
 pub static EIGHT: Kit = Kit {
     pads: [
@@ -151,7 +206,7 @@ pub static EIGHT: Kit = Kit {
         ("Cowbell", Box8),
         ("Clave", Wood(2480., 0.045)),
     ],
-    room: (0., 1., 0.), push: 1., dust: 0., exact: true,
+    room: (0., 1., 0.), push: 1., dust: 0., exact: true, live: None,
 };
 pub static TRAP: Kit = Kit {
     pads: [
@@ -173,7 +228,7 @@ pub static TRAP: Kit = Kit {
         ("Cowbell", Box8),
         ("Shaker", Seeds(9000., 0.07, false)),
     ],
-    room: (0.16, 0.5, 0.06), push: 1.6, dust: 0., exact: true,
+    room: (0.16, 0.5, 0.06), push: 1.6, dust: 0., exact: true, live: None,
 };
 pub static DEMBOW: Kit = Kit {
     pads: [
@@ -195,7 +250,7 @@ pub static DEMBOW: Kit = Kit {
         ("Cowbell", CHA),
         ("Maracas", Seeds(7600., 0.07, false)),
     ],
-    room: (0.26, 0.7, 0.1), push: 1.5, dust: 0., exact: false,
+    room: (0.26, 0.7, 0.1), push: 1.5, dust: 0., exact: false, live: None,
 };
 pub static HOUSE: Kit = Kit {
     pads: [
@@ -217,7 +272,7 @@ pub static HOUSE: Kit = Kit {
         ("Cowbell", COW),
         ("Shaker", Seeds(8000., 0.09, false)),
     ],
-    room: (0.3, 0.9, 0.08), push: 1.4, dust: 0., exact: true,
+    room: (0.3, 0.9, 0.08), push: 1.4, dust: 0., exact: true, live: None,
 };
 pub static BOOMBAP: Kit = Kit {
     pads: [
@@ -239,7 +294,7 @@ pub static BOOMBAP: Kit = Kit {
         ("Cowbell", COW),
         ("Shaker", Seeds(6200., 0.09, false)),
     ],
-    room: (0.24, 0.7, 0.18), push: 2.4, dust: 8200., exact: false,
+    room: (0.24, 0.7, 0.18), push: 2.4, dust: 8200., exact: false, live: Some(Live { kick: 1.08, snare: 1.07, toms: 1.05, metal: 0.95, ring: 0.55 }),
 };
 pub static ROCK: Kit = Kit {
     pads: [
@@ -261,7 +316,7 @@ pub static ROCK: Kit = Kit {
         ("Cowbell", COW),
         ("Ride bell", BELL),
     ],
-    room: (0.75, 1.5, 0.3), push: 1.7, dust: 0., exact: false,
+    room: (0.75, 1.5, 0.3), push: 1.7, dust: 0., exact: false, live: Some(Live { kick: 0.94, snare: 0.93, toms: 0.9, metal: 0.94, ring: 1. }),
 };
 pub static JAZZ: Kit = Kit {
     pads: [
@@ -283,7 +338,7 @@ pub static JAZZ: Kit = Kit {
         ("Ride bell", BELL),
         ("Shaker", Seeds(6600., 0.11, false)),
     ],
-    room: (0.55, 1.1, 0.2), push: 1., dust: 0., exact: false,
+    room: (0.55, 1.1, 0.2), push: 1., dust: 0., exact: false, live: Some(Live { kick: 1.16, snare: 1.1, toms: 1.2, metal: 1., ring: 1. }),
 };
 pub static LATIN: Kit = Kit {
     pads: [
@@ -305,7 +360,7 @@ pub static LATIN: Kit = Kit {
         ("Cowbell", COW),
         ("Cabasa", Seeds(9200., 0.12, true)),
     ],
-    room: (0.36, 0.9, 0.15), push: 1., dust: 0., exact: false,
+    room: (0.36, 0.9, 0.15), push: 1., dust: 0., exact: false, live: None,
 };
 pub static SAMBA: Kit = Kit {
     pads: [
@@ -327,7 +382,7 @@ pub static SAMBA: Kit = Kit {
         ("Agogo high", AGOGO),
         ("Ganza", Seeds(7400., 0.11, true)),
     ],
-    room: (0.45, 1.1, 0.17), push: 1., dust: 0., exact: false,
+    room: (0.45, 1.1, 0.17), push: 1., dust: 0., exact: false, live: None,
 };
 pub static BAILE: Kit = Kit {
     pads: [
@@ -349,7 +404,7 @@ pub static BAILE: Kit = Kit {
         ("Cowbell", Box8),
         ("Shaker", Seeds(8200., 0.06, false)),
     ],
-    room: (0.14, 0.5, 0.06), push: 2., dust: 0., exact: false,
+    room: (0.14, 0.5, 0.06), push: 2., dust: 0., exact: false, live: None,
 };
 pub static AFRO: Kit = Kit {
     pads: [
@@ -371,7 +426,7 @@ pub static AFRO: Kit = Kit {
         ("Djembe bass", Hand(82., 0.4, 0.1)),
         ("Shaker", Seeds(8400., 0.085, false)),
     ],
-    room: (0.3, 0.8, 0.11), push: 1.2, dust: 0., exact: false,
+    room: (0.3, 0.8, 0.11), push: 1.2, dust: 0., exact: false, live: None,
 };
 pub static TECHNO: Kit = Kit {
     pads: [
@@ -393,7 +448,7 @@ pub static TECHNO: Kit = Kit {
         ("Zap", Zap(210., 9., 0.16)),
         ("Shaker", Seeds(9400., 0.06, false)),
     ],
-    room: (0.5, 1.3, 0.1), push: 2., dust: 0., exact: true,
+    room: (0.5, 1.3, 0.1), push: 2., dust: 0., exact: true, live: None,
 };
 
 pub static FORRO: Kit = Kit {
@@ -416,7 +471,7 @@ pub static FORRO: Kit = Kit {
         ("Agogo high", AGOGO),
         ("Ganza", Seeds(7600., 0.1, true)),
     ],
-    room: (0.34, 0.9, 0.13), push: 1., dust: 0., exact: false,
+    room: (0.34, 0.9, 0.13), push: 1., dust: 0., exact: false, live: None,
 };
 pub static PHONK: Kit = Kit {
     pads: [
@@ -438,7 +493,7 @@ pub static PHONK: Kit = Kit {
         ("Cowbell", Box8),
         ("Shaker", Seeds(7000., 0.07, false)),
     ],
-    room: (0.2, 0.6, 0.08), push: 3.6, dust: 9800., exact: true,
+    room: (0.2, 0.6, 0.08), push: 3.6, dust: 9800., exact: true, live: None,
 };
 pub static DISCO: Kit = Kit {
     pads: [
@@ -460,7 +515,7 @@ pub static DISCO: Kit = Kit {
         ("Cowbell", COW),
         ("Shaker", Seeds(7800., 0.09, true)),
     ],
-    room: (0.22, 0.6, 0.09), push: 1.3, dust: 0., exact: false,
+    room: (0.22, 0.6, 0.09), push: 1.3, dust: 0., exact: false, live: Some(Live { kick: 1.08, snare: 1.1, toms: 1., metal: 1.1, ring: 0.5 }),
 };
 pub static ORCHESTRA: Kit = Kit {
     pads: [
@@ -482,7 +537,7 @@ pub static ORCHESTRA: Kit = Kit {
         ("Bell plate", BELL),
         ("Shaker", Seeds(6400., 0.12, false)),
     ],
-    room: (1.5, 2., 0.26), push: 1., dust: 0., exact: false,
+    room: (1.5, 2., 0.26), push: 1., dust: 0., exact: false, live: None,
 };
 
 // Overtones of a head in the open, and of one with a closed body of air below it.
@@ -638,7 +693,14 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
     let mut o: Buf = vec![];
     // Part of the room that this sound gets.
     let mut open = 1.;
+    let tape = live(kit, pad);
+    if let Some((part, speed)) = tape {
+        // The room of the recording is already in it.
+        open = if matches!(hit, Kick(_)) { 0.15 } else { 0.4 };
+        o = recorded(part, speed * vary, kit.live.as_ref().map_or(1., |l| l.ring), vel, turn);
+    }
     match hit {
+        _ if tape.is_some() => {}
         Kick(k) => {
             open = 0.4;
             let drop = k.drop * (0.65 + 0.35 * hard);
@@ -932,6 +994,10 @@ pub fn takes(kit: &Kit, pad: usize) -> (u8, &'static [f32]) {
     const ONE: &[f32] = &[1.];
     const TWO: &[f32] = &[0.45, 1.];
     const THREE: &[f32] = &[0.3, 0.65, 1.];
+    if let Some((part, _)) = live(kit, pad) {
+        let (turns, levels) = real::takes(part);
+        return (turns, [ONE, TWO, THREE][levels - 1]);
+    }
     match kit.pads[pad].1 {
         Crash(..) | Ride(..) => (1, ONE),
         _ if kit.exact => (1, TWO),

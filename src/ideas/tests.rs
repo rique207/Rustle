@@ -561,6 +561,34 @@ fn the_window_fits_and_works() {
     s.refresh_idea();
     assert_eq!(first, bits(&s.ideas.notes));
 }
+// Every frame asks again. Moving the mouse must not bring another idea.
+#[test]
+fn an_idea_stays_until_another_is_wanted() {
+    let mut s = studio();
+    for mine in [false, true] {
+        s.p = Project::demo();
+        let i = (0..s.p.tracks.len()).find(|&i| !s.p.tracks[i].is_audio() && !s.p.tracks[i].patterns[0].is_empty()).unwrap();
+        s.select(i);
+        (s.pat, s.tab, s.fx.master) = (0, if mine { 1 } else { 2 }, !mine);
+        for (part, ..) in PARTS {
+            s.open_ideas();
+            if !mine {
+                s.ideas.set.part = part;
+            }
+            for _ in 0..3 {
+                s.refresh_idea();
+                let (notes, seed) = (bits(&s.ideas.notes), s.ideas.set.seed);
+                for _ in 0..30 {
+                    s.refresh_idea();
+                    assert!(notes == bits(&s.ideas.notes) && seed == s.ideas.set.seed, "{part:?} {mine}");
+                }
+                s.ideas.another();
+                s.refresh_idea();
+                assert_ne!(notes, bits(&s.ideas.notes), "{part:?} {mine}");
+            }
+        }
+    }
+}
 // Opened on a tune, it changes that tune and makes no channel.
 #[test]
 fn opened_on_notes_it_changes_them() {

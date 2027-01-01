@@ -25804,3 +25804,7 @@ license = "MIT OR Apache-2.0"
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
+==== Virtuosity Drums (recorded drums) ====
+By Versilian Studios LLC. https://github.com/sfzinstruments/virtuosity_drums
+Dedicated to the public domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/

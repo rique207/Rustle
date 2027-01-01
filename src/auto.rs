@@ -372,6 +372,8 @@ struct Take {
     // What reaches a track from others, only for those that have subtracks.
     fed: BTreeMap<usize, Reading>,
     mix: Reading,
+    // The same behind the effects and the fader of the master.
+    out: Reading,
     tones: Vec<[f32; 12]>,
 }
 fn spot(p: &Project, hz: u32, x: f32) -> u64 {
@@ -398,12 +400,13 @@ fn listen(
             .map(|i| (i, Meter::new(hz, false)))
             .collect();
         let mut mix = Meter::new(hz, true);
+        let mut whole = Meter::new(hz, true);
         let mut tones: Vec<_> = p.tracks.iter().map(|_| Tones::new(hz)).collect();
         // Echoes and compressors settle before anything counts.
         let mut i = start - start.min(hz as u64 * 3 / 2);
         let mut turn = 0;
         while i < end + lag {
-            e.frame(i, false);
+            let first = e.frame(i, false);
             if i >= start && i < end {
                 for (k, m) in tracks.iter_mut().enumerate() {
                     m.add(e.heard(k).0);
@@ -416,6 +419,11 @@ fn listen(
             }
             if i >= start + lag {
                 mix.add(e.mixed().0);
+                let mut now = [first; N];
+                for (k, f) in now.iter_mut().enumerate().skip(1) {
+                    *f = e.frame(i + k as u64, false);
+                }
+                whole.add(&now);
             }
             i += N as u64;
             turn += 1;
@@ -432,6 +440,7 @@ fn listen(
                     tracks,
                     fed: fed.into_iter().map(|(i, m)| (i, m.finish())).collect(),
                     mix: mix.finish(),
+                    out: whole.finish(),
                     tones,
                 })
             }
@@ -449,6 +458,57 @@ fn listen(
         }
     }
     out.ok_or_else(|| EMPTY.into())
+}
+// What can be read off a part of the song, for someone who cannot hear it.
+pub fn inspect(p: &Project, span: Option<(f32, f32)>, every: bool) -> Result<serde_json::Value> {
+    use serde_json::{json, Value};
+    let (a, b) = span.or_else(|| part(p, LISTEN)).ok_or(EMPTY)?;
+    let mut work = p.clone();
+    // Solo belongs to what is heard here.
+    let solo: Vec<bool> = work.tracks.iter().map(|t| t.solo).collect();
+    work = offline(&work, 48000)?;
+    for (t, on) in work.tracks.iter_mut().zip(solo) {
+        t.solo = on;
+    }
+    let take = listen(&work, 48000, &[(a, b)], &Job::default(), [0., 1.])?;
+    let one = |v: f32| (v as f64 * 10.).round() / 10.;
+    let read = |r: &Reading| {
+        if r.silent() {
+            return json!("silent");
+        }
+        // Next to the loudest range, which is zero.
+        const PARTS: [(&str, f32, f32); 7] = [
+            ("sub 20-60", 20., 60.), ("bass 60-150", 60., 150.), ("low mids 150-400", 150., 400.), ("mids 400-1500", 400., 1500.),
+            ("presence 1.5-5k", 1500., 5000.), ("highs 5-10k", 5000., 10000.), ("air 10-20k", 10000., 20000.),
+        ];
+        let sums = PARTS.map(|(_, lo, hi)| {
+            let inside = (0..BANDS).filter(|k| (lo..hi).contains(&center(*k)));
+            10. * inside.map(|k| 10f64.powf(r.bands[k] as f64 / 10.)).sum::<f64>().max(1e-20).log10()
+        });
+        let top = sums.iter().fold(-200f64, |a, b| a.max(*b));
+        let tone: serde_json::Map<String, Value> =
+            PARTS.iter().zip(sums).map(|(p, v)| (p.0.into(), one((v - top) as f32).into())).collect();
+        json!({
+            "lufs": one(r.lufs), "peak_db": one(r.peak), "crest_db": one(r.crest), "loudness_range": one(r.range),
+            "stereo_match": (r.match_lr as f64 * 100.).round() / 100., "side_to_mid_db": one(r.side), "tone_db": tone,
+        })
+    };
+    let mut out = json!({"from": a, "to": b, "seconds": one((b - a) * 15. / p.bpm), "mix": read(&take.out)});
+    if take.out.peak > 0. {
+        out["warning"] = "The mix goes over 0 dB and will distort. Lower the master or the tracks.".into();
+    }
+    if every {
+        let list = take.tracks.iter().enumerate().map(|(i, r)| {
+            let mut r = r.clone();
+            // Tracks that only collect others are measured by what comes in.
+            if let Some(f) = take.fed.get(&i).filter(|_| r.silent()) {
+                r = f.clone();
+            }
+            json!({"number": i + 1, "name": p.tracks[i].name, "sound": read(&r)})
+        });
+        out["tracks"] = list.collect();
+    }
+    Ok(out)
 }
 const EMPTY: &str = "Nothing plays in this song yet. Add some notes or audio first.";
 

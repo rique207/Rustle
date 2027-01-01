@@ -93,6 +93,12 @@ fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(
     }
     Ok((frames, rate))
 }
+// How far below the visible part the next sounds are fetched (every page counts against a
+// daily limit of the service, so not too early), and the seconds before a page
+// that failed is asked for again.
+const AHEAD: f32 = 200.;
+const AGAIN: f32 = 8.;
+
 #[derive(Default)]
 pub struct Browser {
     online: bool,
@@ -102,7 +108,8 @@ pub struct Browser {
     items: Vec<Item>,
     term: String,
     next: Option<usize>,
-    retry: bool,
+    // When the last page failed to come. It is asked for again a little later.
+    failed: Option<std::time::Instant>,
     request: Option<Receiver<Result<Reply>>>,
     pub message: String,
     // File type filter: all, audio, MIDI or projects.
@@ -124,21 +131,65 @@ fn get(url: &str, q: Option<&str>) -> Result<Vec<u8>> {
         "12582912",
         "--max-time",
         "20",
+        // After a refusal, the seconds until the service answers again.
+        "-w",
+        "%{stderr}wait=%header{retry-after};",
     ]);
     if let Some(q) = q {
         c.args(["-G", "--data-urlencode", &format!("q={q}")]);
     }
     let out = c.arg(url).output().map_err(err)?;
     if !out.status.success() {
-        return Err("Service unavailable or request limit reached".into());
+        let said = String::from_utf8_lossy(&out.stderr);
+        if let Some(s) = said.split("wait=").nth(1).and_then(|s| s.split(';').next()?.trim().parse::<u64>().ok()) {
+            let until = std::time::Instant::now() + Duration::from_secs(s.clamp(1, 86400));
+            *LIMIT.lock().unwrap() = Some(until);
+            return Err(full(s));
+        }
+        return Err("The online library does not answer. Trying again…".into());
     }
     Ok(out.stdout)
 }
+// The free library answers a few new lists a day. Lists that were seen before are kept here.
+static LIMIT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+fn limited() -> Option<u64> {
+    let until = (*LIMIT.lock().unwrap())?;
+    Some(until.checked_duration_since(std::time::Instant::now())?.as_secs()).filter(|s| *s > 0)
+}
+fn full(seconds: u64) -> String {
+    let time = if seconds > 5400 { format!("{} h", seconds.div_ceil(3600)) } else { format!("{} min", seconds.div_ceil(60)) };
+    format!("The free online library gives no more new sounds today. It goes on in {time}. Searches you already made still work.")
+}
+const KEEP: u64 = 30 * 86400;
+fn page(query: &str, page: usize) -> Result<Vec<u8>> {
+    let url = format!("https://api.openverse.org/v1/audio/?license=cc0&source=freesound&page_size=20&page={page}");
+    let query = query.trim().to_lowercase();
+    // The name has to be the same at every start.
+    let name = query.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let dir = online::lists();
+    let file = dir.join(format!("{name:016x}-{page}.json"));
+    let age = fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let old = fs::read(&file).ok().filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok_and(|v| v["results"].is_array()));
+    if let Some(b) = old.clone().filter(|_| age.is_some_and(|a| a.as_secs() < KEEP)) {
+        return Ok(b);
+    }
+    let new = match limited() {
+        Some(s) => Err(full(s)),
+        None => get(&url, Some(&query)),
+    };
+    match (new, old) {
+        (Ok(b), _) => {
+            let _ = fs::create_dir_all(&dir);
+            let _ = fs::write(&file, &b);
+            Ok(b)
+        }
+        // Better an old list than none.
+        (Err(_), Some(b)) => Ok(b),
+        (e, None) => e,
+    }
+}
 fn search(query: &str, page: usize) -> Result<Reply> {
-    let b = get(
-        &format!("https://api.openverse.org/v1/audio/?license=cc0&source=freesound&page_size=20&page={page}"),
-        Some(query),
-    )?;
+    let b = self::page(query, page)?;
     let obj: serde_json::Value = serde_json::from_slice(&b).map_err(err)?;
     let items = obj["results"]
         .as_array()
@@ -151,6 +202,11 @@ fn search(query: &str, page: usize) -> Result<Reply> {
         items,
         (page < obj["page_count"].as_u64().unwrap_or_default() as usize).then_some(page + 1),
     ))
+}
+// For those who ask without the browser.
+pub fn online(query: &str, page: usize) -> Result<Vec<Item>> {
+    let Reply::List(items, _) = search(query, page)?;
+    Ok(items)
 }
 impl Browser {
     fn run(&mut self, job: impl FnOnce() -> Result<Reply> + Send + 'static) {
@@ -280,6 +336,7 @@ impl Studio {
                 let query = terms[seed % terms.len()].to_owned();
                 self.browser.term = query.clone();
                 self.browser.featured = true;
+                self.browser.next = Some(1);
                 std::thread::spawn(online::tidy);
                 self.browser.items = online::remembered();
                 let here = self.browser.items.clone();
@@ -293,7 +350,7 @@ impl Studio {
                 match rx.try_recv() {
                     Ok(Ok(Reply::List(v, next))) => {
                         self.browser.next = next;
-                        self.browser.retry = false;
+                        self.browser.failed = None;
                         self.browser.loader.ahead(&v);
                         if self.browser.featured {
                             let last = v.clone();
@@ -307,7 +364,7 @@ impl Studio {
                         self.browser.message = format!("{} CC0 previews", self.browser.items.len());
                     }
                     Ok(Err(e)) => {
-                        self.browser.retry = true;
+                        self.browser.failed = Some(std::time::Instant::now());
                         self.browser.message = e;
                     }
                     Err(TryRecvError::Empty) => self.browser.request = Some(rx),
@@ -327,6 +384,7 @@ impl Studio {
                 self.browser.loader.stop();
                 self.browser.term = q.clone();
                 self.browser.next = Some(1);
+                self.browser.failed = None;
                 self.browser.run(move || search(&q, 1));
             }
             ui.horizontal(|ui| {
@@ -378,14 +436,24 @@ impl Studio {
                     self.browser.selected = Some(item.path());
                     self.browser.loader.play(item);
                 }
+                // The next page comes by itself, well before the end of the list is reached.
                 if let Some(page) = self.browser.next {
-                    if self.browser.request.is_none() {
-                        let more = ui.key_button("Load more");
-                        if more.clicked() || (!self.browser.retry && ui.is_rect_visible(more.rect))
-                        {
+                    let left = ui.cursor().top() - ui.clip_rect().bottom();
+                    let wait = self.browser.failed.map_or(0., |t| {
+                        limited().map_or(AGAIN - t.elapsed().as_secs_f32(), |s| s as f32)
+                    });
+                    if self.browser.request.is_none() && left < AHEAD {
+                        if wait <= 0. {
                             let q = self.browser.term.clone();
                             self.browser.run(move || search(&q, page));
+                        } else {
+                            ui.ctx().request_repaint_after(Duration::from_secs_f32(wait));
                         }
+                    }
+                    if !self.browser.items.is_empty() && limited().is_none() {
+                        ui.add_space(6.);
+                        ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(16.)));
+                        ui.add_space(6.);
                     }
                 }
             });
@@ -698,4 +766,21 @@ fn openverse_search() {
     assert!(!rows.is_empty());
     let Reply::List(other, _) = search("rain", next.unwrap()).unwrap();
     assert!(other.iter().any(|a| !rows.iter().any(|b| a.id == b.id)));
+}
+
+#[test]
+fn lists_are_kept_and_the_limit_is_told() {
+    let (q, _) = ("rustle test words", 1);
+    let list = br#"{"results":[],"page_count":3}"#;
+    let name = q.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let file = online::lists().join(format!("{name:016x}-1.json"));
+    fs::create_dir_all(online::lists()).unwrap();
+    fs::write(&file, list).unwrap();
+    *LIMIT.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_secs(7200));
+    // Without the network, in any spelling.
+    let Reply::List(v, next) = search(" Rustle TEST words ", 1).unwrap();
+    assert!(v.is_empty() && next == Some(2));
+    assert!(search(q, 2).err().unwrap().contains("2 h"));
+    *LIMIT.lock().unwrap() = None;
+    fs::remove_file(file).unwrap();
 }

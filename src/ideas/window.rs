@@ -347,7 +347,9 @@ impl Studio {
         let none = Around::default();
         let around = if s.follow { &s.around } else { &none };
         // An idea that was here before, or the tune as it is, is thrown away for another one.
-        for _ in 0..if std::mem::take(&mut s.draw) { 16 } else { 1 } {
+        // Only right after the click: this runs on every frame, and the idea has to stay.
+        let draw = std::mem::take(&mut s.draw);
+        for left in (0..if draw { 16 } else { 1 }).rev() {
             s.notes = match &own {
                 Some(own) => vary::vary(own, &s.set, around, s.keep),
                 None => generate(&s.set, around),
@@ -360,7 +362,7 @@ impl Studio {
             };
             let now = print(&s.notes);
             let same = own.as_ref().is_some_and(|o| print(&o.notes) == now);
-            if !same && s.seen.insert(now) {
+            if !draw || left == 0 || !same && s.seen.insert(now) {
                 break;
             }
             s.set.seed = fresh();

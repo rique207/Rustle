@@ -610,6 +610,11 @@ impl eframe::App for Studio {
     // Windows sends no mouse movement while files are dragged in from another program, so the
     // place where they are dropped has to be asked for.
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        // An AI that works in the interface.
+        if self.ai.hands.busy() {
+            self.ai.hands.inject(raw);
+            return;
+        }
         #[link(name = "user32")]
         extern "system" {
             fn GetCursorPos(at: *mut [i32; 2]) -> i32;
@@ -639,6 +644,7 @@ impl eframe::App for Studio {
             return;
         }
         self.tick(ctx);
+        self.ai_tick(ctx);
         if let Some((file, rx)) = self.preparing.take() {
             match rx.try_recv() {
                 Ok(Ok(bin)) => {

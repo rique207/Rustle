@@ -18,7 +18,13 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 Section
  SetOutPath "$INSTDIR"
+ ; An AI app may keep a Rustle of its own running. A file in use cannot be written, but moved.
+ Delete "$INSTDIR\old-*.tmp"
+ System::Call 'kernel32::GetTickCount() i .r5'
+ Rename "$INSTDIR\Rustle.exe" "$INSTDIR\old-$5-a.tmp"
+ Rename "$INSTDIR\libportaudio64bit.dll" "$INSTDIR\old-$5-b.tmp"
  File /oname=Rustle.exe "..\Rustle.exe"
+ Delete "$INSTDIR\old-*.tmp"
  File /oname=RustleCrab.ico "rustle.ico"
  File "libportaudio64bit.dll"
  File "PortAudio-License.txt"
@@ -47,6 +53,7 @@ Section "Uninstall"
  Delete "$DESKTOP\Rustle Preview.lnk"
  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RustlePreview"
  portable:
+ Delete "$INSTDIR\old-*.tmp"
  Delete "$INSTDIR\Rustle.exe"
  Delete "$INSTDIR\RustleCrab.ico"
  Delete "$INSTDIR\libportaudio64bit.dll"

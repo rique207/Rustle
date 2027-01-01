@@ -82,6 +82,8 @@ struct Run {
 #[derive(Default)]
 pub struct Auto {
     open: bool,
+    // Runs without playing the song.
+    silent: bool,
     // 0 Auto Mix, 1 Auto Master.
     mode: usize,
     wishes: Wishes,
@@ -132,7 +134,7 @@ impl Studio {
                 r.sides[0].put(&mut p);
             }
         }
-        if let Some(part) = part(&p, LISTEN) {
+        if let Some(part) = part(&p, LISTEN).filter(|_| !self.auto.silent) {
             self.auto_play(part);
         }
         let (tx, rx) = channel();
@@ -145,6 +147,44 @@ impl Studio {
             let work = if mode == 0 { mix } else { master };
             let _ = tx.send(work(&p, &wishes, 48000, LISTEN, &inner));
         });
+    }
+    // For those who ask without the window. The result comes from `auto_result`.
+    pub fn auto_begin(&mut self, mode: usize, style: Option<usize>, keep_tempo: bool, plain: bool) -> Result<()> {
+        if self.recording() || self.auto.run.is_some() || self.auto.open {
+            return Err("Auto Mix or Auto Master is in use by the user.".into());
+        }
+        if self.auto.mode != mode {
+            self.auto.report = None;
+        }
+        self.auto.mode = mode;
+        let w = &mut self.auto.wishes;
+        w.style = style.unwrap_or(w.style);
+        (w.keep_tempo, w.keep_plain) = (keep_tempo, plain);
+        self.auto.silent = true;
+        self.auto_start();
+        self.auto.silent = false;
+        self.auto.error.take().map_or(Ok(()), Err)
+    }
+    pub fn auto_result(&mut self) -> Option<Result<serde_json::Value>> {
+        use serde_json::json;
+        if self.auto.run.is_some() {
+            return None;
+        }
+        if let Some(e) = self.auto.error.take() {
+            return Some(Err(e));
+        }
+        let Some(r) = &self.auto.report else {
+            return Some(Err("It was stopped.".into()));
+        };
+        let o = &r.out;
+        let rows: Vec<_> = o.rows.iter().filter(|r| !r.idle).map(|r| json!({
+            "track": r.name, "taken_for": r.role.name(), "lufs_before": lufs(r.before), "lufs_after": lufs(r.after), "done": r.text,
+        })).collect();
+        Some(Ok(json!({
+            "lufs_and_peak_before": o.before.map(lufs), "lufs_and_peak_after": o.after.map(lufs),
+            "tracks": rows, "done": o.lines, "warning": o.warn, "styles": STYLES.iter().map(|s| s.name).collect::<Vec<_>>(),
+            "note": "undo takes all of it back",
+        })))
     }
     // Loops the part that is measured. A song that already plays is left alone.
     fn auto_play(&mut self, part: (f32, f32)) {

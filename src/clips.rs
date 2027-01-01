@@ -145,7 +145,7 @@ impl Studio {
             self.open_panel(i, crate::panels::SYNTH);
         }
         if ask.swap {
-            if let Some(path) = rfd::FileDialog::new().pick_file() {
+            if let Some(path) = crate::ask::FileDialog::new().pick_file() {
                 self.replace_sample(i, path);
             }
         }

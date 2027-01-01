@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod arrange;
+mod ask;
 mod setup;
 mod bounce;
 mod backdrop;
@@ -27,6 +28,7 @@ mod inserts;
 mod keys;
 mod legacy;
 mod library;
+mod mcp;
 mod midi;
 mod online;
 mod knife;
@@ -52,7 +54,7 @@ mod workspace;
 use eframe::egui::{self, ViewportBuilder};
 use engine::*;
 use project::*;
-use rfd::FileDialog;
+use ask::FileDialog;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -102,6 +104,8 @@ struct Prefs {
     fix_timing: usize,
     quiet_plugins: bool,
     skip_updates: bool,
+    // AI apps cannot connect.
+    no_ai: bool,
     // 0 full animations, 1 quick, 2 none.
     motion: usize,
     // Shortcuts that differ from the original ones.
@@ -274,7 +278,7 @@ struct Studio {
     fx: inserts::Rack,
     ideas: ideas::Panel,
     auto: auto::Auto,
-
+    ai: mcp::Desk,
 }
 fn open_dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle and FL Studio projects", &["rustle", "flp"])
@@ -283,6 +287,9 @@ fn dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle", &["rustle"])
 }
 fn confirm(text: &str) -> bool {
+    if let Some(yes) = ask::answer(text) {
+        return yes == Some(true);
+    }
     rfd::MessageDialog::new()
         .set_title("Rustle")
         .set_description(text)
@@ -418,6 +425,7 @@ impl Studio {
             nav: Default::default(),
             fx: Default::default(),
             ideas: Default::default(),
+            ai: Default::default(),
             auto: Default::default(),
 
         };
@@ -1354,6 +1362,10 @@ fn main() -> eframe::Result<()> {
         return setup::run(std::env::args_os().nth(2).unwrap_or_default().into());
     }
     let _ = fs::create_dir_all(home());
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        mcp::run();
+        return Ok(());
+    }
     // What went wrong and where, for the next time somebody asks.
     let tell = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |e| {

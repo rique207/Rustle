@@ -48,7 +48,13 @@ Section
  ${IfNot} ${Errors}
  Sleep 2200
  ${EndIf}
+ ; An AI app may keep a Rustle of its own running. A file in use cannot be written, but moved.
+ Delete "$INSTDIR\old-*.tmp"
+ System::Call 'kernel32::GetTickCount() i .r5'
+ Rename "$INSTDIR\Rustle.exe" "$INSTDIR\old-$5-a.tmp"
+ Rename "$INSTDIR\libportaudio64bit.dll" "$INSTDIR\old-$5-b.tmp"
  File /oname=Rustle.exe "..\Rustle.exe"
+ Delete "$INSTDIR\old-*.tmp"
  ; Older shortcuts still point at the first name.
  File /oname=RustleCrab.ico "rustle.ico"
  Delete "$INSTDIR\Rustle-*.ico"
@@ -102,6 +108,7 @@ Section
 done:
 SectionEnd
 Section "Uninstall"
+ Delete "$INSTDIR\old-*.tmp"
  Delete "$INSTDIR\Rustle.exe"
  Delete "$INSTDIR\RustleCrab.ico"
  Delete "$INSTDIR\Rustle-*.ico"

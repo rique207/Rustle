@@ -7,13 +7,14 @@ use egui_phosphor::regular as icon;
 
 const HEAD: f32 = 40.;
 pub const RECORDS: [&str; 3] = ["Microphone", "MIDI notes", "Both"];
-const TABS: [(&str, &str); 6] = [
+const TABS: [(&str, &str); 7] = [
     (icon::SPEAKER_HIGH, "Audio"),
     (icon::MICROPHONE, "Recording"),
     (icon::PIANO_KEYS, "MIDI"),
     (icon::FOLDER, "Files"),
     (icon::PALETTE, "Appearance"),
     (icon::KEYBOARD, "Shortcuts"),
+    (icon::ROBOT, "AI"),
 ];
 fn fade(ctx: &Context, id: Id, open: bool) -> f32 {
     ctx.animate_bool_with_time(id.with("life"), open, 0.15 * crate::panels::motion(ctx))
@@ -464,7 +465,8 @@ impl Studio {
                                     2 => self.midi_page(ui, ac),
                                     3 => self.files_page(ui, ac),
                                     4 => self.appearance_page(ui, ac),
-                                    _ => self.shortcuts_page(ui, ac),
+                                    5 => self.shortcuts_page(ui, ac),
+                                    _ => self.ai_page(ui, ac),
                                 }
                             });
                     });
@@ -855,6 +857,60 @@ impl Studio {
             });
         });
         self.updates_group(ui, ac);
+    }
+    fn ai_page(&mut self, ui: &mut Ui, ac: Color32) {
+        group(ui, "CONTROL", |ui| {
+            let mut on = !self.prefs.no_ai;
+            toggle(ui, &mut on, "Let AI apps work in Rustle", ac);
+            self.prefs.no_ai = !on;
+            ui.weak("An AI app that you connect can make music, mix and use everything here, over MCP. It only works on this computer, and every change can be undone.");
+            if let Some(t) = self.ai.last {
+                let m = t.elapsed().as_secs() / 60;
+                ui.weak(if m == 0 { "An AI worked here just now.".into() } else { format!("An AI last worked here {m} min ago.") });
+            }
+        });
+        let id = Id::new("ai-apps");
+        let stored = ui.data(|d| d.get_temp::<(Instant, Vec<crate::mcp::connect::App>)>(id));
+        let (at, mut apps) = stored
+            .filter(|s| s.0.elapsed().as_secs() < 3)
+            .unwrap_or_else(|| (Instant::now(), crate::mcp::connect::apps()));
+        group(ui, "YOUR APPS", |ui| {
+            if apps.is_empty() {
+                ui.weak("No known AI app was found. The setup below works in any app that supports MCP.");
+            }
+            for app in &mut apps {
+                let hint = if app.on { "Connected, also when Rustle is closed" } else { "Connect once, it stays that way" };
+                field(ui, app.name, hint, |ui| {
+                    if ui.key_button(if app.on { "Disconnect" } else { "Connect" }).clicked() {
+                        let on = !app.on;
+                        self.status = match app.set(on) {
+                            Ok(()) if on => format!("Close {} completely and open it again once", app.name),
+                            Ok(()) => format!("{} is disconnected", app.name),
+                            Err(e) => {
+                                self.notice = Some(format!("{}: {e}", app.name));
+                                String::new()
+                            }
+                        };
+                    }
+                });
+            }
+            if apps.iter().any(|a| a.on) {
+                ui.weak("After connecting, close the AI app completely and open it again once.");
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, (at, apps)));
+        group(ui, "ANY OTHER APP", |ui| {
+            field(ui, "Setup as JSON", "For the MCP settings of an app", |ui| {
+                if ui.key_button("Copy").clicked() {
+                    ui.ctx().copy_text(crate::mcp::recipe());
+                }
+            });
+            field(ui, "Command for Claude Code", "Run it once in a terminal", |ui| {
+                if ui.key_button("Copy").clicked() {
+                    ui.ctx().copy_text(crate::mcp::command());
+                }
+            });
+        });
     }
     fn updates_group(&mut self, ui: &mut Ui, ac: Color32) {
         group(ui, "UPDATES", |ui| {

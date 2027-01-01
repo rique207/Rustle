@@ -23,6 +23,9 @@ pub struct Item {
 fn kept() -> PathBuf {
     home().join("Openverse")
 }
+pub fn lists() -> PathBuf {
+    kept().join("Lists")
+}
 fn ready() -> PathBuf {
     kept().join("Ready")
 }

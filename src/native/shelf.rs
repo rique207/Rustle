@@ -73,9 +73,9 @@ pub static SHELF: &[Made] = &[
     made("Kalimba", "Mallets", "Thumb piano", (48, 96), Mallet(&KALIMBA), &[(3, 0.7), (22, 0.24)]),
     made("Glockenspiel", "Mallets", "Small shining bells", (60, 108), Mallet(&GLOCK),
         &[(3, 1.2), (22, 0.3), (23, 2.)]),
-    made("Studio Kit", "Drums", "Natural drums in a room", (35, 59), Kit(&drums::STUDIO),
+    made("Studio Kit", "Drums", "A real drum set, recorded up close", (35, 59), Kit(&drums::STUDIO),
         &[(3, 0.4), (22, 0.09), (23, 0.), (9, 0.45), (18, 0.3)]),
-    made("Tape Kit", "Drums", "Dusty, soft and warm", (35, 59), Kit(&drums::TAPE),
+    made("Tape Kit", "Drums", "A real drum set on worn tape", (35, 59), Kit(&drums::TAPE),
         &[(3, 0.4), (22, 0.06), (23, 0.), (9, 0.3), (18, 0.35)]),
     made("Eight Kit", "Drums", "Deep analog machine drums", (35, 59), Kit(&drums::EIGHT),
         &[(3, 0.6), (22, 0.), (9, 0.1), (18, 0.05)]),
@@ -163,9 +163,9 @@ pub static SHELF: &[Made] = &[
     made("Trap Kit", "Drums", "Hard, short and bright", (35, 59), Kit(&drums::TRAP), &[(3, 0.5), (22, 0.), (9, 0.1), (18, 0.1)]),
     made("Dembow Kit", "Drums", "Reggaeton snares, congas and guiro", (35, 59), Kit(&drums::DEMBOW), &[(3, 0.4), (22, 0.03), (23, 0.), (9, 0.2), (18, 0.2)]),
     made("House Kit", "Drums", "Round kick, big clap and open hats", (35, 59), Kit(&drums::HOUSE), &[(3, 0.4), (22, 0.03), (23, 0.), (9, 0.15), (18, 0.1)]),
-    made("Boom Bap Kit", "Drums", "Crunchy drums from an old sampler", (35, 59), Kit(&drums::BOOMBAP), &[(3, 0.4), (22, 0.03), (23, 0.), (9, 0.25), (18, 0.35)]),
-    made("Rock Kit", "Drums", "Big shells in a big room", (35, 59), Kit(&drums::ROCK), &[(3, 0.6), (22, 0.05), (23, 0.), (9, 0.4), (18, 0.3)]),
-    made("Jazz Kit", "Drums", "Open heads, brushes and a long ride", (35, 59), Kit(&drums::JAZZ), &[(3, 0.6), (22, 0.1), (23, 0.), (9, 0.5), (18, 0.4)]),
+    made("Boom Bap Kit", "Drums", "A real drum set in an old sampler", (35, 59), Kit(&drums::BOOMBAP), &[(3, 0.4), (22, 0.03), (23, 0.), (9, 0.25), (18, 0.35)]),
+    made("Rock Kit", "Drums", "A real drum set in a big room", (35, 59), Kit(&drums::ROCK), &[(3, 0.6), (22, 0.05), (23, 0.), (9, 0.4), (18, 0.3)]),
+    made("Jazz Kit", "Drums", "A real small drum set, open and light", (35, 59), Kit(&drums::JAZZ), &[(3, 0.6), (22, 0.1), (23, 0.), (9, 0.5), (18, 0.4)]),
     made("Latin Kit", "Drums", "Congas, bongos, timbales and guiro", (35, 59), Kit(&drums::LATIN), &[(3, 0.5), (22, 0.08), (23, 0.), (9, 0.35), (18, 0.35)]),
     made("Samba Kit", "Drums", "Surdo, tamborim, pandeiro and cuica", (35, 59), Kit(&drums::SAMBA), &[(3, 0.5), (22, 0.08), (23, 0.), (9, 0.35), (18, 0.35)]),
     made("Baile Kit", "Drums", "Funk drums, tum and tcha", (35, 59), Kit(&drums::BAILE), &[(3, 0.4), (22, 0.02), (23, 0.), (9, 0.1), (18, 0.12)]),
@@ -255,7 +255,7 @@ pub static SHELF: &[Made] = &[
         &[(3, 0.5), (22, 0.05), (23, 0.), (9, 0.3), (18, 0.35)]),
     made("Phonk Kit", "Drums", "Crushed drums and loud cowbells", (35, 59), Kit(&drums::PHONK),
         &[(3, 0.4), (22, 0.02), (9, 0.1), (18, 0.1)]),
-    made("Disco Kit", "Drums", "Dry, tight and shiny", (35, 59), Kit(&drums::DISCO),
+    made("Disco Kit", "Drums", "A real drum set, dry and tight", (35, 59), Kit(&drums::DISCO),
         &[(3, 0.4), (22, 0.04), (23, 1.), (9, 0.3), (18, 0.25)]),
     made("Orchestral Kit", "Drums", "Bass drum, snares, gong and wood", (35, 59), Kit(&drums::ORCHESTRA),
         &[(3, 1.5), (22, 0.3), (23, 2.), (9, 0.5), (18, 0.3)]),
@@ -1528,7 +1528,9 @@ mod checks {
     #[ignore = "Writes files"]
     fn samples() {
         let dir = std::path::PathBuf::from(std::env::var("SAMPLES").unwrap());
-        for (i, m) in SHELF.iter().enumerate() {
+        // KITS=1: only the drums, with every force and turn.
+        let kits = std::env::var_os("KITS").is_some();
+        for (i, m) in SHELF.iter().enumerate().filter(|x| !kits || x.1.group == "Drums") {
             let t = std::time::Instant::now();
             let bank = build(i, &|_| {});
             let size: usize = bank.zones.iter().map(|z| z.1.frames.len() * 8).sum();
@@ -1537,9 +1539,9 @@ mod checks {
             let drums = m.group == "Drums";
             let near = bank.zones.iter().map(|z| z.0.root).min_by_key(|r| r.abs_diff(mid)).unwrap();
             for (z, s) in &bank.zones {
-                if z.turn == 0 && z.vhi == 127 && (drums || z.root == near) {
+                if kits || z.turn == 0 && z.vhi == 127 && (drums || z.root == near) {
                     let raw: Vec<u8> = s.frames.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write(dir.join(format!("{i:02}-{}-{}-{}.raw", m.name, z.root, z.file)), raw).unwrap();
+                    std::fs::write(dir.join(format!("{i:02}-{}-{}-{}{}.raw", m.name, z.root, z.file, if kits { format!("-{}-{}", z.vhi, z.turn) } else { "".into() })), raw).unwrap();
                 }
             }
         }

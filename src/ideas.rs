@@ -1345,8 +1345,22 @@ pub enum Target {
     // The notes that are there, partly changed.
     Mine,
 }
+// What can be chosen, by name.
+pub fn lists() -> (Vec<&'static str>, Vec<&'static str>) {
+    (LOOKS.iter().map(|l| l.name).collect(), FEELS.iter().map(|f| f.name).collect())
+}
+pub fn names() -> serde_json::Value {
+    let styles: Vec<_> = LOOKS.iter().map(|l| format!("{} ({} bpm)", l.name, l.bpm)).collect();
+    serde_json::json!({"styles": styles, "feelings": lists().1, "scales": SCALES.map(|s| s.0)})
+}
+pub fn scale_of(style: usize) -> Option<usize> {
+    LOOKS[style].scale
+}
+pub fn tempo_of(style: usize) -> u32 {
+    LOOKS[style].bpm
+}
 // A native instrument by the name of its preset.
-fn instrument(name: &str) -> Option<crate::host::Insert> {
+pub fn instrument(name: &str) -> Option<crate::host::Insert> {
     use crate::native::{encode, preset, shelf::SHELF, vault, Kind, PRESETS};
     let (kind, data) = match SHELF.iter().position(|m| m.name == name) {
         Some(i) => (Kind::Vault, encode(&vault::ready(i))),

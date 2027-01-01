@@ -70,7 +70,7 @@ impl Book {
     }
     fn save(&self) {
         if !cfg!(test) {
-            let _ = serde_json::to_vec(self).map(|b| fs::write(Self::file(), b));
+            let _ = serde_json::to_vec(self).map(|b| crate::update::put(&Self::file(), &b));
         }
     }
 }
@@ -177,7 +177,9 @@ pub struct Desk {
     undo: Vec<Change>,
     redo: Vec<Change>,
     audio: HashMap<Hash, Audio>,
-    sums: HashMap<usize, Hash>,
+    // The place of a recording in memory stays taken for as long as its sum is known. A new
+    // one that came to lie there would be given the sum of the old one.
+    sums: HashMap<usize, (std::sync::Weak<crate::wave::Wave>, Hash)>,
     summing: Option<Receiver<Vec<(Audio, Hash)>>>,
     // Silence stands in for these until they arrive.
     pub hollow: HashSet<Hash>,
@@ -215,11 +217,11 @@ impl Desk {
         self.invite.as_ref().filter(|_| !self.guest).map(Invite::code)
     }
     fn keep(&mut self, a: &Audio, h: Hash) {
-        self.sums.insert(Arc::as_ptr(a) as usize, h);
+        self.sums.insert(Arc::as_ptr(a) as usize, (Arc::downgrade(a), h));
         self.audio.insert(h, a.clone());
     }
     fn sum(&self, a: &Audio) -> Option<Hash> {
-        self.sums.get(&(Arc::as_ptr(a) as usize)).copied()
+        self.sums.get(&(Arc::as_ptr(a) as usize)).map(|s| s.1)
     }
     // The song as a list. None while some new audio is still being summed up.
     fn list(&mut self, p: &Project) -> Option<Doc> {
@@ -267,7 +269,7 @@ impl Desk {
     }
     pub fn pretend(&mut self, p: &mut Project, n: usize) {
         doc::name_tracks(p);
-        p.tracks.iter().flat_map(|t| std::iter::once(&t.audio).chain(t.clips.iter().filter_map(|c| c.source.as_ref().map(|s| &s.audio)))).for_each(|a| drop(self.sums.insert(Arc::as_ptr(a) as usize, [0; 32])));
+        p.tracks.iter().flat_map(|t| std::iter::once(&t.audio).chain(t.clips.iter().filter_map(|c| c.source.as_ref().map(|s| &s.audio)))).for_each(|a| drop(self.sums.insert(Arc::as_ptr(a) as usize, (Arc::downgrade(a), [0; 32]))));
         self.mirror = self.list(p).unwrap();
         self.truth = self.mirror.clone();
         (self.live, self.online, self.open) = (true, true, n == 1);
@@ -713,7 +715,7 @@ impl Studio {
                 }
             }
         }
-        (self.sync, self.dirty) = (true, true);
+        (self.sync, self.dirty, self.unkept) = (true, true, true);
         for (_, who) in self.co.owed.extract_if(.., |x| x.0 == h).collect::<Vec<_>>() {
             self.co_need(who, h);
         }
@@ -1047,7 +1049,7 @@ impl Studio {
         if let Some(d) = self.co.list(&self.p) {
             self.co.mirror = d;
         }
-        (self.sync, self.dirty) = (true, true);
+        (self.sync, self.dirty, self.unkept) = (true, true, true);
         self.co_ask();
     }
     // Asks for audio that is missing here: a guest asks the host, and the host whoever is there.

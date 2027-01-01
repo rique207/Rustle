@@ -175,16 +175,17 @@ impl Studio {
             Rename => self.rename_track(),
             Inspect => self.inspect_track(self.sel),
             Duplicate => {
-                let mut t = self.p.tracks[i].clone();
+                let t = &mut self.p.tracks[i];
+                // The copy starts with the settings that are heard now.
+                for slot in t.instrument.iter_mut().chain(&mut t.inserts) {
+                    let _ = slot.capture();
+                }
+                let mut t = t.clone();
                 t.name.push_str(" copy");
                 t.used = false;
-                for slot in &mut t.inserts {
-                    slot.live = None;
-                    if let Some(kind) = slot.native() {
-                        slot.scope = kind.insert().scope;
-                    }
-                }
-                self.push(t)
+                t.instrument.iter_mut().chain(&mut t.inserts).for_each(host::Insert::part);
+                self.push(t);
+                self.fx.wake = true;
             }
             Child => self.add_child(i),
             SavePreset => self.save_preset(i),
@@ -413,7 +414,9 @@ impl Studio {
         let size = ui.available_size().max(vec2(300., 90.));
         let (r, b) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let left = 232.;
-        let bars = self.p.bars;
+        // A recording may go on past the last bar.
+        let now = if self.recording() && !self.pattern_mode { (self.head / 16.) as usize + 1 } else { 0 };
+        let bars = if now > self.p.bars { now.next_multiple_of(8).min(4096) } else { self.p.bars };
         let mut drop = None;
         let base = ((size.x - left) / (bars * 16) as f32).max(0.35);
         let n = self.p.tracks.len();

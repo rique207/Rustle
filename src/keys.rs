@@ -130,6 +130,9 @@ impl Studio {
         }
         self.begin_click();
         self.midi.live = self.playing();
+        if let Some(a) = self.a.as_ref().filter(|a| self.midi.live && !self.pattern_mode && !a.state.looping.load(Relaxed)) {
+            a.state.endless.store(true, Relaxed);
+        }
     }
     pub fn end_notes(&mut self) {
         while let Some((&k, _)) = self.midi.notes.first_key_value() {
@@ -381,4 +384,26 @@ fn record_button_takes_only_notes() {
     s.record();
     assert!(!s.recording() && !s.playing());
     assert!(!s.a.as_ref().unwrap().state.metro.load(Relaxed));
+}
+
+#[test]
+fn recording_goes_on_past_the_last_bar() {
+    let mut s = Studio::new(None);
+    s.p = Project::blank();
+    s.p.tracks = vec![Track::new(Sound::Keys, 0)];
+    s.a = Some(Audio::configured(&s.p, 4, "", "", 0).unwrap());
+    let end = s.p.bars as f32 * 16.;
+    let mut go = |record: bool| {
+        s.seek(end - 1.);
+        if record { s.begin_notes() } else { s.play() }
+        std::thread::sleep(Duration::from_millis(700));
+        let a = s.a.as_ref().unwrap();
+        let at = a.state.pos.load(Relaxed) as f32 * s.p.bpm / (15. * a.hz as f32);
+        let on = (s.playing(), at > end);
+        s.stop();
+        on
+    };
+    assert_eq!(go(true), (true, true));
+    // Without recording it ends where the song does.
+    assert_eq!(go(false), (false, false));
 }

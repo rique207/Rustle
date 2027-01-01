@@ -242,8 +242,10 @@ impl Studio {
             }
             (Err(_), Some((p, changed))) => {
                 (self.p, self.changed) = (p, changed);
-                if self.sel >= self.p.tracks.len() {
-                    self.select(0);
+                // What is selected may be something that is not there any more.
+                let t = self.p.tracks.get(self.sel);
+                if t.is_none_or(|t| self.pat >= t.patterns.len() || self.clip.is_some_and(|j| j >= t.clips.len())) {
+                    self.select(if t.is_some() { self.sel } else { 0 });
                 }
             }
             _ => {}

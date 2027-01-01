@@ -467,7 +467,7 @@ impl Studio {
                     c.pat = t.patterns.len();
                     t.patterns.push(notes.clone());
                 }
-                self.p.bars = self.p.bars.max(((c.at + c.len) / 16.).ceil() as usize);
+                self.p.bars = self.p.bars.max(((c.at + c.len) / 16.).ceil() as usize).min(4096);
                 if self.nav.copy.len() == 1 {
                     self.clip = Some(t.clips.len());
                     self.pat = c.pat;
@@ -548,7 +548,7 @@ impl Studio {
             } else if m.ctrl && pressed(Key::B) {
                 let mut c = t.clips[j].clone();
                 c.at += c.len;
-                self.p.bars = self.p.bars.max(((c.at + c.len) / 16.).ceil() as usize);
+                self.p.bars = self.p.bars.max(((c.at + c.len) / 16.).ceil() as usize).min(4096);
                 t.clips.push(c);
                 self.clip = Some(t.clips.len() - 1);
                 self.changed = true

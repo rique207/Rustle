@@ -725,3 +725,30 @@ fn no_ai_wipes_out_the_work_of_another() {
     // What an AI did itself never stops it.
     now(&mut a[0], "write_notes", json!({"track": "Shared", "pattern": 1, "notes": [[0, 72], [4, 74]]})).unwrap();
 }
+// Recordings come and go, and a new one may lie where an old one was.
+#[test]
+fn a_new_recording_is_never_taken_for_an_old_one() {
+    let mut d = Desk::default();
+    for k in 0..200u32 {
+        let a: Audio = Arc::new(vec![[k as f32; 2]; 50].into());
+        assert_eq!(d.sum(&a), None, "recording {k}");
+        d.keep(&a, [7; 32]);
+    }
+}
+#[test]
+fn a_take_survives_the_loss_of_its_track() {
+    let mut a = party(2);
+    a[1].new_take();
+    done(&mut a[1]);
+    a[1].changed = false;
+    run(&mut a, "the empty lane", same);
+    let gone = a[1].recording_lane;
+    let n = a[0].p.tracks.len();
+    a[0].drop_track(gone);
+    done(&mut a[0]);
+    run(&mut a, "the loss", |a| same(a) && a[1].p.tracks.len() == n - 1);
+    let first = a[1].p.tracks[0].clips.len();
+    let lane = a[1].recording_lane;
+    a[1].put_audio(Track::sample("Take".into(), vec![[0.2; 2]; 9000], 48000, 106., 4.), Some(lane));
+    assert_eq!((a[1].p.tracks.len(), a[1].p.tracks[0].clips.len()), (n, first));
+}

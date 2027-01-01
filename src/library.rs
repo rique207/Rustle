@@ -103,6 +103,8 @@ fn read(input: Box<dyn MediaSource>, ext: Option<&str>, early: bool) -> Result<(
         let buf = match decoder.decode(&packet) {
             Ok(b) => b,
             Err(_) if early && !frames.is_empty() => break,
+            // One damaged piece is left out, and the rest still plays.
+            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
             Err(e) => return Err(err(e)),
         };
         let spec = *buf.spec();

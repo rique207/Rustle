@@ -1127,7 +1127,7 @@ impl eframe::App for Studio {
                 self.redo.clear();
                 self.history = true
             }
-            self.dirty = !self.demo;
+            (self.dirty, self.unkept) = (!self.demo, true);
             self.sync = true;
             self.co.stirred = true;
             self.changed = false

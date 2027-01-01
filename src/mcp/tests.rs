@@ -182,3 +182,11 @@ fn strangers_stay_outside() {
     assert!(say("secret").unwrap().contains("ok"));
     assert!(rx.try_recv().is_err());
 }
+#[test]
+fn a_mistake_leaves_nothing_selected_that_is_gone() {
+    let mut s = studio();
+    ok(&mut s, "add_track", json!({"name": "Bass", "instrument": "Soft Rhodes"}));
+    let many: Vec<_> = (0..50_001).map(|k| json!([k % 16, 40])).collect();
+    assert!(call(&mut s, "write_notes", json!({"track": 1, "pattern": 2, "notes": many})).is_err());
+    assert!(s.pat < s.p.tracks[s.sel].patterns.len());
+}

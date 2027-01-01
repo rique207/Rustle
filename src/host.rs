@@ -199,6 +199,12 @@ impl Insert {
             scope: Arc::default(),
         })
     }
+    // A copy that is used beside the first one. A running plug-in belongs to one place only.
+    pub fn part(&mut self) {
+        self.live = None;
+        (self.errors, self.glide, self.offline, self.rest) = Default::default();
+        self.scope = self.native().map_or_else(Arc::default, |k| k.insert().scope);
+    }
     pub fn disconnected(&self) -> bool {
         if self.native().is_some() {
             return false;

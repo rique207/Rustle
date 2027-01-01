@@ -150,3 +150,15 @@ fn github_release() {
     assert!(verify(&v, &bytes, &signature).is_err());
     assert!(check().unwrap().is_none());
 }
+// Small files are replaced as a whole, so that a power cut leaves the old one and not half of it.
+pub fn put(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("{}.part", std::process::id()));
+    let done = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}

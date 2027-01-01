@@ -277,6 +277,8 @@ struct Studio {
     meter: f32,
     peaks: Vec<f32>,
     lastsave: Instant,
+    // Changed since the last copy of a song that has no file.
+    unkept: bool,
     check: Instant,
     up: Option<Receiver<Result<Option<update::Ready>>>>,
     ready: Option<update::Ready>,
@@ -417,6 +419,7 @@ impl Studio {
             meter: 0.,
             peaks: vec![],
             lastsave: Instant::now(),
+            unkept: false,
             check: Instant::now(),
             up: None,
             ready: None,
@@ -631,6 +634,7 @@ impl Studio {
         }
         if let Some(a) = &mut self.a {
             a.state.run.store(false, Relaxed);
+            a.state.endless.store(false, Relaxed);
             a.state
                 .seek
                 .store(a.state.origin.load(Relaxed) + 1, Relaxed);
@@ -722,6 +726,7 @@ impl Studio {
                 self.config_tab = 0;
                 self.settings = true
             } else {
+                a.state.endless.store(true, Relaxed);
                 self.audio_error = None;
                 self.record_peaks.clear();
                 if self.p.tracks.is_empty() && self.prefs.nested {
@@ -1000,6 +1005,7 @@ impl Studio {
             auto::retell(&dst[dst.len() - 1], &self.p);
             self.pitch_editor = None;
             self.fx.editing = None;
+            self.fx.wake = true;
             self.auto.touched();
             self.nav.auto = None;
             self.history = false;
@@ -1246,7 +1252,7 @@ impl Studio {
             for (v, m) in self.peaks.iter_mut().zip(&a.meters) {
                 *v = (*v * 0.89).max(f32::from_bits(m.swap(0, Relaxed)))
             }
-            if (a.rec.is_some() || self.midi.live) && !a.state.run.load(Relaxed) {
+            if (a.rec.is_some() || self.midi.live) && (!a.state.run.load(Relaxed) || self.head >= 65520.) {
                 self.stop()
             }
         }
@@ -1316,6 +1322,20 @@ impl Studio {
                 });
             }
         }
+        // A song of a friend, or one that was recovered, has no file to be saved to.
+        if self.path.is_none()
+            && self.unkept
+            && self.dirty
+            && !(self.demo || self.landing || cfg!(test))
+            && !self.recording()
+            && self.saving.is_none()
+            && self.lastsave.elapsed().as_secs() >= 60
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            (self.lastsave, self.unkept) = (Instant::now(), false);
+            let p = self.p.clone();
+            std::thread::spawn(move || p.save(&home().join("Autosave.rustle")));
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit {
             self.finish_write();
             if self.recording() {
@@ -1337,10 +1357,7 @@ impl Studio {
         }
     }
     fn persist(&self) {
-        let _ = fs::write(
-            home().join("prefs.json"),
-            serde_json::to_vec(&self.prefs).unwrap(),
-        );
+        let _ = update::put(&home().join("prefs.json"), &serde_json::to_vec(&self.prefs).unwrap());
     }
 }
 pub fn fonts(language: &str) -> egui::FontDefinitions {

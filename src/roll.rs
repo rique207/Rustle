@@ -52,6 +52,8 @@ fn black(key: i32) -> bool {
 pub fn key_name(key: i32) -> String {
     format!("{}{}", NAMES[key.rem_euclid(12) as usize], key / 12 - 1)
 }
+// Steps in a pattern that is written here.
+const LONGEST: f32 = 512.;
 impl Studio {
     fn hear(&mut self, key: Option<u8>) {
         let next = key.map(|k| (k, self.sel));
@@ -98,7 +100,7 @@ impl Studio {
             return;
         }
         let old = t.size;
-        t.size = ((end / 16. - 0.001).ceil() * 16.).min(512.);
+        t.size = ((end / 16. - 0.001).ceil() * 16.).min(t.size.max(LONGEST));
         for c in &mut t.clips {
             if c.pat == self.pat && c.source.is_none() && c.offset == 0. && c.len == old {
                 c.len = t.size;
@@ -144,8 +146,10 @@ impl Studio {
                     }
                 });
             txt(ui, "STEPS");
+            // Files of other programs can bring longer ones, which keep their length.
+            let t_most = t.size.max(LONGEST);
             self.changed |= ui
-                .add(DragValue::new(&mut t.size).range(1.0..=512.))
+                .add(DragValue::new(&mut t.size).range(1.0..=t_most))
                 .on_hover_text("Pattern length")
                 .changed();
             ui.separator();
@@ -371,7 +375,7 @@ impl Studio {
         let dx = fit * self.nav.roll.zoom;
         let cell = self.cell;
         // Spare room at the end: writing there makes the pattern longer.
-        let total = (size + (grid.width() * 0.55 / dx).max(16.)).min(512.);
+        let total = (size + (grid.width() * 0.55 / dx).max(16.)).min(size.max(LONGEST));
         let limit = vec2(
             (total * dx - grid.width()).max(0.),
             (128. * cell - grid.height()).max(0.),
@@ -699,7 +703,7 @@ impl Studio {
                         let grow = near(lead.len + delta.x / dx).max(least) - lead.len;
                         for (j, n) in from {
                             if let Some(v) = list.get_mut(*j) {
-                                let len = (n.len + grow).max(0.05).min(512. - n.at);
+                                let len = (n.len + grow).max(0.05).min(size.max(LONGEST) - n.at).max(0.05);
                                 moved |= v.len != len;
                                 v.len = len;
                             }
@@ -711,7 +715,7 @@ impl Studio {
                         let low = from.iter().map(|x| x.1.key).min().unwrap_or(0) as i32;
                         let high = from.iter().map(|x| x.1.key).max().unwrap_or(127) as i32;
                         let time = (near(lead.at + delta.x / dx) - lead.at)
-                            .min(512. - hi)
+                            .min(size.max(LONGEST) - hi)
                             .max(-lo);
                         let up = (key_of(mouse.y) - key_of(origin.y)).clamp(-low, 127 - high);
                         for (j, n) in from {
@@ -1075,4 +1079,22 @@ mod tests {
         assert_eq!(v[0].vel, 0.85);
         assert!((v[1].vel - 0.5).abs() < 0.12, "{}", v[1].vel);
     }
+}
+#[test]
+fn a_long_pattern_keeps_its_length() {
+    let mut s = Studio::new(None);
+    let mut t = Track::new(crate::project::Sound::Keys, 0);
+    t.size = 800.;
+    t.patterns[0] = vec![Note::new(799.5, 60)];
+    t.clips = vec![crate::project::Clip::new(0., 800., 0)];
+    s.p.tracks = vec![t];
+    s.select(0);
+    s.grow_pattern();
+    let ctx = Context::default();
+    for _ in 0..3 {
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| s.piano(ui));
+        });
+    }
+    assert_eq!((s.p.tracks[0].size, s.p.tracks[0].clips[0].len), (800., 800.));
 }

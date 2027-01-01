@@ -110,6 +110,14 @@ impl Studio {
             .collect();
         self.fx.touched = None;
         nav.auto = nav.auto.and_then(|(i, j, id)| Some((map(i)?, j, id)));
+        // Copied clips look for their notes in the track they came from.
+        for (i, c, _) in &mut nav.copy {
+            match map(*i) {
+                Some(k) => *i = k,
+                None => c.pat = usize::MAX,
+            }
+        }
+        nav.copy.sort_by_key(|x| x.0);
         nav.reveal = None;
         nav.gesture = None;
         nav.drag_home = None;
@@ -119,7 +127,8 @@ impl Studio {
             p.track = map(p.track)?;
             Some(p)
         });
-        self.recording_lane = map(self.recording_lane).unwrap_or(0);
+        // A take whose track is gone gets one of its own when it ends.
+        self.recording_lane = map(self.recording_lane).unwrap_or(usize::MAX);
         match map(self.sel) {
             Some(i) => self.sel = i,
             None => {
@@ -292,6 +301,16 @@ mod tests {
             })
             .collect();
         s
+    }
+    #[test]
+    fn copied_clips_follow_their_track() {
+        let mut s = studio(&[("A", None), ("B", None), ("C", None)]);
+        let clip = |t: &Track| t.clips[0].clone();
+        s.nav.copy = vec![(0, clip(&s.p.tracks[0]), vec![]), (2, clip(&s.p.tracks[2]), vec![])];
+        s.place_track(0, Spot::After(2));
+        assert_eq!(s.nav.copy.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
+        s.drop_track(1);
+        assert!(s.nav.copy[0].1.pat == usize::MAX && s.nav.copy[1].1.pat == 0);
     }
     fn names(s: &Studio) -> String {
         s.p.rows(&Default::default())

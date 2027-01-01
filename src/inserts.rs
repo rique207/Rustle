@@ -35,6 +35,8 @@ pub struct Rack {
     pub preset: Option<(usize, String, Receiver<crate::preset::Loaded>)>,
     // Reload in the background without opening the editor.
     pub quiet: bool,
+    // Plug-ins that came with a copy of a track, or back with an undo, are not running yet.
+    pub wake: bool,
     pub checked: Option<Instant>,
     // Recent restarts per file.
     pub restarts: std::collections::HashMap<PathBuf, (u8, Instant)>,
@@ -378,6 +380,9 @@ impl Studio {
             }
         }
         let Some((i, j, path, name)) = dead else {
+            if self.fx.wake && !self.co.live() {
+                self.wake_plugin();
+            }
             return;
         };
         let entry = self
@@ -396,6 +401,20 @@ impl Studio {
         self.load_for(i, path, Some(j));
         self.fx.quiet = true;
         self.status = format!("{name} stopped. Starting it again…");
+    }
+    // Starts the next plug-in that is on this computer and does not run.
+    fn wake_plugin(&mut self) {
+        let next = (0..self.p.tracks.len()).chain([usize::MAX]).find_map(|i| {
+            let t = self.p.channel(i)?;
+            let slots = t.inserts.iter().enumerate().chain(t.instrument.iter().map(|s| (crate::panels::SYNTH, s)));
+            let asleep = |s: &Insert| !s.loaded() && !s.path.as_os_str().is_empty() && s.path.exists();
+            slots.filter(|(_, s)| asleep(s)).map(|(j, s)| (i, j, s.path.clone())).next()
+        });
+        self.fx.wake = next.is_some();
+        if let Some((i, j, path)) = next {
+            self.load_for(i, path, Some(j));
+            self.fx.quiet = true;
+        }
     }
     pub fn load_for(&mut self, i: usize, path: PathBuf, j: Option<usize>) {
         if self.fx.loading.is_some() {
@@ -450,6 +469,19 @@ impl Studio {
                     t.instrument = Some(fx);
                     crate::panels::SYNTH
                 } else if let Some(k) = j {
+                    // One that is started again goes back to its own place, also when the
+                    // effects were moved or taken away in the meantime.
+                    let k = if self.fx.quiet {
+                        let own = |s: &Insert| s.path.file_name() == fx.path.file_name() && !s.path.as_os_str().is_empty();
+                        let gone = |s: &Insert| own(s) && (!s.loaded() || s.disconnected());
+                        let list = &t.inserts;
+                        match list.get(k).filter(|s| gone(s)).map(|_| k).or_else(|| list.iter().position(gone)) {
+                            Some(k) => k,
+                            None => return,
+                        }
+                    } else {
+                        k
+                    };
                     if k >= t.inserts.len() {
                         t.inserts.resize_with(k + 1, Insert::default);
                     }
@@ -491,7 +523,15 @@ impl Studio {
                 self.plugins = false;
                 self.fx.search.clear();
             }
-            Ok(Err(e)) => self.notice = Some(format!("VST3 could not load • {e}")),
+            Ok(Err(e)) => {
+                let text = format!("VST3 could not load • {e}");
+                // Nobody asked for this one, so it only gets a line.
+                if std::mem::take(&mut self.fx.wake) {
+                    self.status = text;
+                } else {
+                    self.notice = Some(text);
+                }
+            }
             Err(TryRecvError::Empty) => self.fx.loading = Some((i, name, j, rx)),
             Err(_) => self.status = "Failed to load effect".into(),
         }
@@ -1142,6 +1182,73 @@ impl Studio {
             }
         }
     }
+}
+
+#[test]
+fn a_restarted_plugin_finds_its_own_place() {
+    let slot = |name: &str, wet: f32| Insert { path: PathBuf::from(name), enabled: true, wet, ..Default::default() };
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    // It was first when it stopped. Another effect was moved there since.
+    s.p.tracks[0].inserts = vec![crate::native::Kind::Limiter.insert(), slot("A.vst3", 0.3)];
+    let back = |s: &mut Studio| {
+        let (tx, rx) = channel();
+        tx.send(Ok(slot("A.vst3", 1.))).unwrap();
+        s.fx.loading = Some((0, s.p.tracks[0].name.clone(), Some(0), rx));
+        s.fx.quiet = true;
+        s.collect_insert();
+        s.p.tracks[0].inserts.iter().map(|x| (x.native().is_some(), x.wet)).collect::<Vec<_>>()
+    };
+    let before = s.p.tracks[0].inserts[0].wet;
+    assert_eq!(back(&mut s), [(true, before), (false, 0.3)]);
+    // Taken away in the meantime: it does not come back.
+    s.p.tracks[0].inserts.pop();
+    assert_eq!(back(&mut s), [(true, before)]);
+}
+
+#[test]
+fn a_copied_track_has_plugins_of_its_own() {
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    let slot = || Insert { path: PathBuf::from("A.vst3"), enabled: true, wet: 0.4, data: vec![7], ..Default::default() };
+    s.p.tracks[0].instrument = Some(slot());
+    s.p.tracks[0].inserts = vec![slot()];
+    s.track_command(0, crate::editors::TrackCommand::Duplicate);
+    let all = |t: &Track| t.instrument.iter().chain(&t.inserts).cloned().collect::<Vec<_>>();
+    for (a, b) in all(&s.p.tracks[0]).iter().zip(&all(&s.p.tracks[1])) {
+        assert!(!std::sync::Arc::ptr_eq(&a.offline, &b.offline) && b.live.is_none());
+        assert_eq!((b.wet, &b.data), (0.4, &a.data));
+    }
+    // There is no such file, so nothing is started and the search ends.
+    assert!(s.fx.wake);
+    s.wake_plugin();
+    assert!(!s.fx.wake && s.fx.loading.is_none());
+}
+
+#[test]
+#[ignore = "VST3 local"]
+fn a_copied_plugin_starts_by_itself() {
+    let path = PathBuf::from(std::env::var("RUSTLE_TEST_FX").unwrap());
+    let mut s = Studio::new(None);
+    s.a = None;
+    s.push(Track::new(Sound::Keys, 0));
+    let mut slot = Insert::load(&path, 48000, &[]).unwrap();
+    slot.wet = 0.37;
+    s.p.tracks[0].inserts.push(slot);
+    s.track_command(0, crate::editors::TrackCommand::Duplicate);
+    for _ in 0..1200 {
+        s.watch_plugins();
+        s.collect_insert();
+        if s.p.tracks[1].inserts[0].live.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let [a, b] = [0, 1].map(|i| s.p.tracks[i].inserts[0].clone());
+    assert!(!a.disconnected() && !b.disconnected() && b.wet == 0.37);
+    assert!(!std::sync::Arc::ptr_eq(a.live.as_ref().unwrap(), b.live.as_ref().unwrap()));
 }
 
 #[test]

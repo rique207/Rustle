@@ -751,6 +751,8 @@ pub struct State {
     pub hold: AtomicBool,
 
     pub looping: AtomicBool,
+    // While recording, the song goes on past its last bar.
+    pub endless: AtomicBool,
     pub metro: AtomicBool,
     pub origin: AtomicU64,
     pub range_start: AtomicU64,
@@ -1042,7 +1044,7 @@ impl Audio {
                             s.run.store(false, Relaxed);
                         }
                         pos = start;
-                    } else if pos >= e.len {
+                    } else if pos >= e.len && !s.endless.load(Relaxed) {
                         if s.looping.load(Relaxed) {
                             pos = 0;
                         } else {
@@ -1230,7 +1232,8 @@ impl Audio {
         if ch == 0 {
             return Err("Invalid recording channel count".into());
         }
-        let (mut tx, rx) = RingBuffer::new(self.hz as usize * 8);
+        // Nothing gets lost while a window of Windows holds everything up.
+        let (mut tx, rx) = RingBuffer::new(self.hz as usize * 30);
         let s = self.state.clone();
         let er = s.clone();
         let mon = self.monitor.clone();

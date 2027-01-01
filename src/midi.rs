@@ -67,7 +67,8 @@ pub fn write(path: &Path, p: &Project) -> crate::project::Result<()> {
             continue;
         }
         let mut ev = vec![];
-        for c in &t.clips {
+        // Recordings are clips too, but they have no notes.
+        for c in t.clips.iter().filter(|c| !c.muted && c.source.is_none()) {
             for n in &t.patterns[c.pat] {
                 let at = c.at + n.at - c.offset;
                 let stop = (at + n.len).min(c.at + c.len);
@@ -86,7 +87,11 @@ pub fn write(path: &Path, p: &Project) -> crate::project::Result<()> {
                 ev.push(((stop * 120.) as u32, NoteOff { key, vel: 0.into() }));
             }
         }
-        ev.sort_by_key(|e| e.0);
+        // A note ends before the next one on its key begins.
+        ev.sort_by_key(|e| (e.0, matches!(e.1, NoteOn { .. })));
+        if ev.is_empty() {
+            continue;
+        }
         let mut last = 0;
         let mut track = vec![];
         for (time, message) in ev {
@@ -103,4 +108,25 @@ pub fn write(path: &Path, p: &Project) -> crate::project::Result<()> {
         smf.tracks.push(track)
     }
     smf.save(path).map_err(err)
+}
+#[test]
+fn only_notes_go_into_a_midi_file() {
+    let mut t = Track::new(Sound::Keys, 0);
+    // Written from the back, on one key.
+    t.patterns[0] = vec![Note::new(4., 60), Note::new(0., 60)];
+    t.patterns[0].iter_mut().for_each(|n| n.len = 4.);
+    t.clips = vec![Clip::new(0., 16., 0), Clip::new(16., 16., 0)];
+    t.clips[1].muted = true;
+    let mut take = Track::new(Sound::Keys, 0);
+    let voice = Track::sample("Take".into(), vec![[0.2; 2]; 9000], 48000, 120., 0.);
+    take.patterns = voice.patterns.clone();
+    take.clips = vec![Clip { source: Some(voice.sample_source(0)), ..Clip::new(0., 2., 0) }];
+    let mut p = Project::blank();
+    p.tracks = vec![t, take];
+    let path = std::env::temp_dir().join(format!("rustle-notes-{}.mid", std::process::id()));
+    write(&path, &p).unwrap();
+    let back = read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].patterns[0].iter().map(|n| (n.at, n.len)).collect::<Vec<_>>(), [(0., 4.), (4., 4.)]);
 }

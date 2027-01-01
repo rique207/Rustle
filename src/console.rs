@@ -66,8 +66,10 @@ fn knob(
             12. + hot,
             a - 2.35,
             a + 2.35 * (1. - pan.max(0.)),
-            c,
+            c.gamma_multiply(0.55),
         );
+        // How far it is opened.
+        arc(p, center, 12. + hot, a + 2.35 * pan.min(0.), a, c);
     } else {
         arc(p, center, 12. + hot, a, angle, c);
     }
@@ -79,13 +81,13 @@ fn knob(
         (2., c),
     );
     resp.on_hover_text(format!(
-        "{}  {:+.0}%   ·   Right-click to automate",
+        "{}  {}%   ·   Right-click to automate",
         if stereo {
             "Stereo separation • Left widens, right sums to mono"
         } else {
             "Pan"
         },
-        *pan * 100.
+        if stereo { format!("{:.0}", (1. - *pan) * 100.) } else { format!("{:+.0}", *pan * 100.) }
     ));
     old != *pan
 }

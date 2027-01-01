@@ -1111,6 +1111,14 @@ Play clip	Reproducir clip
 Space  ·  Plays only this clip	Espacio  ·  Reproduce solo este clip
 Hear the recording as it was	Oír la grabación como era
 Tuned	Afinado
+Finds the key from what is sung	Halla el tono por lo que se canta
+Put in tune	Afinar
+One octave up	Una octava arriba
+One octave down	Una octava abajo
+Cut here	Cortar aquí
+Vibrato	Vibrato
+Slide	Deslizar
+Drag a note up or down  ·  Shift: freely  ·  Double-click: cut  ·  Right-click: more	Arrastra una nota arriba o abajo  ·  Shift: libre  ·  Doble clic: cortar  ·  Clic derecho: más
 Show all	Mostrar todo
 Fits the whole clip in the window	Encaja todo el clip en la ventana
 Right-click a note	Clic derecho en una nota

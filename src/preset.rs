@@ -41,6 +41,7 @@ fn copy(from: &Track, to: &mut Track, sound: bool) {
         to.instrument = from.instrument.clone();
         to.audio = from.audio.clone();
         to.peaks = from.peaks.clone();
+        to.voice = from.voice.clone();
         to.hz = from.hz;
         (to.start, to.end, to.rev) = (from.start, from.end, from.rev);
     }

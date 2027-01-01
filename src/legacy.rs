@@ -69,6 +69,7 @@ impl Project {
                     size: t.size,
                     audio: t.audio,
                     peaks: Default::default(),
+                    voice: Default::default(),
                     hz: t.hz,
                     level: t.level,
                     pan: t.pan,

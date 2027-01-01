@@ -47,6 +47,7 @@ mod project;
 mod shelves;
 mod render;
 mod splash;
+mod sung;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -1426,7 +1427,7 @@ fn main() -> eframe::Result<()> {
         .is_some_and(|p| p.motion == 2);
     let splash = splash::Splash::start(calm);
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        viewport: outside(ViewportBuilder::default())
             .with_min_inner_size([800., 540.])
             .with_icon(egui::IconData {
                 rgba: crab::icon(64),
@@ -1443,6 +1444,7 @@ fn main() -> eframe::Result<()> {
             // Colors belong to one of two styles of egui, and windows of their own may start in the other.
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let app = Studio::new(arg.map(PathBuf::from));
+            #[cfg(not(feature = "png"))]
             splash::maximize();
             app.speak(&cc.egui_ctx);
             drop(splash);
@@ -1453,4 +1455,12 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+// Pictures are taken beside the screen, where they disturb nobody.
+fn outside(v: ViewportBuilder) -> ViewportBuilder {
+    if cfg!(feature = "png") {
+        v.with_position([-6000., 100.]).with_inner_size([1920., 1030.]).with_active(false).with_taskbar(false)
+    } else {
+        v
+    }
 }

@@ -55,6 +55,11 @@ impl Tone {
     fn reset(&mut self) {
         (self.shift, self.center, self.vary, self.glide) = (0., 0., 1., 0.3);
     }
+    fn move_by(&mut self, semitones: f32) {
+        if (self.shift + semitones).abs() <= 12.5 {
+            self.shift += semitones;
+        }
+    }
     fn target(&self, scale: Scale) -> f32 {
         let raw = self.key + self.shift;
         raw + self.center * (scale.near(raw) - raw)
@@ -125,6 +130,8 @@ pub struct Pitch {
     pub original: bool,
     repeat: bool,
     cue: f32,
+    // Where the menu was opened.
+    spot: f32,
     rx: Receiver<Vec<Tone>>,
     tones: Option<Vec<Tone>>,
     picked: BTreeSet<usize>,
@@ -137,68 +144,17 @@ pub struct Pitch {
     // The lane as last written, to notice an undo.
     seen: Option<Vec<[f32; 2]>>,
 }
-fn analyze(data: &[project::Frame], hz: u32, at: f32, bpm: f32) -> Vec<Tone> {
-    const SIZE: usize = 300;
-    let stride = (hz / 12000).max(1) as usize;
-    let rate = hz as f32 / stride as f32;
-    let hop = (hz / 100).max(1) as usize;
-    let step = hop as f32 / hz as f32 * bpm / 15.;
-    // A simple average keeps high frequencies from folding into the voice.
-    let low: Vec<f32> = data
-        .chunks(stride)
-        .map(|c| c.iter().map(|x| x[0] + x[1]).sum::<f32>() / (c.len() * 2) as f32)
+// The stretch of the recording from `from` to `to`, cut into notes.
+fn analyze(voice: &crate::sung::Voice, hz: u32, from: usize, to: usize, at: f32, bpm: f32) -> Vec<Tone> {
+    let step = bpm / 1500.;
+    let hop = hz as f64 / 100.;
+    let found: Vec<Option<[f32; 3]>> = (0..(to.saturating_sub(from) as f64 / hop) as usize)
+        .map(|n| {
+            let k = ((from as f64 + n as f64 * hop) * crate::sung::RATE as f64 / hz as f64).round() as usize;
+            let [f, loud] = *voice.line.get(k)?;
+            (f > 0.).then(|| [at + n as f32 * step, 69. + 12. * (f / 440.).log2(), loud])
+        })
         .collect();
-    let first = ((rate / 1050.) as usize).max(3);
-    let last = (rate / 65.) as usize;
-    let mut found: Vec<Option<[f32; 3]>> = vec![];
-    let mut scores = vec![0f32; last + 1];
-    for n in 0..data.len() / hop {
-        let i = n * hop / stride;
-        let Some(window) = low.get(i..i + SIZE + last) else {
-            break;
-        };
-        let own: f32 = window[..SIZE].iter().map(|v| v * v).sum();
-        let loud = (own / SIZE as f32).sqrt();
-        if loud < 0.003 {
-            found.push(None);
-            continue;
-        }
-        let mut other: f32 = window[first..first + SIZE].iter().map(|v| v * v).sum();
-        let mut top = 0f32;
-        for k in first..last {
-            let both: f32 = window[..SIZE]
-                .iter()
-                .zip(&window[k..k + SIZE])
-                .map(|(x, y)| x * y)
-                .sum();
-            scores[k] = 2. * both / (own + other + 1e-9);
-            top = top.max(if k > first && scores[k] < scores[k - 1] {
-                scores[k - 1]
-            } else {
-                0.
-            });
-            other += window[k + SIZE].powi(2) - window[k].powi(2);
-        }
-        // The first strong peak is the period. Later ones are its multiples.
-        let peak = (first + 1..last - 1).find(|&k| {
-            scores[k] > top * 0.92 && scores[k] >= scores[k - 1] && scores[k] >= scores[k + 1]
-        });
-        let Some(k) = peak.filter(|_| top > 0.78) else {
-            found.push(None);
-            continue;
-        };
-        let (l, c, r) = (scores[k - 1], scores[k], scores[k + 1]);
-        let bend = l - 2. * c + r;
-        let lag = k as f32
-            + if bend < -1e-7 {
-                (0.5 * (l - r) / bend).clamp(-0.5, 0.5)
-            } else {
-                0.
-            };
-        // The measured stretch starts at the window, so its middle is what is heard.
-        let time = at + (n as f32 + 1.2) * step;
-        found.push(Some([time, 69. + 12. * (rate / lag / 440.).log2(), loud]));
-    }
     // Lone octave slips disappear.
     let clean: Vec<_> = (0..found.len())
         .map(|i| {
@@ -351,20 +307,12 @@ fn level(pts: &[[f32; 2]], x: f32) -> f32 {
 impl Pitch {
     pub fn new(track: usize, c: &Clip, t: &Track, bpm: f32) -> Self {
         let (tx, rx) = channel();
-        let data = t.audio.clone();
-        let hz = t.hz;
-        let at = c.at;
-        let start = (c.offset * 15. / bpm * hz as f32 + t.start * data.len() as f32) as usize;
-        let end = start
-            .saturating_add((c.len * 15. / bpm * hz as f32) as usize)
-            .min(data.len());
+        let (source, hz, at) = (t.clone(), t.hz, c.at);
+        let size = t.audio.len();
+        let start = (c.offset * 15. / bpm * hz as f32 + t.start * size as f32) as usize;
+        let end = start.saturating_add((c.len * 15. / bpm * hz as f32) as usize).min(size);
         std::thread::spawn(move || {
-            let _ = tx.send(analyze(
-                data.get(start..end).unwrap_or_default(),
-                hz,
-                at,
-                bpm,
-            ));
+            let _ = tx.send(analyze(source.sung(), hz, start, end, at, bpm));
         });
         Self {
             track,
@@ -373,6 +321,7 @@ impl Pitch {
             original: false,
             repeat: true,
             cue: c.at,
+            spot: c.at,
             rx,
             tones: None,
             picked: Default::default(),
@@ -583,30 +532,27 @@ impl Pitch {
         let accent = ui::PAL[0];
         let mut toggle = false;
         ui.horizontal(|ui| {
-            let text = if active {
-                format!("{}  Stop", icon::STOP)
-            } else {
-                format!("{}  Play clip", icon::PLAY)
-            };
-            let play = Button::new(RichText::new(text).strong().color(Color32::BLACK))
+            let (glyph, word) = if active { (icon::STOP, "Stop") } else { (icon::PLAY, "Play") };
+            let play = Button::new(RichText::new(format!("{glyph}  {word}")).strong().color(Color32::BLACK))
                 .fill(accent)
-                .min_size(vec2(104., 29.));
+                .min_size(vec2(92., 32.));
             toggle = ui
                 .enabled_button(!busy, play)
                 .on_hover_text("Space  ·  Plays only this clip")
                 .clicked();
-            if ui.tab_button(self.repeat, "Loop").clicked() {
+            if ui.tab_button(self.repeat, icon::REPEAT).on_hover_text("Loop").clicked() {
                 self.repeat = !self.repeat;
                 if let Some(a) = &self.player {
                     a.state.single.store(!self.repeat, Relaxed);
                 }
             }
-            ui.separator();
-            ui.choice(&mut self.original, true, "Original")
-                .on_hover_text("Hear the recording as it was");
-            ui.choice(&mut self.original, false, "Tuned");
-            ui.separator();
-            ui.label("Scale");
+            ui.add_space(10.);
+            let on = usize::from(!self.original);
+            if let Some(k) = crate::export::segments(ui, &["Original", "Tuned"], on, 190., accent) {
+                self.original = k == 0;
+            }
+            ui.add_space(10.);
+            ui.label("Key");
             ComboBox::from_id_salt("pitch-root")
                 .width(52.)
                 .selected_text(NAMES[self.scale.root as usize])
@@ -623,9 +569,18 @@ impl Pitch {
                         ui.choice(&mut self.scale.kind, i, s.0);
                     }
                 });
+            if ui
+                .key_button(icon::MAGIC_WAND)
+                .on_hover_text("Finds the key from what is sung")
+                .clicked()
+            {
+                if let Some(s) = self.tones.as_deref().and_then(guess) {
+                    self.scale = s;
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .key_button("Show all")
+                    .key_button(icon::ARROWS_OUT_LINE_HORIZONTAL)
                     .on_hover_text("Fits the whole clip in the window")
                     .clicked()
                 {
@@ -637,14 +592,9 @@ impl Pitch {
                 if ui.key_button(icon::MAGNIFYING_GLASS_MINUS).clicked() {
                     self.zoom.x /= 1.4;
                 }
-                ui.label(
-                    RichText::new(format!(
-                        "{:05.2} s",
-                        ((head - self.clip.at) * 15. / bpm).max(0.)
-                    ))
-                    .monospace()
-                    .color(accent),
-                );
+                ui.add_space(6.);
+                let now = ((head - self.clip.at) * 15. / bpm).max(0.);
+                ui.label(RichText::new(format!("{now:05.2} s")).monospace().color(ui::sub(ui)));
             });
         });
         toggle
@@ -810,6 +760,10 @@ impl Pitch {
                 }
             }
         }
+        if b.secondary_clicked() {
+            self.spot = time(mouse.x);
+        }
+        let mut cut = false;
         let picked = self.picked.clone();
         b.context_menu(|ui| {
             if picked.is_empty() {
@@ -820,7 +774,7 @@ impl Pitch {
                 picked.iter().filter_map(|&i| tones.get_mut(i).map(f)).count();
                 changed = true;
             };
-            if ui.key_button("Center on the note").clicked() {
+            if ui.key_button("Put in tune").clicked() {
                 each(&|t| t.center = 1.);
                 ui.close_menu();
             }
@@ -828,11 +782,43 @@ impl Pitch {
                 each(&|t| (t.center, t.vary) = (1., 0.));
                 ui.close_menu();
             }
+            for (text, d) in [("One octave up", 12.), ("One octave down", -12.)] {
+                if ui.key_button(text).clicked() {
+                    each(&|t| t.move_by(d));
+                    ui.close_menu();
+                }
+            }
+            if ui.key_button("Cut here").clicked() {
+                cut = true;
+                ui.close_menu();
+            }
             if ui.key_button("Back to the original").clicked() {
                 each(&Tone::reset);
                 ui.close_menu();
             }
         });
+        if cut {
+            let at = self.spot;
+            if let Some(i) = tones.iter().position(|t| (t.a..t.b).contains(&at)) {
+                if let Some((l, r)) = tones[i].split(at, step) {
+                    tones.splice(i..=i, [l, r]);
+                    self.picked = [i + 1].into();
+                }
+            }
+        }
+        if !self.picked.is_empty() && !ui.ctx().wants_keyboard_input() {
+            let d = ui.input_mut(|i| {
+                let mut hit = |m, k| i32::from(i.consume_key(m, k));
+                (hit(Modifiers::SHIFT, Key::ArrowUp) - hit(Modifiers::SHIFT, Key::ArrowDown)) * 12
+                    + hit(Modifiers::NONE, Key::ArrowUp)
+                    - hit(Modifiers::NONE, Key::ArrowDown)
+            });
+            if d != 0 {
+                self.picked.iter().filter_map(|&i| tones.get_mut(i).map(|t| t.move_by(d as f32))).count();
+                changed = true;
+            }
+        }
+        let picked = self.picked.clone();
 
         let ink = ui.visuals().text_color();
         let dark = ui.visuals().dark_mode;
@@ -863,6 +849,9 @@ impl Pitch {
                 (ui::rgb(203, 209, 217), Color32::BLACK)
             };
             keys.rect_filled(key, 5, fill);
+            if !scale.has(k) {
+                continue;
+            }
             keys.text(
                 key.center(),
                 Align2::CENTER_CENTER,
@@ -913,62 +902,61 @@ impl Pitch {
             }
             let on = picked.contains(&i);
             let c = tint(off(t.target(scale), scale));
-            if t.edited() {
-                let old = bar.translate(vec2(0., y(t.key) - y(t.target(scale))));
-                grid.rect_stroke(old, 5, (1., c.gamma_multiply(0.35)), StrokeKind::Inside);
-            }
-            grid.rect_filled(bar, 5, c.gamma_multiply(if on { 0.5 } else { 0.27 }));
-            // Loudness fills the note, like a small waveform.
-            let slices = (bar.width() / 3.) as usize;
-            for s in 0..slices {
-                let px = bar.left() + 1.5 + s as f32 * 3.;
-                if !g.x_range().contains(px) {
-                    continue;
+            let lit = on || over == Some(i);
+            // The note is as thick as it is loud.
+            let goal = y(t.target(scale));
+            let blob = |mid: f32, c: Color32| {
+                let mut m = Mesh::default();
+                let (mut edge, mut low) = (vec![], vec![]);
+                let count = ((bar.width() / 3.) as usize).clamp(4, 900);
+                for s in 0..=count {
+                    let u = s as f32 / count as f32;
+                    let px = bar.left() + bar.width() * u;
+                    let k = t.line.partition_point(|p| p[0] < time(px)).min(t.line.len() - 1);
+                    let near = &t.line[k.saturating_sub(2)..(k + 3).min(t.line.len())];
+                    let size = near.iter().map(|p| p[2]).sum::<f32>() / near.len() as f32 / loud;
+                    let round = ((u * bar.width() / 7.).min((1. - u) * bar.width() / 7.)).clamp(0., 1.).sqrt();
+                    let h = (0.16 + 0.3 * size.sqrt()) * zoom.y * round + 1.;
+                    edge.push(pos2(px, mid - h));
+                    low.push(pos2(px, mid + h));
+                    m.colored_vertex(pos2(px, mid - h), c);
+                    m.colored_vertex(pos2(px, mid + h), c);
+                    if s > 0 {
+                        let n = s as u32 * 2;
+                        m.add_triangle(n - 2, n - 1, n);
+                        m.add_triangle(n - 1, n, n + 1);
+                    }
                 }
-                let k = t.line.partition_point(|p| p[0] < time(px)).min(t.line.len() - 1);
-                let h = (t.line[k][2] / loud).sqrt() * bar.height() * 0.42;
-                grid.vline(
-                    px,
-                    Rangef::new(bar.center().y - h, bar.center().y + h),
-                    (2., c.gamma_multiply(0.4)),
-                );
-            }
-            grid.rect_stroke(
-                bar,
-                5,
-                if on {
-                    Stroke::new(1.8f32, ink)
-                } else {
-                    Stroke::new(1f32, c.gamma_multiply(if over == Some(i) { 1. } else { 0.7 }))
-                },
-                StrokeKind::Inside,
-            );
-            let curve = |f: &dyn Fn(&[f32; 3]) -> f32| {
-                t.line
-                    .iter()
-                    .map(|p| pos2(x(p[0]), y(f(p))))
-                    .collect::<Vec<_>>()
+                edge.extend(low.into_iter().rev());
+                (m, edge)
             };
-            if t.edited() {
-                let old = curve(&|p| p[1]);
-                grid.add(Shape::line(old, (1.2, ink.gamma_multiply(0.33))));
+            if t.edited() && lit {
+                grid.add(blob(y(t.key), ink.gamma_multiply(0.09)).0);
             }
-            let goal = t.target(scale);
-            let now = curve(&|p| goal + (p[1] - t.key) * t.vary);
-            let dim = if self.original { 0.4 } else { 1. };
-            grid.add(Shape::line(now, (2., ink.gamma_multiply(dim))));
-            if bar.width() > 26. {
-                let cents = off(goal, scale).round() as i32;
-                let mut text = name(scale.near(goal) as i32);
-                if cents != 0 && bar.width() > 62. {
+            let (body, edge) = blob(goal, c.gamma_multiply(if on { 0.75 } else if lit { 0.6 } else { 0.45 }));
+            grid.add(body);
+            if on {
+                grid.add(Shape::closed_line(edge, (1.6, ink)));
+            }
+            let dim = if self.original { 0.35 } else { 0.9 };
+            let now = t.line.iter().map(|p| {
+                let key = t.target(scale) + (p[1] - t.key) * t.vary;
+                pos2(x(p[0]), y(key))
+            });
+            grid.add(Shape::line(now.collect(), (1.5, ink.gamma_multiply(dim))));
+            if lit && bar.width() > 14. || bar.width() > 46. {
+                let cents = off(t.target(scale), scale).round() as i32;
+                let mut text = name(scale.near(t.target(scale)) as i32);
+                if lit && cents != 0 {
                     text += &format!(" {cents:+}");
                 }
-                let at = if bar.top() - 14. > g.top() {
-                    pos2(bar.left() + 3., bar.top() - 1.)
+                let up = goal - zoom.y * 0.5;
+                let (at, side) = if up - 14. > g.top() {
+                    (pos2(bar.left() + 2., up), Align2::LEFT_BOTTOM)
                 } else {
-                    pos2(bar.left() + 3., bar.bottom() + 13.)
+                    (pos2(bar.left() + 2., goal + zoom.y * 0.5), Align2::LEFT_TOP)
                 };
-                grid.text(at, Align2::LEFT_BOTTOM, text, FontId::proportional(11.5), c);
+                grid.text(at, side, text, FontId::proportional(11.5), if lit { ink } else { ui::sub(ui) });
             }
         }
         if let Some(area) = frame {
@@ -1003,97 +991,60 @@ impl Pitch {
         } else {
             self.picked.iter().copied().collect()
         };
+        ui.add_space(4.);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(250., 74.), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(210., 52.), Sense::hover());
             let p = ui.painter_at(r);
             let ink = ui.visuals().text_color();
-            p.rect_filled(r, 5, ui.visuals().extreme_bg_color);
-            let small = FontId::proportional(12.);
-            if let ([i], false) = (&ids[..], self.picked.is_empty()) {
-                let goal = tones[*i].target(scale);
-                let cents = off(goal, scale);
-                let c = tint(cents);
-                p.text(
-                    pos2(r.left() + 38., r.center().y),
-                    Align2::CENTER_CENTER,
-                    name(scale.near(goal) as i32),
-                    FontId::proportional(25.),
-                    c,
-                );
-                let line = Rangef::new(r.left() + 84., r.right() - 16.);
-                let at = |v: f32| line.center() + v.clamp(-50., 50.) / 50. * line.span() / 2.;
-                let mid = r.top() + 27.;
-                p.hline(line, mid, (2., ink.gamma_multiply(0.2)));
-                p.hline(Rangef::new(at(-10.), at(10.)), mid, (4., GREEN.gamma_multiply(0.6)));
-                for v in [-50., -25., 0., 25., 50.] {
-                    p.vline(at(v), Rangef::new(mid - 6., mid + 6.), (1., ink.gamma_multiply(0.35)));
-                }
-                p.circle_filled(pos2(at(cents), mid), 6., c);
-                let text = if cents.abs() <= 10. {
-                    "In tune".into()
-                } else if cents > 0. {
-                    format!("{cents:.0} cents too high")
-                } else {
-                    format!("{:.0} cents too low", -cents)
-                };
-                p.text(pos2(line.center(), r.bottom() - 18.), Align2::CENTER_CENTER, text, small, c);
-            } else {
-                let wrong = ids
-                    .iter()
-                    .filter(|i| off(tones[**i].target(scale), scale).abs() > 10.)
-                    .count();
-                let title = if self.picked.is_empty() {
-                    format!("All {} notes", ids.len())
-                } else {
-                    format!("{} notes selected", ids.len())
-                };
-                p.text(
-                    pos2(r.left() + 16., r.top() + 25.),
-                    Align2::LEFT_CENTER,
-                    title,
-                    FontId::proportional(16.),
-                    ink,
-                );
-                let (text, c) = if wrong == 0 {
-                    ("All in tune".into(), GREEN)
-                } else {
-                    (format!("{wrong} out of tune"), tint(20.))
-                };
-                p.text(pos2(r.left() + 16., r.bottom() - 20.), Align2::LEFT_CENTER, text, small, c);
-            }
-            ui.add_space(8.);
+            let one = match &ids[..] {
+                [i] if !self.picked.is_empty() => Some(tones[*i].target(scale)),
+                _ => None,
+            };
+            let wrong = ids.iter().filter(|i| off(tones[**i].target(scale), scale).abs() > 10.).count();
+            let title = match one {
+                Some(goal) => name(scale.near(goal) as i32),
+                None if self.picked.is_empty() => format!("All {} notes", ids.len()),
+                None => format!("{} notes selected", ids.len()),
+            };
+            let (text, c): (String, _) = match one.map(|goal| off(goal, scale)) {
+                Some(v) if v > 10. => (format!("{v:.0} cents too high"), tint(v)),
+                Some(v) if v < -10. => (format!("{:.0} cents too low", -v), tint(v)),
+                Some(_) => ("In tune".into(), GREEN),
+                None if wrong == 0 => ("All in tune".into(), GREEN),
+                None => (format!("{wrong} out of tune"), tint(20.)),
+            };
+            p.text(pos2(r.left() + 4., r.top() + 16.), Align2::LEFT_CENTER, title, FontId::proportional(18.), ink);
+            p.text(pos2(r.left() + 4., r.bottom() - 12.), Align2::LEFT_CENTER, text, FontId::proportional(13.), c);
+
             let mean = |f: fn(&Tone) -> f32| {
                 ids.iter().map(|i| f(&tones[*i])).sum::<f32>() / ids.len() as f32
             };
+            let ms = 10. / step;
             let mut center = mean(|t| t.center) * 100.;
             let mut vary = mean(|t| t.vary) * 100.;
-            let ms = 10. / step;
             let mut glide = mean(|t| t.glide) * ms;
-            let mut turned = [false; 3];
-            ui.vertical(|ui| {
-                ui.spacing_mut().slider_width = 190.;
-                Grid::new("pitch-knobs").spacing(vec2(12., 4.)).show(ui, |ui| {
-                    let mut row = |name: &str, hint: &str, v: &mut f32, max: f32, unit: &str| {
-                        ui.label(name).on_hover_text(hint);
-                        let r = ui
-                            .add(Slider::new(v, 0. ..=max).fixed_decimals(0).suffix(unit))
-                            .on_hover_text(hint);
-                        ui.end_row();
-                        r.changed()
-                    };
-                    turned = [
-                        row("Center", "Pulls each note to the exact pitch", &mut center, 100., "%"),
-                        row(
-                            "Variation",
-                            "How much vibrato and movement stays. 0% is flat, 100% is the original",
-                            &mut vary,
-                            200.,
-                            "%",
-                        ),
-                        row("Transition", "How slowly one note slides into the next", &mut glide, 250., " ms"),
-                    ];
+            let wide = ((ui.available_width() - 190.) / 3. - 18.).clamp(120., 230.);
+            let mut row = |name: &str, hint: &str, v: &mut f32, max: f32, unit: &str| {
+                let r = ui.vertical(|ui| {
+                    ui.set_width(wide);
+                    ui.label(name).on_hover_text(hint);
+                    ui.spacing_mut().slider_width = wide - 62.;
+                    ui.add(Slider::new(v, 0. ..=max).fixed_decimals(0).suffix(unit)).on_hover_text(hint)
                 });
-            });
+                ui.add_space(10.);
+                r.inner.changed()
+            };
+            let turned = [
+                row("In tune", "Pulls each note to the exact pitch", &mut center, 100., "%"),
+                row(
+                    "Vibrato",
+                    "How much vibrato and movement stays. 0% is flat, 100% is the original",
+                    &mut vary,
+                    200.,
+                    "%",
+                ),
+                row("Slide", "How slowly one note slides into the next", &mut glide, 250., " ms"),
+            ];
             for &i in &ids {
                 let t = &mut tones[i];
                 if turned[0] {
@@ -1107,50 +1058,56 @@ impl Pitch {
                 }
             }
             changed |= turned.contains(&true);
-            ui.add_space(8.);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    let fix = Button::new(RichText::new("Tune").strong().color(Color32::BLACK))
-                        .fill(ui::PAL[0])
-                        .min_size(vec2(76., 28.));
-                    if ui
-                        .enabled_button(true, fix)
-                        .on_hover_text("Puts the notes in tune and keeps the natural movement")
-                        .clicked()
-                    {
-                        ids.iter().for_each(|&i| tones[i].center = 1.);
-                        changed = true;
-                    }
-                    if ui.key_button("Reset").on_hover_text("Back to the original").clicked() {
-                        ids.iter().for_each(|&i| tones[i].reset());
-                        changed = true;
-                    }
-                    if ui.key_button("Select all").clicked() {
-                        self.picked = (0..tones.len()).collect();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    for d in [-12., -1., 1., 12.] {
-                        if ui.key_button(format!("{d:+}")).on_hover_text("Semitones").clicked() {
-                            for &i in &ids {
-                                let v = tones[i].shift + d;
-                                if v.abs() <= 12.5 {
-                                    tones[i].shift = v;
-                                }
-                            }
-                            changed = true;
-                        }
-                    }
-                });
-                ui.label(
-                    RichText::new("Shift + drag: fine  ·  Double-click: cut a note  ·  Hold the wheel: move")
-                        .size(11.5)
-                        .color(ui::sub(ui)),
-                );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fix = Button::new(RichText::new("Put in tune").strong().color(Color32::BLACK))
+                    .fill(ui::PAL[0])
+                    .min_size(vec2(104., 34.));
+                if ui
+                    .add(fix)
+                    .on_hover_text("Puts the notes in tune and keeps the natural movement")
+                    .clicked()
+                {
+                    ids.iter().for_each(|&i| tones[i].center = 1.);
+                    changed = true;
+                }
+                if ui
+                    .key_button(icon::ARROW_COUNTER_CLOCKWISE)
+                    .on_hover_text("Back to the original")
+                    .clicked()
+                {
+                    ids.iter().for_each(|&i| tones[i].reset());
+                    changed = true;
+                }
             });
         });
+        ui.label(
+            RichText::new("Drag a note up or down  ·  Shift: freely  ·  Double-click: cut  ·  Right-click: more")
+                .size(11.5)
+                .color(ui::sub(ui)),
+        );
         changed
     }
+}
+// The major or minor key that holds most of what is sung.
+fn guess(tones: &[Tone]) -> Option<Scale> {
+    let mut held = [0f32; 12];
+    for t in tones {
+        held[(t.key.round() as i32).rem_euclid(12) as usize] += t.b - t.a;
+    }
+    let all: f32 = held.iter().sum();
+    // How much each step of a key is usually sung.
+    const MAJOR: [f32; 12] = [6.4, 2.2, 3.5, 2.3, 4.4, 4.1, 2.5, 5.2, 2.4, 3.7, 2.3, 2.9];
+    const MINOR: [f32; 12] = [6.3, 2.7, 3.5, 5.4, 2.6, 3.5, 2.5, 4.8, 4., 2.7, 3.3, 3.2];
+    let score = |root: usize, p: &[f32; 12]| {
+        let mean = p.iter().sum::<f32>() / 12.;
+        let size = p.iter().map(|v| (v - mean).powi(2)).sum::<f32>().sqrt();
+        (0..12).map(|k| held[(root + k) % 12] * (p[k] - mean)).sum::<f32>() / size
+    };
+    (all > 0.).then_some(())?;
+    (0..12)
+        .flat_map(|r| [(r, 1, score(r, &MAJOR)), (r, 2, score(r, &MINOR))])
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(r, kind, _)| Scale { root: r as i32, kind })
 }
 fn lane(t: &Track) -> Vec<[f32; 2]> {
     let lane = t.native.lanes.iter().find(|v| v.0 == "Pitch");
@@ -1184,7 +1141,7 @@ fn sing(keys: &[(f32, f32)], hz: u32) -> Vec<project::Frame> {
 #[test]
 fn detect() {
     let sung = sing(&[(45.3, 0.), (57., 0.4), (60.2, 0.), (72., 0.)], 48000);
-    let tones = analyze(&sung, 48000, 0., 120.);
+    let tones = analyze(&crate::sung::Voice::find(&sung, 48000), 48000, 0, sung.len(), 0., 120.);
     let keys: Vec<f32> = tones.iter().map(|t| t.key).collect();
     assert_eq!(tones.len(), 4, "{keys:?}");
     for (key, want) in keys.iter().zip([45.3, 57., 60.2, 72.]) {
@@ -1211,7 +1168,7 @@ fn center_variation_and_reopening() {
     // What is heard: a steady A3, then D4.
     let mut e = Engine::new(&p, hz);
     let heard: Vec<_> = (0..hz as u64).map(|i| e.frame(i, false)).collect();
-    let now = analyze(&heard, hz, 0., 120.);
+    let now = analyze(&crate::sung::Voice::find(&heard, hz), hz, 0, heard.len(), 0., 120.);
     let wobble = |t: &Tone| {
         let mid = &t.line[8..t.line.len() - 8];
         let (lo, hi) = mid.iter().fold((99f32, 0f32), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
@@ -1300,4 +1257,22 @@ fn isolated_clip_and_tuning() {
         );
     }
     assert!(p.tracks[0].mute);
+}
+
+#[test]
+fn the_key_is_found() {
+    for (keys, root, kind) in [
+        (&[60, 64, 67, 65, 69, 67, 62, 60, 71, 60][..], 0, 1),
+        (&[57, 60, 64, 62, 65, 64, 59, 57, 68, 57][..], 9, 2),
+        (&[62, 66, 69, 67, 71, 69, 64, 62, 73, 62][..], 2, 1),
+    ] {
+        let tones: Vec<Tone> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| Tone::new((0..20).map(|n| [i as f32 * 4. + n as f32 * 0.1, *k as f32, 0.1]).collect(), 0.1))
+            .collect();
+        let s = guess(&tones).unwrap();
+        assert_eq!((s.root, s.kind), (root, kind));
+    }
+    assert!(guess(&[]).is_none());
 }

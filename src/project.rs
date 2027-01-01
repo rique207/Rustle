@@ -115,6 +115,9 @@ pub struct Track {
     pub audio: Arc<Vec<Frame>>,
     #[serde(skip)]
     pub peaks: Arc<std::sync::OnceLock<Vec<Frame>>>,
+    // What is sung in it, once somebody asks.
+    #[serde(skip)]
+    pub voice: Arc<std::sync::OnceLock<crate::sung::Voice>>,
     pub hz: u32,
     pub level: f32,
     pub pan: f32,
@@ -158,6 +161,7 @@ impl Track {
             clips: vec![Clip::new(0., 16., 0)],
             audio: Arc::default(),
             peaks: Default::default(),
+            voice: Default::default(),
             hz: 48000,
             level: 0.75,
             pan: 0.,
@@ -1268,6 +1272,13 @@ impl Track {
         }
         last
     }
+    pub fn sung(&self) -> &crate::sung::Voice {
+        self.voice.get_or_init(|| crate::sung::Voice::find(&self.audio, self.hz))
+    }
+    // Whether the pitch of this track was drawn, by hand or in the pitch editor.
+    pub fn bends(&self) -> bool {
+        self.native.lanes.iter().any(|l| l.0 == "Pitch" && !l.3.is_empty())
+    }
     // Whether this pattern is a recording from start to end, also one with tuned notes, and
     // not a sound that is played by notes.
     fn recorded(&self, source: &Self, pat: usize, bpm: f32) -> bool {
@@ -1287,6 +1298,7 @@ impl Track {
         src.hz = self.hz;
         src.audio = self.audio.clone();
         src.peaks = self.peaks.clone();
+        src.voice = self.voice.clone();
         src.start = self.start;
         src.end = self.end;
         src.rev = self.rev;

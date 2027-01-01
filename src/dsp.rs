@@ -8,7 +8,7 @@ pub fn voice_pitch(t: &Track, tune: f32, n: Note, x: f32, duration: f32) -> Fram
     precise(t, tune, n, x as f64, duration)
 }
 pub fn precise(t: &Track, tune: f32, n: Note, seconds: f64, duration: f32) -> Frame {
-    tuned(t, ratio(n, tune), n, seconds, duration, None)
+    tuned(t, ratio(n, tune), n, seconds, duration, None, None)
 }
 pub fn ratio(n: Note, tune: f32) -> f32 {
     2f32.powf((n.key as f32 - 60. + tune) / 12.)
@@ -120,6 +120,7 @@ pub fn tuned(
     seconds: f64,
     duration: f32,
     grain: Option<&mut Grain>,
+    voice: Option<(&crate::sung::Voice, &mut crate::sung::Singer)>,
 ) -> Frame {
     let x = seconds as f32;
     if x < 0. || x >= duration {
@@ -190,7 +191,10 @@ pub fn tuned(
             };
             // Overlap two windowed grains on a fixed time grid. Their source clocks
             // advance at the pitch ratio while grain centers follow the original timeline.
-            let y = if let Some(grain) = grain {
+            let y = if let Some((voice, singer)) = voice {
+                let shifted = |at: f64| read(at - start);
+                singer.next(voice, start + time, pitch, t.hz as f64, &shifted)
+            } else if let Some(grain) = grain {
                 grain.next(time, pitch, t.hz as f64, &read)
             } else if pitch == 1. {
                 read(time)
@@ -217,6 +221,55 @@ fn snap(v: f32) -> f32 {
         0.
     } else {
         v
+    }
+}
+// Sides for a sound that has none, like a voice recorded in mono: the same sound with its
+// phase turned more and more along the spectrum, added on the left and taken away on the right.
+// In mono both cancel, so nothing changes there.
+#[derive(Default, Clone, Copy)]
+struct Opener {
+    stages: [[f32; 4]; 6],
+    bass: [f32; 2],
+    keep: f32,
+    fade: f32,
+    mid: f32,
+    side: f32,
+    share: f32,
+}
+impl Opener {
+    fn new(sr: f32) -> Self {
+        let mut stages = [[0f32; 4]; 6];
+        for (s, f) in stages.iter_mut().zip([120., 312., 811., 2109., 5483., 14257.]) {
+            let w = TAU * f32::min(f, sr * 0.45) / sr;
+            // Wide turns that follow each other closely leave both sides equally loud.
+            let alpha = w.sin() / 0.5;
+            (s[0], s[1]) = ((1. - alpha) / (1. + alpha), -2. * w.cos() / (1. + alpha));
+        }
+        Self {
+            stages,
+            keep: (-TAU * 140. / sr).exp(),
+            fade: (-25. / sr).exp(),
+            ..Default::default()
+        }
+    }
+    // A sound with sides of its own keeps exactly those.
+    fn run(&mut self, m: f32, s: f32, width: f32) -> f32 {
+        self.mid = snap(m * m + (self.mid - m * m) * self.fade);
+        self.side = snap(s * s + (self.side - s * s) * self.fade);
+        let mono = if self.mid > 1e-9 { (1. - self.side / self.mid * 20.).clamp(0., 1.) } else { self.share };
+        self.share = snap(mono + (self.share - mono) * self.fade);
+        let mut x = m;
+        for z in &mut self.bass {
+            *z = snap(x + (*z - x) * self.keep);
+            x -= *z;
+        }
+        for [c, b, z1, z2] in &mut self.stages {
+            let y = *c * x + *z1;
+            *z1 = snap(*b * x - *b * y + *z2);
+            *z2 = snap(x - *c * y);
+            x = y;
+        }
+        x * (width - 1.).clamp(0., 1.) * 0.8 * self.share
     }
 }
 #[derive(Default, Clone, Copy)]
@@ -258,6 +311,7 @@ pub struct Fx {
     // Capture the unmodulated controls before the first audio block.
     defaults: Vec<f32>,
     bells: [Bell; 7],
+    opener: Opener,
     count: usize,
     sr: f32,
     low: Frame,
@@ -281,6 +335,7 @@ impl Fx {
                 a.z2 = b.z2;
             }
         }
+        self.opener = old.opener;
         self.low = old.low;
         self.high = old.high;
         self.lp = old.lp;
@@ -317,6 +372,7 @@ impl Fx {
                 "Volume" => t.level, "Pitch" => t.pitch, _ => 0.,
             }).collect(),
             bells,
+            opener: Opener::new(sr),
             count,
             sr,
             lp: [0.; 2],
@@ -452,7 +508,9 @@ impl Fx {
             self.i = self.i.wrapping_add(1);
         }
         let m = (y[0] + y[1]) * 0.5;
-        let s = (y[0] - y[1]) * 0.5 * t.width;
+        let mut s = (y[0] - y[1]) * 0.5;
+        let more = if t.width > 1. { self.opener.run(m, s, t.width) } else { 0. };
+        s = s * t.width + more;
         let g = if t.flip { -t.level } else { t.level };
         [
             (m + s) * g * (1. - t.pan).min(1.),
@@ -543,5 +601,47 @@ impl Tuner {
         let a = tap(self.phase);
         let b = tap((self.phase + 0.5).fract());
         [a[0] + b[0], a[1] + b[1]]
+    }
+}
+
+#[test]
+fn width_opens_a_voice_in_mono() {
+    use crate::project::{Sound, Track};
+    // Noise with about the colour of a voice.
+    let mut z = 0f32;
+    let noises: Vec<f32> = (0..600000)
+        .map(|i| {
+            z = z * 0.8 + ((i as f32 * 12.9898).sin() * 43758.547).fract() * 0.1;
+            z
+        })
+        .collect();
+    let noise = |i: usize| noises[i];
+    let run = |width: f32, of: f32| {
+        let mut t = Track::new(Sound::Keys, 0);
+        (t.width, t.level, t.pan) = (width, 1., 0.);
+        let mut fx = Fx::new(&t, 48000., 120.);
+        (0..96000)
+            .map(|i| {
+                let (m, s) = (noise(i), noise(i + 500000) * of);
+                ([m + s, m - s], fx.apply(&t, [m + s, m - s]))
+            })
+            .skip(48000)
+            .collect::<Vec<_>>()
+    };
+    let side = |v: &[([f32; 2], [f32; 2])]| {
+        let e = |f: fn([f32; 2]) -> f32| v.iter().map(|x| f(x.1).powi(2)).sum::<f32>();
+        (e(|y| y[0] - y[1]) / e(|y| y[0] + y[1])).sqrt()
+    };
+    let (none, half, full) = (side(&run(1., 0.)), side(&run(1.5, 0.)), side(&run(2., 0.)));
+    assert!(none < 1e-6 && half > 0.3 && full > half * 1.7 && full < 0.9, "{none} {half} {full}");
+    // Both sides together are still the recording, and both are equally loud.
+    let wide = run(2., 0.);
+    assert!(wide.iter().all(|(x, y)| (x[0] + x[1] - y[0] - y[1]).abs() < 1e-5));
+    let loud = |k: usize| wide.iter().map(|x| x.1[k].powi(2)).sum::<f32>().sqrt();
+    assert!((loud(0) / loud(1)).ln().abs() < 0.12, "{} {}", loud(0), loud(1));
+    // What has sides is widened as before.
+    for (x, y) in run(1.6, 0.6) {
+        let (m, s) = ((x[0] + x[1]) / 2., (x[0] - x[1]) / 2. * 1.6);
+        assert!((y[0] - m - s).abs() < 1e-4 && (y[1] - m + s).abs() < 1e-4);
     }
 }

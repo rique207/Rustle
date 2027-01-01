@@ -14,6 +14,7 @@ struct Event {
     n: Note,
     c: usize,
     grain: std::cell::Cell<Grain>,
+    singer: std::cell::Cell<crate::sung::Singer>,
 }
 struct Lane {
     notes: Vec<(u64, u8, u8)>,
@@ -193,6 +194,7 @@ fn play(l: &mut Lane, t: &mut Track, input: &[Frame; N], keys: &[f32; N], frame:
             }
         }
     }
+    let bends = t.bends();
     for e in events {
         let c = &t.clips[e.c];
         if c.muted || (t.instrument.is_some() && c.source.is_none()) {
@@ -204,6 +206,8 @@ fn play(l: &mut Lane, t: &mut Track, input: &[Frame; N], keys: &[f32; N], frame:
         let steady = c.fade <= 0. && c.out <= 0.;
         let first = (e.at - frame as f64).ceil().max(0.) as usize;
         let mut grain = e.grain.get();
+        let mut singer = e.singer.get();
+        let voice = (bends && !source.rev).then(|| source.sung()).filter(|v| v.single);
         for (j, v) in block.iter_mut().enumerate().skip(first) {
             let f = (frame + j as u64) as f64;
             if f >= e.end {
@@ -215,11 +219,12 @@ fn play(l: &mut Lane, t: &mut Track, input: &[Frame; N], keys: &[f32; N], frame:
             }
             let gain = if steady { c.gain } else { c.envelope(pos) };
             let time = (f - e.at) / sr;
-            let s = tuned(source, pitch, e.n, time, duration, Some(&mut grain));
+            let s = tuned(source, pitch, e.n, time, duration, Some(&mut grain), voice.map(|v| (v, &mut singer)));
             v[0] += s[0] * gain;
             v[1] += s[1] * gain;
         }
         e.grain.set(grain);
+        e.singer.set(singer);
     }
     for (j, sample) in block.iter_mut().enumerate() {
         let pos = ((frame + j as u64) as f64 / step) as f32;
@@ -413,6 +418,7 @@ impl Engine {
                                         n: *n,
                                         c: i,
                                         grain: Default::default(),
+                                        singer: Default::default(),
                                     })
                                 }
                             }
@@ -477,6 +483,14 @@ impl Engine {
                 }
             })
             .collect();
+        // Listened to here, not while it plays.
+        for t in p.tracks.iter().filter(|t| t.bends()) {
+            let own = t.clips.iter().any(|c| c.source.is_none()) && t.instrument.is_none();
+            let sources = t.clips.iter().filter_map(|c| c.source.as_deref());
+            for s in sources.chain(own.then_some(t)).filter(|s| s.sound == Sound::Sample) {
+                s.sung();
+            }
+        }
         let mut master = p.bus.clone();
         // Outside its automation clip the master returns to the fader.
         master.level = p.master;

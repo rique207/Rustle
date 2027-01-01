@@ -307,6 +307,10 @@ impl Studio {
         }
 
         let vertical = pressed(Key::ArrowUp) || pressed(Key::ArrowDown);
+        // They belong to the notes of the pitch editor while it is open.
+        if vertical && self.pitch_editor.is_some() {
+            return;
+        }
         if m.shift && vertical && self.nav.piano && self.tab == 1 {
             let count = self.p.tracks[self.sel].patterns[self.pat].len();
             self.nav.note_ids.retain(|&j| j < count);

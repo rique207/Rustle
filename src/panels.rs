@@ -2542,7 +2542,7 @@ impl Studio {
                             let bend = 0.35 * (s * 34.).sin();
                             phase += 440. * 2f32.powf((key + bend - 69.) / 12.) / 48000.;
                             let gap = ((s * 2.).fract() * 12.).min(1.) * ((1. - (s * 2.).fract()) * 9.).min(1.);
-                            [((phase * TAU).sin() + 0.4 * (phase * 2. * TAU).sin()) * 0.3 * gap; 2]
+                            [((phase * TAU).sin() + 0.4 * (phase * 2. * TAU).sin()) * 0.3 * gap * (0.6 + 0.4 * (s * 9.).sin()); 2]
                         })
                         .collect();
                     self.p.tracks[1] = Track::sample("Vocal".into(), sung, 48000, self.p.bpm, 0.);

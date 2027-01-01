@@ -252,6 +252,7 @@ impl Studio {
         t.audio = sample.audio;
         t.hz = sample.hz;
         t.peaks = sample.peaks;
+        t.voice = sample.voice;
         t.name = sample.name;
         t.start = 0.;
         t.end = 1.;

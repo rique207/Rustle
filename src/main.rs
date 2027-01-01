@@ -285,6 +285,8 @@ struct Studio {
     meter: f32,
     peaks: Vec<f32>,
     lastsave: Instant,
+    // The last automatic save went wrong.
+    save_failed: bool,
     // Changed since the last copy of a song that has no file.
     unkept: bool,
     check: Instant,
@@ -431,6 +433,7 @@ impl Studio {
             meter: 0.,
             peaks: vec![],
             lastsave: Instant::now(),
+            save_failed: false,
             unkept: false,
             check: Instant::now(),
             up: None,
@@ -644,6 +647,7 @@ impl Studio {
         if self.playing() {
             self.tell_plugins(false);
         }
+        let late = if self.recording() { self.take_delay() } else { 0. };
         if let Some(a) = &mut self.a {
             a.state.run.store(false, Relaxed);
             a.state.endless.store(false, Relaxed);
@@ -658,7 +662,7 @@ impl Studio {
                 while let Ok(f) = rx.pop() {
                     v.push(f)
                 }
-                let advance = (self.prefs.compensation.max(0.) * a.hz as f32 / 1000.) as usize;
+                let advance = (late * a.hz as f32 / 1000.) as usize;
                 if advance > 0 && advance < v.len() {
                     v.drain(..advance);
                 }
@@ -1316,10 +1320,10 @@ impl Studio {
         }
         if let Some(rx) = self.saving.take() {
             match rx.try_recv() {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => self.save_failed = false,
                 Err(TryRecvError::Empty) => self.saving = Some(rx),
                 other => {
-                    self.dirty = true;
+                    (self.dirty, self.save_failed) = (true, true);
                     self.notice = Some(format!("Autosave failed · {other:?}"));
                 }
             }
@@ -1416,8 +1420,16 @@ fn main() -> eframe::Result<()> {
         extern "system" {
             fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
         }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetPriorityClass(process: isize, class: u32) -> i32;
+        }
+        const HIGH: u32 = 0x80;
         unsafe {
             SetProcessDpiAwarenessContext(-4);
+            // The sound waits for the plug-in, so other programs must not push it aside.
+            SetPriorityClass(GetCurrentProcess(), HIGH);
         }
         host::run_helper();
         return Ok(());

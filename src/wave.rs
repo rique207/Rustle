@@ -102,7 +102,25 @@ impl Map {
         }
     }
 }
+impl Wave {
+    // Silence after these first samples. A long one is not written out, which took half a second.
+    pub fn silence(first: &[Frame], n: usize) -> Self {
+        let away = (n >= LONG).then(|| file_of(first, n)).flatten();
+        away.map_or_else(
+            || {
+                let mut v = vec![[0f32; 2]; n];
+                v[..first.len().min(n)].copy_from_slice(&first[..first.len().min(n)]);
+                Self::Here(v)
+            },
+            Self::Away,
+        )
+    }
+}
 fn put_away(v: &[Frame]) -> Option<Map> {
+    file_of(v, v.len())
+}
+// Windows fills the rest up to this length with zeros.
+fn file_of(v: &[Frame], n: usize) -> Option<Map> {
     use std::{
         io::Write,
         os::windows::fs::OpenOptionsExt,
@@ -123,6 +141,9 @@ fn put_away(v: &[Frame]) -> Option<Map> {
     let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), size_of_val(v)) };
     // With a full disk it stays in memory.
     f.write_all(bytes).ok()?;
+    if n > v.len() {
+        f.set_len((n * size_of::<Frame>()) as u64).ok()?;
+    }
     Map::open(f)
 }
 #[test]
@@ -134,4 +155,8 @@ fn long_recordings_live_in_a_file() {
     assert!(bytes == bincode::serialize(&v).unwrap());
     assert!(bincode::deserialize::<Wave>(&bytes).unwrap() == v);
     assert!(matches!(Wave::from(vec![[0.; 2]; 9]), Wave::Here(_)));
+    for n in [9, LONG + 5] {
+        let w = Wave::silence(&[[0.5, 1.]; 3], n);
+        assert!(w.len() == n && w[2] == [0.5, 1.] && w[3..].iter().all(|f| *f == [0.; 2]));
+    }
 }

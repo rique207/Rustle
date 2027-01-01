@@ -380,13 +380,14 @@ MICROPHONE	MICRÓFONO
 Record in stereo	Grabar en estéreo
 Record with the track effects applied	Grabar con los efectos de la pista aplicados
 Shift recordings earlier	Adelantar las grabaciones
+Automatic, {} ms	Automático, {} ms
 The microphone did not hear the clicks. Hold it against the headphones and turn them up	El micrófono no oyó los clics. Acércalo a los auriculares y sube el volumen
 Delay measured: {} ms. New takes land in time	Retraso medido: {} ms. Las nuevas grabaciones caen a tiempo
 Measure	Medir
 Listening…	Escuchando…
 Hold the headphones against the microphone. You hear six clicks	Acerca los auriculares al micrófono. Oirás seis clics
 Measure the delay	Medir el retraso
-Raise it if takes land late	Súbelo si las tomas llegan tarde
+Found out by itself. Raise it if takes still land late	Se encuentra solo. Súbelo si las tomas aún caen tarde
 HEAR YOURSELF	ESCUCHARTE
 Monitor while recording	Monitorizar al grabar
 Use headphones to avoid feedback	Usa auriculares para evitar acoples
@@ -1363,6 +1364,7 @@ Help	Ayuda
 Update to {}	Actualizar a {}
 Plug-ins	Plugins
 (not saved)	(sin guardar)
+(saves by itself)	(se guarda solo)
 Play / Pause • Space	Reproducir / Pausa • Espacio
 Stop • return to start	Detener • volver al inicio
 Record • Ctrl + R • Right-click to choose what	Grabar • Ctrl + R • Clic derecho para elegir qué

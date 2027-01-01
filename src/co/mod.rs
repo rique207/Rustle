@@ -1228,15 +1228,19 @@ impl Studio {
                 }
                 let same = self.co.plugs.get(&at) == Some(&s.data);
                 if next.is_none() && !(s.live.is_some() && same) && !self.co.lacking.contains_key(&at) {
-                    next = Some((at, s.path.clone(), s.data.clone(), s.name.clone()));
+                    next = Some((at, s.path.clone(), s.data.clone(), s.name.clone(), s.live.is_some().then(|| s.clone())));
                 }
             }
         }
-        let Some((at, path, data, name)) = next else { return };
+        let Some((at, path, data, name, runs)) = next else { return };
         let hz = self.a.as_ref().map_or(self.hz, |a| a.hz);
         let (tx, rx) = channel();
         self.co.plug = Some((at, data.clone(), name, rx));
         std::thread::spawn(move || {
+            if let Some(s) = runs.and_then(|s| s.take_on(&data).ok()) {
+                let _ = tx.send(Ok(s));
+                return;
+            }
             // The name in the song stays, also where the file has another one.
             let found = crate::catalog::here(&path, true).ok_or(String::new());
             let _ = tx.send(found.and_then(|p| Insert::load_role(&p, hz, &data, at.1 == 0)));

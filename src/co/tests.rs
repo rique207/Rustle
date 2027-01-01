@@ -970,3 +970,102 @@ fn friends_hear_the_samples_and_read_the_notes() {
     assert_eq!(all[0].co.undo.len(), steps, "Ctrl Z of the song leaves the notes alone");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+// Where the time goes when a friend works in a song like a real one.
+#[test]
+#[ignore]
+fn a_friend_at_work_does_not_hold_me_up() {
+    use eframe::App;
+    let hand = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        let mut all = party(2);
+        let tone = |n: usize, k: usize| -> Vec<[f32; 2]> { (0..n).map(|i| [(i as f32 * 0.01 * (k + 1) as f32).sin() * 0.3; 2]).collect() };
+        let eyes: Vec<Context> = (0..2).map(|_| Context::default()).collect();
+        let mut own = eframe::Frame::_new_kittest();
+        for s in &mut all {
+            s.prefs.skip_updates = true;
+            s.prefs.driver = 4;
+            s.a = Some(crate::engine::Audio::configured(&s.p, 4, "", "", 0).unwrap());
+            (s.landing, s.demo) = (false, false);
+        }
+        {
+            let s = &mut all[0];
+            for k in 0..27usize {
+                let n = if k < 2 { 48000 * 283 } else { 48000 * (4 + k) };
+                let mut t = Track::sample(format!("T{k}"), tone(n, k), 48000, s.p.bpm, (k * 16) as f32);
+                if k > 3 && k < 12 {
+                    for e in crate::native::EFFECTS.iter().take(6) {
+                        let mut e = e.insert();
+                        e.data.resize(e.data.len(), 0);
+                        t.inserts.push(e);
+                    }
+                }
+                s.p.tracks.push(t);
+            }
+            done(s);
+        }
+        let mut frame = |all: &mut [Studio], what: &str, n: usize, worst: &mut Vec<(f32, String)>| {
+            for step in 0..n {
+                for (i, s) in all.iter_mut().enumerate() {
+                    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.))), ..Default::default() };
+                    let t = Instant::now();
+                    let out = eyes[i].run(input, |ctx| s.update(ctx, &mut own));
+                    let t = t.elapsed().as_secs_f32() * 1000.;
+                    let _ = eyes[i].tessellate(out.shapes, 1.);
+                    worst.push((t, format!("{what} {} frame {step}", ["mine", "friend"][i])));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            let mut w = worst.clone();
+            w.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mid = w[w.len() / 2].0;
+            println!("{what}: usual {mid:.1} ms, worst {:?}", w.iter().take(5).collect::<Vec<_>>());
+            worst.clear();
+        };
+        let mut w = vec![];
+        frame(&mut all, "song arrives", 500, &mut w);
+        println!("hollow left {}", all[1].co.hollow.len());
+        frame(&mut all, "nothing", 60, &mut w);
+        assert!(all[1].undo.len() < 2);
+        for s in &mut all {
+            s.play();
+        }
+        frame(&mut all, "playing", 60, &mut w);
+        for k in 0..5 {
+            all[0].p.tracks[9].clips[0].at += 4.;
+            all[0].changed = true;
+            frame(&mut all, &format!("clip moved {k}"), 25, &mut w);
+        }
+        for k in 0..3 {
+            let t = Track::sample("Take".into(), tone(48000 * 30, 50 + k), 48000, all[0].p.bpm, 64.);
+            all[0].push(t);
+            all[0].changed = true;
+            frame(&mut all, &format!("take {k}"), 120, &mut w);
+        }
+        for k in 0..3 {
+            let empty = Track::new(crate::project::Sound::Keys, k);
+            all[0].push(empty);
+            all[0].changed = true;
+            frame(&mut all, &format!("track made {k}"), 40, &mut w);
+            let n = all[0].p.tracks.len() - 1;
+            all[0].p.tracks[n].routing.parent = Some(3);
+            all[0].changed = true;
+            frame(&mut all, &format!("put inside {k}"), 40, &mut w);
+            all[0].select([5, n, 0][k]);
+            all[0].delete_track();
+            frame(&mut all, &format!("track deleted {k}"), 40, &mut w);
+        }
+        let s = &all[1];
+        let clock = |what: &str, f: &mut dyn FnMut()| { let t = Instant::now(); for _ in 0..10 { f() } println!("{what}: {:.2} ms", t.elapsed().as_secs_f32() * 100.); };
+        clock("engine", &mut || drop(crate::engine::Engine::new(&s.p, 48000)));
+        clock("live engine", &mut || drop(crate::engine::Engine::new(&s.p, 48000).live()));
+        clock("copy", &mut || drop(s.p.clone()));
+        let sums = &s.co;
+        clock("list", &mut || { let mut n = s.co.names.clone(); drop(doc::of(&s.p, &mut n, &s.co.mirror, &|a| sums.sum(a))) });
+        clock("diff+copy", &mut || { let v = s.co.truth.clone(); drop(doc::diff(&s.co.mirror, &v)) });
+        clock("sum", &mut || drop(doc::sum(&s.co.truth)));
+        clock("hollow 30 s", &mut || drop(store::hollow([7; 32], 48000 * 30)));
+        clock("hollow 283 s", &mut || drop(store::hollow([7; 32], 48000 * 283)));
+        let a = s.p.tracks.iter().find(|t| t.audio.len() > 48000 * 200).unwrap();
+        clock("peaks 283 s", &mut || { let mut t = a.clone(); t.peaks = Default::default(); t.range(0, 48000 * 200); });
+    });
+    if let Err(e) = hand.unwrap().join() { std::panic::resume_unwind(e); }
+}

@@ -124,13 +124,13 @@ pub fn open(h: Hash, load: &[u8]) -> Option<(Audio, bool)> {
 // was saved and opened again.
 const MARK: usize = 16;
 pub fn hollow(h: Hash, n: usize) -> Audio {
-    let mut v = vec![[0f32; 2]; n];
+    let mut v = [[0f32; 2]; MARK];
     if n > MARK {
         for (k, b) in h.iter().enumerate() {
             v[k / 2][k % 2] = f32::from_bits(*b as u32 + 1);
         }
     }
-    Arc::new(v.into())
+    Arc::new(crate::wave::Wave::silence(&v, n))
 }
 pub fn marked(a: &[[f32; 2]]) -> Option<Hash> {
     let mut h = [0; 32];

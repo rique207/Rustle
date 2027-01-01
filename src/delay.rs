@@ -1,6 +1,7 @@
 // How late a take lands: the way of the sound to the ears and from the microphone back. Over
 // Bluetooth this is a fifth of a second, and no driver tells it. So it is measured: clicks are
-// played the way a song is, and recorded the way a take is.
+// played the way a song is, and recorded the way a take is. Before anybody does that, the kind
+// of the device gives a good guess.
 use crate::{engine::Audio, project::*, Studio};
 use std::time::Instant;
 
@@ -66,22 +67,89 @@ pub fn find(heard: &[Frame], hz: u32) -> Option<f32> {
     let first = rise.iter().position(|v| *v > top * 0.35)?;
     Some((best.saturating_sub(wide) + first) as f32 * each)
 }
+// Every output that Windows has: its name, the name of its maker, and how it is connected.
+fn outputs() -> Vec<[String; 3]> {
+    use std::ptr::{null, null_mut};
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(key: isize, sub: *const u16, options: u32, access: u32, out: *mut isize) -> i32;
+        fn RegEnumKeyExW(key: isize, n: u32, name: *mut u16, len: *mut u32, a: *const u32, b: *mut u16, c: *mut u32, d: *mut u64) -> i32;
+        fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    const MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const READ: u32 = 0x20019;
+    const TEXT: u32 = 2;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let mut key = 0;
+    let place = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render");
+    let mut out = vec![];
+    unsafe {
+        if RegOpenKeyExW(MACHINE, place.as_ptr(), 0, READ, &mut key) != 0 {
+            return out;
+        }
+        for n in 0..200 {
+            let (mut name, mut len) = ([0u16; 256], 256);
+            if RegEnumKeyExW(key, n, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut()) != 0 {
+                break;
+            }
+            let sub = wide(&format!("{}\\Properties", String::from_utf16_lossy(&name[..len as usize])));
+            out.push(["{a45c254e-df1c-4efd-8020-67d146a850e0},2", "{b3f8fa53-0004-438e-9003-51a46e139bfc},6", "{a45c254e-df1c-4efd-8020-67d146a850e0},24"].map(|v| {
+                let (mut text, mut len) = ([0u16; 256], 512);
+                let good = RegGetValueW(key, sub.as_ptr(), wide(v).as_ptr(), TEXT, null_mut(), text.as_mut_ptr().cast(), &mut len) == 0;
+                let n = text.iter().position(|c| *c == 0).unwrap_or(0);
+                if good { String::from_utf16_lossy(&text[..n]) } else { String::new() }
+            }));
+        }
+        RegCloseKey(key);
+    }
+    out
+}
+fn by_air(name: &str, all: &[[String; 3]]) -> bool {
+    all.iter().any(|[what, maker, way]| {
+        // Some drivers cut a long name off.
+        let whole = format!("{what} ({maker})");
+        way.starts_with("BTH") && !name.is_empty() && (whole == name || name.len() > 20 && whole.starts_with(name))
+    })
+}
+// Milliseconds. What Windows holds back on both ways, and what the radio adds.
+fn guess(driver: usize, air: bool, block: f32) -> f32 {
+    let held = match driver {
+        // An interface with a driver of its own.
+        1 => 2. * block + 4.,
+        0 => block.max(22.) + 20.,
+        _ => 2. * block.max(20.) + 30.,
+    };
+    (held + if air { 170. } else { 0. }).round().min(400.)
+}
 impl Studio {
+    // How much earlier a take is put: what somebody chose or measured, or else the guess.
+    pub fn take_delay(&self) -> f32 {
+        if self.prefs.compensation > 0. {
+            self.prefs.compensation
+        } else {
+            self.guessed_delay()
+        }
+    }
+    pub fn guessed_delay(&self) -> f32 {
+        let Some(a) = &self.a else { return 0. };
+        let block = a.state.block_frames.load(std::sync::atomic::Ordering::Relaxed) as f32 * 1000. / a.hz as f32;
+        guess(self.prefs.driver, by_air(&a.name, &outputs()), block)
+    }
     fn delay_way(&self) -> String {
         format!("{}|{}|{}", self.prefs.driver, self.prefs.output, self.prefs.input)
     }
     pub fn measures_delay(&self) -> bool {
         self.delay.is_some()
     }
-    pub fn delay_known(&self) -> bool {
-        let way = self.delay_way();
-        self.prefs.delays.iter().any(|d| d.0 == way)
-    }
     // Another device has another delay.
     pub fn recall_delay(&mut self) {
         let way = self.delay_way();
-        if let Some(d) = self.prefs.delays.iter().find(|d| d.0 == way) {
-            self.prefs.compensation = d.1;
+        let known = self.prefs.delays.iter().find(|d| d.0 == way).map(|d| d.1);
+        // What was measured with one device says nothing about the next.
+        let old = self.prefs.delays.iter().any(|d| d.1 == self.prefs.compensation);
+        if known.is_some() || old {
+            self.prefs.compensation = known.unwrap_or(0.);
         }
     }
     pub fn measure_delay(&mut self) {
@@ -146,6 +214,17 @@ impl Studio {
             None => "The microphone did not hear the clicks. Hold it against the headphones and turn them up".into(),
         };
         self.delay_said = self.status.clone();
+    }
+}
+#[test]
+fn bluetooth_is_known_by_its_name() {
+    let d = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
+    let all = [d("Headphones", "Realtek Audio", "HDAUDIO"), d("Headphones", "JBL TUNE520BT", "BTHENUM"), d("Headset", "JBL TUNE520BT Hands-Free", "BTHHFENUM")];
+    assert!(by_air("Headphones (JBL TUNE520BT)", &all) && by_air("Headset (JBL TUNE520BT Hands-F", &all));
+    assert!(!by_air("Headphones (Realtek Audio)", &all) && !by_air("", &all) && !by_air("Headphones", &all));
+    assert!(guess(0, true, 10.) > 200. && guess(0, false, 10.) < 50. && guess(1, false, 3.) < 12.);
+    for o in outputs() {
+        println!("{o:?}");
     }
 }
 #[test]

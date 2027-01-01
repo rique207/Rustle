@@ -200,6 +200,39 @@ impl Insert {
             scope: Arc::default(),
         })
     }
+    // The settings of a friend, for a plug-in that runs here already. Starting it anew for each
+    // knob that is turned costs seconds of work.
+    pub fn take_on(mut self, data: &[u8]) -> Result<Self> {
+        let live = self.live.clone().ok_or("Not running")?;
+        let mut plug = live.control.lock().map_err(err)?;
+        if self.offline.load(Relaxed) || plug.isolation_pid().is_none() {
+            return Err("No helper process".into());
+        }
+        match data.strip_prefix(b"RSV3PAR1") {
+            Some(bytes) => {
+                let (state, params): (Vec<u8>, Vec<(u32, f64)>) = bincode::deserialize(bytes).map_err(err)?;
+                if params.is_empty() {
+                    plug.load_state(&state)?;
+                } else {
+                    let now: std::collections::HashMap<u32, f64> = plug.get_parameters()?.into_iter().map(|p| (p.id, p.value)).collect();
+                    let other = |id: &u32, v: &f64| now.get(id).is_none_or(|n| (n - v).abs() > 1e-9);
+                    for (id, v) in params.into_iter().filter(|(id, v)| *id != 10000002 && (0.0..=1.).contains(v) && other(id, v)) {
+                        plug.set_parameter(id, v)?;
+                    }
+                }
+            }
+            None => plug.load_state(data)?,
+        }
+        self.latency = plug.latency_samples()?;
+        let all = plug.get_parameters().unwrap_or_default();
+        self.baseline = all.into_iter().filter(|p| !p.is_read_only).map(|p| (p.id, p.value as f32)).collect();
+        if plug.isolation_pid().is_none() {
+            return Err("No helper process".into());
+        }
+        drop(plug);
+        self.data = data.to_vec();
+        Ok(self)
+    }
     // A copy that is used beside the first one. A running plug-in belongs to one place only.
     pub fn part(&mut self) {
         self.live = None;
@@ -683,6 +716,35 @@ pub fn snapshot(plug: &mut Control, path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+// RUSTLE_TEST_EXE is the program itself, and RUSTLE_TEST_PLUGINS are plug-ins, divided by |.
+#[test]
+#[ignore]
+fn a_running_plugin_takes_the_settings_of_another() {
+    for path in std::env::var("RUSTLE_TEST_PLUGINS").unwrap().split('|').map(std::path::PathBuf::from) {
+        let mut a = Insert::load(&path, 48000, &[]).unwrap();
+        let b = Insert::load(&path, 48000, &[]).unwrap();
+        let pid = |s: &Insert| s.live.as_ref().unwrap().control.lock().unwrap().isolation_pid();
+        let all = |s: &Insert| s.live.as_ref().unwrap().control.lock().unwrap().get_parameters().unwrap();
+        let before = all(&a);
+        let some: Vec<u32> = before.iter().filter(|p| !p.is_read_only && p.id != 10000002 && p.step_count == 0).map(|p| p.id).take(6).collect();
+        for id in &some {
+            a.live.as_ref().unwrap().control.lock().unwrap().set_parameter(*id, 0.31).unwrap();
+        }
+        a.capture().unwrap();
+        let (first, t) = (pid(&b), std::time::Instant::now());
+        let b = b.take_on(&a.data).unwrap();
+        let took = t.elapsed();
+        b.live.as_ref().unwrap().settle().unwrap();
+        assert_eq!(pid(&b), first);
+        let (x, y) = (all(&a), all(&b));
+        let far = x.iter().zip(&y).filter(|(p, q)| !p.is_read_only && (p.value - q.value).abs() > 0.002).count();
+        let turned = x.iter().zip(&before).filter(|(p, q)| (p.value - q.value).abs() > 0.002).count();
+        let t = std::time::Instant::now();
+        drop((a, b));
+        println!("{}: {} knobs, {turned} turned, {far} differ, taken on in {took:?}, closed in {:?}", path.display(), x.len(), t.elapsed());
+        assert!(turned > 0 && far == 0 && t.elapsed().as_millis() < 100);
+    }
+}
 #[test]
 fn closing_editor_restores_minimized_owner_once() {
     #[link(name = "user32")]

@@ -939,11 +939,16 @@ impl Studio {
                 "Record with the track effects applied",
                 ac,
             );
-            field(ui, "Shift recordings earlier", "Raise it if takes land late", |ui| {
+            field(ui, "Shift recordings earlier", "Found out by itself. Raise it if takes still land late", |ui| {
+                let own = self.guessed_delay();
                 ui.add(
                     DragValue::new(&mut self.prefs.compensation)
                         .range(0.0..=700.)
-                        .suffix(" ms"),
+                        .custom_formatter(move |v, _| if v > 0. { format!("{v:.0} ms") } else { format!("Automatic, {own:.0} ms") })
+                        .custom_parser(|t| {
+                            let n: String = t.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+                            if t.contains(',') { Some(0.) } else { n.parse().ok() }
+                        }),
                 );
             });
             field(ui, "Measure the delay", "Hold the headphones against the microphone. You hear six clicks", |ui| {

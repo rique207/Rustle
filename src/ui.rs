@@ -301,7 +301,12 @@ impl Studio {
               self.co_faces(ui);
               ui.add_space(6.);
               if width > 760. {
-                let star = if self.dirty { "  (not saved)" } else { "" };
+                let star = match self.dirty {
+                    // A big song waits up to a minute for it, which looked as if nothing was kept.
+                    true if self.path.is_some() && !self.save_failed => "  (saves by itself)",
+                    true => "  (not saved)",
+                    false => "",
+                };
                 let name = RichText::new(format!("{}{star}", crate::lang::own(&self.p.title))).color(sub(ui));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(18.);
@@ -1121,7 +1126,10 @@ impl eframe::App for Studio {
             self.auto.touched();
             if !self.history {
                 self.undo.push(self.prev.clone());
-                if self.undo.len() > 30 {
+                // With friends, the list of the song does that. Whole songs would only keep every
+                // plug-in running that was replaced since.
+                let most = if self.co.live() { 1 } else { 30 };
+                while self.undo.len() > most {
                     self.undo.remove(0);
                 }
                 self.redo.clear();

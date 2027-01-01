@@ -416,16 +416,27 @@ impl Studio {
                 ui.scope(|ui| {
                     ui.style_mut().override_font_id = Some(FontId::monospace(15.));
                     ui.spacing_mut().interact_size.y = 30.;
+                    // Lengths of recordings follow the tempo that is chosen in the end, not
+                    // every one on the way.
+                    let id = Id::new("tempo-on-the-way");
+                    let mut bpm = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(self.p.bpm);
                     let tempo = ui
                         .add_enabled(
                             !self.recording(),
-                            DragValue::new(&mut self.p.bpm)
+                            DragValue::new(&mut bpm)
                                 .range(20.0..=400.)
                                 .speed(0.1)
+                                .update_while_editing(false)
                                 .fixed_decimals(1),
                         )
                         .on_hover_text("Tempo");
-                    if tempo.changed() {
+                    if tempo.dragged() {
+                        ui.data_mut(|d| d.insert_temp(id, bpm));
+                    } else {
+                        ui.data_mut(|d| d.remove::<f32>(id));
+                    }
+                    if !tempo.dragged() && bpm != self.p.bpm {
+                        self.p.set_tempo(bpm);
                         self.pause_for_edit();
                         self.seek(self.head);
                         self.changed = true;
@@ -441,7 +452,7 @@ impl Studio {
                     let id = Id::new("tap-tempo");
                     let mut taps = ui.data(|d| d.get_temp::<Vec<f64>>(id)).unwrap_or_default();
                     if let Some(bpm) = tapped(&mut taps, now) {
-                        self.p.bpm = bpm;
+                        self.p.set_tempo(bpm);
                         self.pause_for_edit();
                         self.seek(self.head);
                         self.changed = true;

@@ -271,6 +271,46 @@ impl Project {
             tracks: vec![],
         }
     }
+    // Notes, loops and the places of clips belong to the grid. A recording keeps its length
+    // in seconds, so its clips get longer or shorter in the grid and still reach its end.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        let (old, u) = (self.bpm, bpm / self.bpm);
+        if !u.is_finite() || u <= 0. || u == 1. {
+            return;
+        }
+        self.bpm = bpm;
+        for t in &mut self.tracks {
+            let by: Vec<f32> = (0..t.patterns.len())
+                .map(|k| if t.recorded(t.source_of(k), k, old) { u } else { 1. })
+                .collect();
+            t.regrid(&by, false);
+        }
+        self.make_room();
+    }
+    fn make_room(&mut self) {
+        let end = self.tracks.iter().flat_map(|t| &t.clips).map(|c| c.at + c.len).fold(0., f32::max);
+        self.bars = self.bars.max((end / 16. - 0.001).ceil() as usize).min(4096);
+    }
+    // Earlier versions cut the end off a recording when the tempo went up. Only clips that
+    // were never trimmed get it back.
+    fn restore_ends(&mut self) {
+        for t in &mut self.tracks {
+            let by: Vec<f32> = (0..t.patterns.len())
+                .map(|k| {
+                    let (source, notes) = (t.source_of(k), &t.patterns[k]);
+                    let [n] = notes[..] else { return 1. };
+                    let whole = source.audio.len() as f32 / source.hz.max(1) as f32 * self.bpm / 15.;
+                    // The length it was brought in with, at the tempo of that time.
+                    let uncut = (n.len - source.size).abs() < 0.001 && n.len.fract() > 0.001;
+                    let then = 15. * n.len / (whole * 15. / self.bpm);
+                    let real = t.recorded(source, k, then) && (20. ..=400.).contains(&then);
+                    if uncut && real && (whole / n.len - 1.).abs() > 0.002 { whole / n.len } else { 1. }
+                })
+                .collect();
+            t.regrid(&by, true);
+        }
+        self.make_room();
+    }
     pub fn demo() -> Self {
         let mut p = Self::blank();
         p.title = "Neon Light".into();
@@ -471,7 +511,7 @@ impl Project {
         } else {
             vec![]
         };
-        let p: Self = if let Some(b) = data.strip_prefix(b"RUSTLE01") {
+        let mut p: Self = if let Some(b) = data.strip_prefix(b"RUSTLE01") {
             opts.deserialize::<crate::legacy::Project>(b)
                 .map_err(err)?
                 .upgrade()
@@ -570,6 +610,8 @@ impl Project {
             opts.deserialize(data.strip_prefix(b"RUSTLE02").ok_or(bad)?)
                 .map_err(err)?
         };
+        p.validate()?;
+        p.restore_ends();
         p.validate()?;
         Ok(p)
     }
@@ -1177,6 +1219,62 @@ impl Track {
         ] {
             *v = 0.;
         }
+    }
+    // What a pattern plays: this track, or the recording that came with its clip.
+    fn source_of(&self, pat: usize) -> &Self {
+        self.clips.iter().find(|c| c.pat == pat).and_then(|c| c.source.as_deref()).unwrap_or(self)
+    }
+    // Stretches the recordings in the grid, by a factor for every pattern. With `past`, a clip
+    // that was pulled beyond the end of its notes, in search of the rest, reaches the end too.
+    fn regrid(&mut self, by: &[f32], past: bool) {
+        let Some(u) = by.iter().copied().find(|u| *u != 1.) else { return };
+        if self.clips.iter().all(|c| c.source.is_some() || by[c.pat] != 1.) {
+            self.size *= u;
+        }
+        let starts: Vec<f32> = self.clips.iter().map(|c| c.at).collect();
+        for c in self.clips.iter_mut().filter(|c| by[c.pat] != 1.) {
+            let u = by[c.pat];
+            let end = self.patterns[c.pat].iter().map(|n| n.at + n.len).fold(0., f32::max);
+            let over = c.offset + c.len - end;
+            let whole = over.abs() < 0.05 || past && over > 0.;
+            let next = starts.iter().filter(|s| **s > c.at + 0.01).fold(f32::MAX, |a, s| a.min(*s));
+            let apart = c.at + c.len <= next + 0.05;
+            // In a saved song, what is heard stays. Only the end is added.
+            if !past {
+                for v in [&mut c.offset, &mut c.fade, &mut c.out] {
+                    *v *= u;
+                }
+            }
+            if whole {
+                let least = if over > 0.05 { c.len } else { 0.01 };
+                c.len = (end * u - c.offset).max(least);
+                // The next clip keeps its place and is not covered.
+                if apart {
+                    c.len = c.len.min(next - c.at);
+                }
+            }
+            c.fade = c.fade.min(c.len);
+            c.out = c.out.min(c.len);
+        }
+        for (notes, u) in self.patterns.iter_mut().zip(by) {
+            for n in notes {
+                n.at *= u;
+                n.len *= u;
+            }
+        }
+    }
+    // Whether this pattern is a recording from start to end, also one with tuned notes, and
+    // not a sound that is played by notes.
+    fn recorded(&self, source: &Self, pat: usize, bpm: f32) -> bool {
+        let whole = source.audio.len() as f32 / source.hz.max(1) as f32 * bpm / 15.;
+        let notes = &self.patterns[pat];
+        let end = notes.iter().map(|n| n.at + n.len).fold(0., f32::max);
+        source.sound == Sound::Sample
+            && (self.instrument.is_none() || !std::ptr::eq(self, source))
+            && whole > 0.
+            && notes.iter().all(|n| n.repeat == 1)
+            && notes.iter().any(|n| n.at < 0.01)
+            && (end - whole).abs() <= (whole * 0.002).max(0.05)
     }
     pub fn sample_source(&self, pat: usize) -> Arc<Self> {
         let mut src = Self::new(Sound::Sample, self.color);

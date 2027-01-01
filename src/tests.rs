@@ -1496,3 +1496,93 @@ fn a_plain_voice_stays_as_it_is() {
         assert!((got - want).abs() < 1e-5, "{f}: {got} {want}");
     }
 }
+// A new tempo used to cut the end off a recording.
+#[test]
+fn a_recording_is_heard_to_its_end_at_any_tempo() {
+    let hz = 8000;
+    let mut p = Project::blank();
+    p.bpm = 112.;
+    p.tracks = vec![
+        Track::sample("Voice".into(), vec![[0.2; 2]; hz as usize * 10], hz, p.bpm, 4.),
+        Track::new(Sound::Kick, 0),
+        Track::sample("Cut".into(), vec![[0.2; 2]; hz as usize * 4], hz, p.bpm, 0.),
+    ];
+    p.tracks[1].patterns[0].extend([Note::new(0., 36), Note::new(8., 36)]);
+    // Another part of the same recording, and one that ends early on purpose.
+    let mut c = p.tracks[2].clips[0].clone();
+    (c.at, c.offset, c.len) = (40., 8., 8.);
+    p.tracks[2].clips.push(c);
+    let first = p.clone();
+    let heard = |p: &Project, i: usize, j: usize| {
+        let c = &p.tracks[i].clips[j];
+        let s = 15. / p.bpm;
+        (c.at, c.offset * s, c.len * s)
+    };
+    for bpm in [143., 70., 200., 90., 112.] {
+        p.set_tempo(bpm);
+        let (at, _, len) = heard(&p, 0, 0);
+        assert!(at == 4. && (len - 10.).abs() < 0.01, "{bpm}: {len}");
+        let n = p.tracks[0].patterns[0][0];
+        assert!((n.len * 15. / bpm - 10.).abs() < 0.01);
+        assert!(p.tracks[1].patterns[0][1].at == 8. && p.tracks[1].size == first.tracks[1].size);
+        assert!((heard(&p, 2, 1).1 - heard(&first, 2, 1).1).abs() < 0.01);
+        assert_eq!(p.tracks[2].clips[1].len, 8.);
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.at + c.len <= p.bars as f32 * 16. + 0.1));
+        let mut e = crate::engine::Engine::new(&p, hz);
+        let end = ((4. * 15. / bpm + 9.95) * hz as f32) as u64;
+        p.tracks[2].mute = true;
+        assert!(e.frame(end, false)[0].abs() > 0.05, "{bpm}");
+        p.tracks[2].mute = false;
+    }
+}
+// Songs that were saved with a cut recording get its end back, and only that.
+#[test]
+fn a_cut_recording_gets_its_end_back() {
+    let hz = 8000;
+    let mut p = Project::blank();
+    p.bpm = 112.;
+    p.tracks = vec![
+        Track::sample("Voice".into(), vec![[0.2; 2]; hz as usize * 10 + 77], hz, p.bpm, 0.),
+        Track::sample("Trimmed".into(), vec![[0.2; 2]; hz as usize * 10 + 77], hz, p.bpm, 0.),
+        Track::sample("Kick".into(), vec![[0.2; 2]; hz as usize], hz, p.bpm, 0.),
+    ];
+    p.tracks[1].clips[0].len = 30.;
+    let mut pulled = p.tracks[0].clone();
+    pulled.clips[0].len += 9.;
+    p.tracks.push(pulled);
+    let mut later = p.tracks[0].clone();
+    (later.clips[0].offset, later.clips[0].at) = (8., 8.);
+    later.clips[0].len -= 8.;
+    p.tracks.push(later);
+    p.tracks[2].patterns[0] = vec![Note::new(0., 60)];
+    p.tracks[2].size = 16.;
+    p.bpm = 143.;
+    let path = std::env::temp_dir().join(format!("rustle-cut-{}.rustle", std::process::id()));
+    p.save(&path).unwrap();
+    let q = Project::load(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let secs = |v: f32| v * 15. / 143.;
+    assert!((secs(q.tracks[0].clips[0].len) - 10.0096).abs() < 0.01);
+    assert!((secs(q.tracks[1].patterns[0][0].len) - 10.0096).abs() < 0.01);
+    assert_eq!(q.tracks[1].clips[0].len, 30.);
+    assert!((secs(q.tracks[3].clips[0].len) - 10.0096).abs() < 0.01);
+    let c = &q.tracks[4].clips[0];
+    assert!(c.offset == 8. && (secs(c.offset + c.len) - 10.0096).abs() < 0.01);
+    assert_eq!(q.tracks[2].patterns[0][0].len, p.tracks[2].patterns[0][0].len);
+}
+// What opening a song of your own gives back: RUSTLE_TEST_SONG.
+#[test]
+#[ignore]
+fn lengths_of_the_recordings_in_a_song() {
+    let p = Project::load(std::env::var("RUSTLE_TEST_SONG").unwrap().as_ref()).unwrap();
+    let s = 15. / p.bpm;
+    println!("tempo {} bars {}", p.bpm, p.bars);
+    for t in &p.tracks {
+        for c in &t.clips {
+            let a = c.source.as_deref().unwrap_or(t);
+            let (full, n) = (a.audio.len() as f32 / a.hz.max(1) as f32, &t.patterns[c.pat]);
+            let end = n.iter().map(|n| n.at + n.len).fold(0., f32::max);
+            println!("{}: at {} from {:.2} s, heard {:.2} s, notes {} to {:.2} s, recording {full:.2} s", t.name, c.at, c.offset * s, c.len * s, n.len(), end * s);
+        }
+    }
+}

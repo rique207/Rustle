@@ -25,7 +25,7 @@ fn place(v: f32, what: &str) -> Result<f32> {
 }
 pub fn song(s: &mut Studio, a: Args) -> Result<Step> {
     if let Some(v) = a.within("bpm", 20., 400.)? {
-        s.p.bpm = v;
+        s.p.set_tempo(v);
     }
     if let Some(v) = a.within("bars", 1., 4096.)? {
         s.p.bars = (v as usize).max(s.p.played_bars());

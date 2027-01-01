@@ -6,6 +6,7 @@ mod bounce;
 mod backdrop;
 mod auto;
 mod rack;
+mod rate;
 mod roll;
 mod automation;
 mod binds;
@@ -217,6 +218,7 @@ struct Studio {
     config_tab: usize,
     audio_draft: (usize, String, String, u32),
     audio_error: Option<String>,
+    auto_size: dialogs::AutoSize,
     notice: Option<String>,
     outcome: Option<Result<String>>,
     export_path: PathBuf,
@@ -362,6 +364,7 @@ impl Studio {
             browser: Default::default(),
             config_tab: 0,
             audio_error: None,
+            auto_size: Default::default(),
             audio_draft: (
                 prefs.driver,
                 prefs.output.clone(),
@@ -720,10 +723,12 @@ impl Studio {
                 self.prefs.wet,
                 self.prefs.print,
             ) {
-                self.status = e;
+                self.status = format!("Recording did not start: {e}");
+                self.audio_error = Some(self.status.clone());
                 self.config_tab = 0;
                 self.settings = true
             } else {
+                self.audio_error = None;
                 self.record_peaks.clear();
                 if self.p.tracks.is_empty() && self.prefs.nested {
                     let mut lane = Track::new(Sound::Keys, 0);
@@ -1243,6 +1248,7 @@ impl Studio {
                 self.stop()
             }
         }
+        self.tend_audio(Instant::now());
         self.poll_bounce(ctx);
         if let Some(r) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(r) => Some(r),

@@ -574,16 +574,24 @@ impl Studio {
                     frames as f32 * 1000. / a.hz as f32
                 );
             }
+            let own = self.prefs.buf == 0;
             ui.weak(line).on_hover_text(format!(
                 "Last block rendered in {:.2} ms",
                 a.state.render_us.load(Relaxed) as f32 / 1000.
             ));
-            let late = a.state.overruns.load(Relaxed);
             let lost = a.state.xruns.load(Relaxed);
-            if late > 0 || lost > 0 {
+            let size = driver::sizes(self.prefs.driver)[self.auto_size.step];
+            if own && self.auto_size.stuck {
                 ui.colored_label(
                     rgb(235, 165, 86),
-                    format!("{late} late blocks, {lost} dropouts. Try a larger buffer."),
+                    "The sound still drops out with the largest buffer. Freeze some tracks to lighten the song.",
+                );
+            } else if own && size > 0 {
+                ui.weak(format!("Automatic chose {size} samples, because shorter ones dropped out."));
+            } else if !own && lost > 0 {
+                ui.colored_label(
+                    rgb(235, 165, 86),
+                    format!("{lost} dropouts. Try a larger buffer, or Automatic."),
                 );
             }
         });
@@ -639,7 +647,7 @@ impl Studio {
                     )
                 });
             }
-            field(ui, "Buffer", "Smaller reacts faster, larger is safer", |ui| {
+            field(ui, "Buffer", "Automatic finds the shortest without dropouts", |ui| {
                 let name = |n: usize| {
                     if n == 0 {
                         "Automatic".into()
@@ -701,6 +709,30 @@ impl Studio {
             self.audio_draft = prefs;
         }
     }
+    // With the buffer on Automatic, a song that drops out gets the next larger one.
+    pub fn tend_audio(&mut self, now: std::time::Instant) {
+        let Some(a) = &self.a else { return };
+        let lost = a.state.xruns.load(Relaxed);
+        let steady = self.prefs.buf == 0 && self.playing() && !self.recording();
+        if !self.auto_size.hears(lost, steady, now) {
+            return;
+        }
+        let (before, draft) = (self.auto_size.step, self.audio_draft.clone());
+        if before + 1 >= driver::sizes(self.prefs.driver).len() {
+            self.auto_size.stuck = true;
+            return;
+        }
+        self.audio_draft = (self.prefs.driver, self.prefs.output.clone(), self.prefs.input.clone(), 0);
+        self.auto_size.step += 1;
+        if self.apply_audio().is_err() {
+            self.auto_size.step = before;
+            self.auto_size.stuck = true;
+            if self.a.is_none() {
+                let _ = self.apply_audio();
+            }
+        }
+        self.audio_draft = draft;
+    }
     pub fn apply_audio(&mut self) -> project::Result<()> {
         let (driver, out, input, buf) = self.audio_draft.clone();
         let exclusive = self.prefs.driver == 1;
@@ -717,7 +749,12 @@ impl Studio {
         if exclusive {
             self.a = None;
         }
-        match Audio::configured(&self.p, driver, &out, &input, buf) {
+        // Another device is listened to from the start.
+        if (driver, &out, buf) != (self.prefs.driver, &self.prefs.output, self.prefs.buf) {
+            self.auto_size = Default::default();
+        }
+        let size = self.auto_size.of(driver, buf);
+        match Audio::configured(&self.p, driver, &out, &input, size) {
             Ok(a) => {
                 a.state.monitor.store(self.prefs.monitor, Relaxed);
                 a.state.seek.store(
@@ -748,7 +785,7 @@ impl Studio {
                         self.prefs.driver,
                         &self.prefs.output,
                         &self.prefs.input,
-                        self.prefs.buf,
+                        self.auto_size.of(self.prefs.driver, self.prefs.buf),
                     )
                     .ok();
                 }
@@ -1310,4 +1347,125 @@ fn update_window_covers_every_state() {
         }],
     );
     assert!(!s.updates && s.ready.is_some());
+}
+// How far Automatic has gone with the buffer, and what it heard lately.
+#[derive(Default)]
+pub struct AutoSize {
+    pub step: usize,
+    pub stuck: bool,
+    seen: u32,
+    since: Option<std::time::Instant>,
+    heard: u32,
+}
+impl AutoSize {
+    fn of(&self, driver: usize, buf: u32) -> u32 {
+        if buf > 0 { buf } else { driver::sizes(driver)[self.step] }
+    }
+    // Whether the sound dropped out again and again. One gap, as when a plug-in loads, does
+    // not count, nor does the first second of playing.
+    fn hears(&mut self, lost: u32, steady: bool, now: std::time::Instant) -> bool {
+        let new = lost.saturating_sub(self.seen);
+        self.seen = lost;
+        if !steady || self.stuck {
+            self.since = None;
+            self.heard = 0;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        let passed = now.duration_since(since).as_secs_f32();
+        if passed < 1. {
+            return false;
+        }
+        if passed > 11. {
+            (self.since, self.heard) = (Some(now - std::time::Duration::from_secs(1)), 0);
+        }
+        self.heard += new.min(1);
+        let again = self.heard >= 3;
+        if again {
+            (self.since, self.heard, self.seen) = (None, 0, 0);
+        }
+        again
+    }
+}
+#[test]
+fn automatic_buffer_grows_only_when_the_sound_drops_out() {
+    use std::time::{Duration, Instant};
+    let mut s = Studio::new(None);
+    s.audio_draft = (4, String::new(), String::new(), 0);
+    s.settle_audio(false);
+    assert!(s.audio_error.is_none());
+    let size = |s: &Studio| s.auto_size.of(s.prefs.driver, s.prefs.buf);
+    let gap = |s: &Studio| s.a.as_ref().unwrap().state.xruns.fetch_add(1, Relaxed);
+    let t = Instant::now();
+    let at = |ms: u64| t + Duration::from_millis(ms);
+    // Gaps of a stopped song, of the start and a single one change nothing.
+    gap(&s);
+    s.tend_audio(at(0));
+    s.a.as_ref().unwrap().state.run.store(true, Relaxed);
+    s.a.as_ref().unwrap().state.looping.store(true, Relaxed);
+    for ms in [0, 300, 600, 2000] {
+        gap(&s);
+        s.tend_audio(at(ms));
+    }
+    for k in 0..30 {
+        s.tend_audio(at(2100 + k * 1000));
+    }
+    assert_eq!(size(&s), 0);
+    // Again and again does, and the song plays on.
+    let mut ms = 40000;
+    for want in [2048, 3072, 4096, 6144] {
+        for _ in 0..5 {
+            ms += 700;
+            if size(&s) != want {
+                gap(&s);
+            }
+            s.tend_audio(at(ms));
+        }
+        assert_eq!((size(&s), s.playing(), s.prefs.buf), (want, true, 0));
+    }
+    for _ in 0..8 {
+        ms += 700;
+        gap(&s);
+        s.tend_audio(at(ms));
+    }
+    assert!(s.auto_size.stuck && size(&s) == 6144);
+    // A size of your own is never changed.
+    s.audio_draft.3 = 256;
+    s.settle_audio(false);
+    for _ in 0..8 {
+        ms += 700;
+        gap(&s);
+        s.tend_audio(at(ms));
+    }
+    assert_eq!((size(&s), s.prefs.buf), (256, 256));
+}
+// Opens the microphone for a second and only counts. Names in RUSTLE_OUT and RUSTLE_IN.
+#[test]
+#[ignore = "Uses the real sound devices"]
+fn a_take_starts_on_these_devices() {
+    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    for driver in [0, 2, 3] {
+        let p = Project::blank();
+        let mut a = match Audio::configured(&p, driver, &var("RUSTLE_OUT"), &var("RUSTLE_IN"), 0) {
+            Ok(a) => a,
+            Err(e) => {
+                println!("{}: {e}", driver::NAMES[driver]);
+                continue;
+            }
+        };
+        let r = a.record(&var("RUSTLE_IN"), true, 0., &p.bus, p.bpm, false, false);
+        let t = std::time::Instant::now();
+        let mut first = 0.;
+        while t.elapsed().as_millis() < 2000 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            a.drain();
+            let n = a.rec.as_ref().map_or(0, |r| r.2.len());
+            if n > 0 && first == 0. {
+                first = t.elapsed().as_secs_f32();
+            }
+        }
+        let n = a.rec.as_ref().map_or(0, |r| r.2.len()) as f32;
+        let gaps = a.state.xruns.load(Relaxed);
+        println!("{} {} Hz: {r:?}, {:.0} frames a second, {gaps} gaps", driver::NAMES[driver], a.hz, n / (2. - first));
+    }
 }

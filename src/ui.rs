@@ -537,7 +537,7 @@ impl Studio {
         );
         let late = a.state.overruns.load(Relaxed);
         b.on_hover_text(format!(
-            "Time the sound needs of what it has  ·  {late} late blocks\nIf it gets close to 100%, raise the buffer in Settings > Audio"
+            "Time the sound needs of what it has  ·  {late} late blocks\nIf it gets close to 100%, freeze some tracks or raise the buffer in Settings > Audio"
         ));
     }
     fn record_menu(&mut self, ui: &mut Ui) {

@@ -279,21 +279,19 @@ impl Project {
             return;
         }
         self.bpm = bpm;
+        let (room, mut end) = (self.bars as f32 * 16. + 0.1, 0f32);
         for t in &mut self.tracks {
             let by: Vec<f32> = (0..t.patterns.len())
                 .map(|k| if t.recorded(t.source_of(k), k, old) { u } else { 1. })
                 .collect();
-            t.regrid(&by, false);
+            end = end.max(t.regrid(&by, false, room));
         }
-        self.make_room();
-    }
-    fn make_room(&mut self) {
-        let end = self.tracks.iter().flat_map(|t| &t.clips).map(|c| c.at + c.len).fold(0., f32::max);
         self.bars = self.bars.max((end / 16. - 0.001).ceil() as usize).min(4096);
     }
     // Earlier versions cut the end off a recording when the tempo went up. Only clips that
     // were never trimmed get it back.
-    fn restore_ends(&mut self) {
+    pub(crate) fn restore_ends(&mut self) {
+        let (room, mut end) = (self.bars as f32 * 16. + 0.1, 0f32);
         for t in &mut self.tracks {
             let by: Vec<f32> = (0..t.patterns.len())
                 .map(|k| {
@@ -307,9 +305,9 @@ impl Project {
                     if uncut && real && (whole / n.len - 1.).abs() > 0.002 { whole / n.len } else { 1. }
                 })
                 .collect();
-            t.regrid(&by, true);
+            end = end.max(t.regrid(&by, true, room));
         }
-        self.make_room();
+        self.bars = self.bars.max((end / 16. - 0.001).ceil() as usize).min(4096);
     }
     pub fn demo() -> Self {
         let mut p = Self::blank();
@@ -1226,8 +1224,10 @@ impl Track {
     }
     // Stretches the recordings in the grid, by a factor for every pattern. With `past`, a clip
     // that was pulled beyond the end of its notes, in search of the rest, reaches the end too.
-    fn regrid(&mut self, by: &[f32], past: bool) {
-        let Some(u) = by.iter().copied().find(|u| *u != 1.) else { return };
+    // Gives the end of the last clip that fitted in the song, `room`, and may not any more.
+    fn regrid(&mut self, by: &[f32], past: bool, room: f32) -> f32 {
+        let Some(u) = by.iter().copied().find(|u| *u != 1.) else { return 0. };
+        let mut last = 0f32;
         if self.clips.iter().all(|c| c.source.is_some() || by[c.pat] != 1.) {
             self.size *= u;
         }
@@ -1236,6 +1236,7 @@ impl Track {
             let u = by[c.pat];
             let end = self.patterns[c.pat].iter().map(|n| n.at + n.len).fold(0., f32::max);
             let over = c.offset + c.len - end;
+            let fitted = c.at + c.len <= room;
             let whole = over.abs() < 0.05 || past && over > 0.;
             let next = starts.iter().filter(|s| **s > c.at + 0.01).fold(f32::MAX, |a, s| a.min(*s));
             let apart = c.at + c.len <= next + 0.05;
@@ -1255,6 +1256,9 @@ impl Track {
             }
             c.fade = c.fade.min(c.len);
             c.out = c.out.min(c.len);
+            if fitted {
+                last = last.max(c.at + c.len);
+            }
         }
         for (notes, u) in self.patterns.iter_mut().zip(by) {
             for n in notes {
@@ -1262,6 +1266,7 @@ impl Track {
                 n.len *= u;
             }
         }
+        last
     }
     // Whether this pattern is a recording from start to end, also one with tuned notes, and
     // not a sound that is played by notes.

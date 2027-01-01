@@ -797,6 +797,14 @@ impl State {
     }
 }
 
+// The first request fills the whole buffer. Outputs that always ask for all of it say nothing.
+fn ran_dry(now: usize, full: &mut usize, before: &mut usize) -> bool {
+    let dry = *full > 0 && now >= *full && *before < *full;
+    *full = now.max(*full);
+    *before = now;
+    dry
+}
+
 fn finite_sample(v: f32) -> f32 {
     if v.is_finite() {
         v.clamp(-1., 1.)
@@ -1115,10 +1123,17 @@ impl Audio {
             health.render_block(out, ch, hz, &mut render);
         };
         let stream = if let Some((d, cfg)) = wasapi {
+            let (gaps, mut full, mut before) = (state.clone(), 0, 0);
             let stream = d
                 .build_output_stream(
                     &cfg,
-                    move |out: &mut [f32], _| protected_render(out),
+                    move |out: &mut [f32], _| {
+                        // Windows asks for everything only when nothing was left to play.
+                        if ran_dry(out.len(), &mut full, &mut before) && gaps.run.load(Relaxed) {
+                            gaps.xruns.fetch_add(1, Relaxed);
+                        }
+                        protected_render(out)
+                    },
                     move |_| {
                         er.errors.fetch_add(1, Relaxed);
                     },
@@ -1172,17 +1187,18 @@ impl Audio {
         let mut fx = Fx::new(track, self.hz as f32, bpm);
         let track = track.clone();
         let input = self._stream.input()?;
-        let mut wasapi = None;
+        let (mut wasapi, mut rate) = (None, None);
         let ch = if let Some((ch, _)) = &input {
             *ch
         } else {
             let d = device(true, name)?;
-            let mut cfg = d
+            let cfg = d
                 .default_input_config()
                 .or_else(|_| d.default_output_config())
                 .map_err(err)?
                 .config();
-            cfg.sample_rate = cpal::SampleRate(self.hz);
+            // Windows opens it only at its own rate, which may not be that of the output.
+            rate = crate::rate::Rate::new(cfg.sample_rate.0, self.hz);
             let ch = cfg.channels as usize;
             wasapi = Some((d, cfg));
             ch
@@ -1200,16 +1216,22 @@ impl Audio {
                 let f = [a[0], if mono || ch == 1 { a[0] } else { a[1] }].map(finite_sample);
                 s.input
                     .fetch_max(f[0].abs().max(f[1].abs()).to_bits(), Relaxed);
-                let processed = if print || wet {
-                    fx.apply(&track, f).map(finite_sample)
-                } else {
-                    f
+                let mut keep = |f: Frame| {
+                    let processed = if print || wet {
+                        fx.apply(&track, f).map(finite_sample)
+                    } else {
+                        f
+                    };
+                    if tx.push(if print { processed } else { f }).is_err() {
+                        s.errors.fetch_add(1, Relaxed);
+                    }
+                    if s.monitor.load(Relaxed) {
+                        let _ = mon.push(if wet { processed } else { f });
+                    }
                 };
-                if tx.push(if print { processed } else { f }).is_err() {
-                    s.errors.fetch_add(1, Relaxed);
-                }
-                if s.monitor.load(Relaxed) {
-                    let _ = mon.push(if wet { processed } else { f });
+                match &mut rate {
+                    Some(r) => r.push(f, |f| keep(f.map(finite_sample))),
+                    None => keep(f),
                 }
             }
         };
@@ -1272,6 +1294,16 @@ mod callback_tests {
         assert_eq!(s.xruns.load(Relaxed), 0);
     }
 
+    #[test]
+    fn an_empty_buffer_is_a_dropout() {
+        let count = |blocks: &[usize]| {
+            let (mut full, mut before) = (0, 0);
+            blocks.iter().filter(|n| ran_dry(**n, &mut full, &mut before)).count()
+        };
+        assert_eq!(count(&[1056, 480, 480, 528, 480]), 0);
+        assert_eq!(count(&[1056, 480, 1056, 480, 480, 1056]), 2);
+        assert_eq!(count(&[480; 9]), 0);
+    }
     #[test]
     fn panic_mutes_partial_block_and_latches_fault() {
         let s = State::default();

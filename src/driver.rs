@@ -12,6 +12,11 @@ use std::{
 pub const NAMES: [&str; 5] = ["WASAPI", "ASIO", "DirectSound", "WaveOut", "Dummy Audio"];
 type Render = Box<dyn FnMut(&mut [f32]) + Send>;
 type Capture = Box<dyn FnMut(&[f32]) + Send>;
+// What Automatic tries, from the shortest delay up. Zero is the least the device offers.
+// Windows never goes below about 20 ms on its own outputs, so smaller steps would do nothing.
+pub fn sizes(driver: usize) -> [u32; 5] {
+    if driver == 1 { [0, 256, 512, 1024, 2048] } else { [0, 2048, 3072, 4096, 6144] }
+}
 type Input = Arc<Mutex<Option<Capture>>>;
 #[repr(C)]
 struct Device {
@@ -175,6 +180,7 @@ pub struct Plan {
     pub name: String,
     out: Option<Params>,
     input: Option<Params>,
+    asio: bool,
 }
 impl Plan {
     pub fn new(driver: usize, name: &str, input: &str) -> Result<Self> {
@@ -185,6 +191,7 @@ impl Plan {
                 name: "Dummy Audio".into(),
                 out: None,
                 input: None,
+                asio: false,
             });
         }
         let (i, name, d) = list(driver, false)?
@@ -223,6 +230,7 @@ impl Plan {
             name,
             out: Some(out),
             input,
+            asio: driver == 1,
         })
     }
     pub fn start(
@@ -231,7 +239,7 @@ impl Plan {
         mut render: Render,
         health: Arc<crate::engine::State>,
     ) -> Result<Output> {
-        let Some(out) = self.out else {
+        let Some(mut out) = self.out else {
             let stop = Arc::new(AtomicBool::new(false));
             let quit = stop.clone();
             let handle = thread::Builder::new()
@@ -257,6 +265,8 @@ impl Plan {
                 .map_err(err)?;
             return Ok(Output::Dummy(stop, Some(handle)));
         };
+        // Room for two blocks, or a larger buffer would change nothing.
+        out.latency = out.latency.max(buf as f64 * 2. / self.hz as f64);
         let api = Api::get()?;
         let mut state = Box::new(State {
             render,
@@ -281,6 +291,7 @@ impl Plan {
                 api,
                 handle,
                 inputs: state.inputs,
+                asio: self.asio,
                 capture: state.capture.clone(),
                 _state: state,
             });
@@ -342,6 +353,7 @@ pub struct Native {
     api: &'static Api,
     handle: *mut c_void,
     inputs: usize,
+    asio: bool,
     capture: Input,
     _state: Box<State>,
 }
@@ -389,6 +401,8 @@ impl Output {
             Self::Wasapi(_) => Ok(None),
             Self::Dummy(..) => Err("Dummy Audio has no recording input".into()),
             Self::Native(s) if s.inputs > 0 => Ok(Some((s.inputs, s.capture.clone()))),
+            // No microphone was chosen: the one of Windows does.
+            Self::Native(s) if !s.asio => Ok(None),
             _ => Err("Choose an input in Audio settings and apply it before recording".into()),
         }
     }

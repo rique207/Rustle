@@ -357,7 +357,10 @@ NOW PLAYING THROUGH	TOCANDO AGORA EM
 No audio device is open. Choose one below.	Nenhum dispositivo de áudio aberto. Escolha um abaixo.
 {} samples, {} ms	{} amostras, {} ms
 Last block rendered in {} ms	Último bloco processado em {} ms
-{} late blocks, {} dropouts. Try a larger buffer.	{} blocos atrasados, {} falhas. Tente um buffer maior.
+{} dropouts. Try a larger buffer, or Automatic.	{} falhas. Tente um buffer maior ou o Automático.
+The sound still drops out with the largest buffer. Freeze some tracks to lighten the song.	O som ainda falha com o maior buffer. Congele algumas faixas para aliviar a música.
+Automatic chose {} samples, because shorter ones dropped out.	O automático escolheu {} amostras, porque menos que isso falhava.
+Recording did not start: {}	A gravação não começou: {}
 DEVICE	DISPOSITIVO
 Look for devices again	Procurar dispositivos de novo
 No sound comes out. Lasts until Rustle is closed.	Não sai som. Vale até o Rustle ser fechado.
@@ -365,7 +368,7 @@ Default	Padrão
 A playback device records system audio	Um dispositivo de reprodução grava o áudio do sistema
 ASIO uses one device for both	O ASIO usa um só dispositivo para os dois
 Input	Entrada
-Smaller reacts faster, larger is safer	Menor responde mais rápido, maior é mais seguro
+Automatic finds the shortest without dropouts	O automático acha o menor sem falhas
 Automatic	Automático
 {} samples	{} amostras
 Stop recording to change the audio device.	Pare a gravação para trocar o dispositivo de áudio.
@@ -1264,7 +1267,7 @@ Song	Música
 Play the open pattern	Tocar o padrão aberto
 Play the Playlist	Tocar a Playlist
 Click here in time with the music to set the tempo	Clique aqui no ritmo da música para definir o andamento
-Time the sound needs of what it has  ·  {} late blocks\nIf it gets close to 100%, raise the buffer in Settings > Audio	Tempo que o som precisa do tempo que tem  ·  {} blocos atrasados\nSe chegar perto de 100%, aumente o buffer em Configurações > Áudio
+Time the sound needs of what it has  ·  {} late blocks\nIf it gets close to 100%, freeze some tracks or raise the buffer in Settings > Audio	Tempo que o som precisa do tempo que tem  ·  {} blocos atrasados\nSe chegar perto de 100%, congele algumas faixas ou aumente o buffer em Configurações > Áudio
 What to record	O que gravar
 MIDI keyboard notes	Notas do teclado MIDI
 Metronome while recording	Metrônomo ao gravar

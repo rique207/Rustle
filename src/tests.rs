@@ -1547,6 +1547,15 @@ fn a_cut_recording_gets_its_end_back() {
         Track::sample("Kick".into(), vec![[0.2; 2]; hz as usize], hz, p.bpm, 0.),
     ];
     p.tracks[1].clips[0].len = 30.;
+    // A song that ends early on purpose stays as short as it is.
+    let mut short = p.clone();
+    short.bars = 1;
+    (short.tracks[0].clips[0].at, short.bpm) = (20., 143.);
+    short.tracks.truncate(1);
+    short.restore_ends();
+    assert!(short.bars == 1);
+    short.set_tempo(200.);
+    assert!(short.bars == 1);
     let mut pulled = p.tracks[0].clone();
     pulled.clips[0].len += 9.;
     p.tracks.push(pulled);

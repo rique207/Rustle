@@ -648,34 +648,23 @@ impl Studio {
             }
             // Only a track of its own can hold recordings.
             let main = t.routing.parent.is_none();
-            let room = if own.is_some() { 20. } else { 0. } + if main { 20. } else { 0. };
+            let room = if own.is_some() { 20. } else { 0. };
             if main {
                 let c = pos2(x + 212., title_y);
                 let red = Color32::from_rgb(232, 48, 56);
-                if t.rec {
-                    p.circle_filled(c, 7., red);
-                    p.circle_stroke(c, 9., (1., red.gamma_multiply(0.6)));
-                } else {
-                    p.circle_stroke(c, 7., (1.2, muted.gamma_multiply(0.8)));
-                    p.circle_filled(c, 3., red.gamma_multiply(0.7));
-                }
+                // Gray until it is on, and then only the dot is red.
+                p.circle_stroke(c, 7., (1.2, muted.gamma_multiply(0.8)));
+                p.circle_filled(c, 3., if t.rec { red.gamma_multiply(0.7) } else { muted.gamma_multiply(0.6) });
             }
             label(
                 &p,
-                pos2(x + 62. + indent + if own.is_some() { 20. } else { 0. }, title_y),
+                pos2(x + 62. + indent + room, title_y),
                 crate::lang::own(&t.name)
                     .chars()
                     .take(((136. - indent - room) / 7.) as usize)
                     .collect::<String>(),
                 if t.mute { muted } else { fg },
                 14.,
-            );
-            p.text(
-                pos2(x + if main { 192. } else { 210. }, title_y),
-                Align2::CENTER_CENTER,
-                format!("{:02}", i + 1),
-                FontId::monospace(11.),
-                muted,
             );
             let line = cy + if dense { 8. } else { 12. };
             let from = x + 44. + indent;

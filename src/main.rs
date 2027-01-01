@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod arrange;
+mod setup;
 mod bounce;
 mod backdrop;
 mod auto;
@@ -1317,6 +1318,15 @@ impl Studio {
         );
     }
 }
+pub fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts.font_data.insert("Segoe".into(), egui::FontData::from_owned(bytes).into());
+        fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "Segoe".into());
+    }
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    fonts
+}
 fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(
@@ -1339,6 +1349,9 @@ fn main() -> eframe::Result<()> {
             let _ = fs::write("diagnostic.txt", format!("{result:?}"));
         }
         return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--setup") {
+        return setup::run(std::env::args_os().nth(2).unwrap_or_default().into());
     }
     let _ = fs::create_dir_all(home());
     // What went wrong and where, for the next time somebody asks.
@@ -1392,19 +1405,7 @@ fn main() -> eframe::Result<()> {
         "Rustle",
         options,
         Box::new(move |cc| {
-            let mut fonts = egui::FontDefinitions::default();
-            if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-                fonts
-                    .font_data
-                    .insert("Segoe".into(), egui::FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .get_mut(&egui::FontFamily::Proportional)
-                    .unwrap()
-                    .insert(0, "Segoe".into());
-            }
-            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-            cc.egui_ctx.set_fonts(fonts);
+            cc.egui_ctx.set_fonts(fonts());
             // Colors belong to one of two styles of egui, and windows of their own may start in the other.
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let app = Studio::new(arg.map(PathBuf::from));

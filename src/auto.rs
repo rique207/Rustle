@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32},
     Arc, Mutex,
 };
-mod meter;
+pub mod meter;
 mod outside;
 mod returns;
 mod tempo;
@@ -560,6 +560,8 @@ struct Outcome {
     edits: Vec<Edit>,
     master: Option<Vec<Insert>>,
     made: Vec<outside::Made>,
+    // Plug-ins of the user that take over from built-in effects.
+    swaps: Vec<outside::Swap>,
     lines: Vec<String>,
     warn: Option<String>,
 }
@@ -578,6 +580,11 @@ struct Wishes {
     // Chosen by hand. Otherwise it is found by listening.
     key: Option<voices::Tonality>,
     style: usize,
+    // Effects of other makers on this computer, when they come before the built-in ones.
+    plugs: Vec<std::path::PathBuf>,
+    keep_plain: bool,
+    // The rate of the song outside of this run. Zero is the same.
+    rate: u32,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -1225,7 +1232,8 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
         }
     }
     let extra = !rest.is_empty() as usize;
-    let passes = 4. + extra as f32;
+    let more = if wishes.plugs.is_empty() { 0 } else { 2 };
+    let passes = (4 + extra + more) as f32;
     let pass = |n: usize| [(n as f32 + 0.03) / passes, (n + 1) as f32 / passes];
     let now = listen(&work, hz, &parts, job, pass(0))?;
     if now.mix.silent() {
@@ -1316,6 +1324,53 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
             e.made = Some(outside::made(&trial.tracks[e.track].inserts));
         }
     }
+    let mut swaps = vec![];
+    if more > 0 {
+        job.say("Loading your own plug-ins");
+        let dressed = |edits: &[Edit], swaps: &[outside::Swap]| {
+            let mut trial = work.clone();
+            edits.iter().for_each(|e| e.apply(&mut trial));
+            outside::swap(&mut trial, swaps);
+            trial
+        };
+        swaps = outside::gather(&dressed(&edits, &[]), &wishes.plugs, hz, job)?;
+        if !swaps.is_empty() {
+            use outside::Spot;
+            job.say("Checking your own plug-ins");
+            let real = listen(&dressed(&edits, &swaps), hz, &parts, job, pass(4 + extra))?;
+            // One that is silent, or far away from what was asked for, does not stay.
+            let miss = |i: usize| match (real.tracks.get(i), last.tracks.get(i)) {
+                (Some(a), Some(b)) if !b.silent() => if a.silent() { -99. } else { a.lufs - b.lufs },
+                _ => 0.,
+            };
+            let trial = dressed(&edits, &[]);
+            let space = |k: &str| trial.tracks.iter().position(|t| t.inserts.iter().any(|s| remark(s, "return") == Some(k)));
+            let behind = |i: usize| plans.iter().any(|q| q.i == i && q.behind);
+            swaps.retain(|s| match &s.spot {
+                Spot::Track(i) => miss(*i).abs() < if behind(*i) { 2. } else { 6. },
+                Spot::Space(k) => space(k).is_some_and(|i| miss(i).abs() < 15.),
+                Spot::Bus => false,
+            });
+            for e in &mut edits {
+                if swaps.iter().any(|s| s.spot == Spot::Track(e.track)) && !behind(e.track) {
+                    e.level *= gain(-miss(e.track));
+                }
+                for (k, amount) in &mut e.sends {
+                    let name = k.to_string();
+                    if swaps.iter().any(|s| s.spot == Spot::Space(name.clone())) {
+                        *amount = (*amount * gain(-space(&name).map_or(0., miss))).clamp(0., 1.);
+                    }
+                }
+            }
+            let real = listen(&dressed(&edits, &swaps), hz, &parts, job, pass(5 + extra))?;
+            if real.mix.peak < -1. {
+                last = real;
+            } else {
+                return mix(p, &Wishes { plugs: vec![], ..wishes.clone() }, hz, seconds, job);
+            }
+            swaps = outside::renew(&swaps, if wishes.rate > 0 { wishes.rate } else { hz });
+        }
+    }
     let mut rows = vec![];
     for (i, t) in song.tracks.iter().enumerate() {
         let mut row = Row {
@@ -1356,6 +1411,10 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
                 if !had.is_empty() {
                     words.push(format!("set on your own {}", had.join(" and ")));
                 }
+                let with = outside::named(&swaps, &outside::Spot::Track(i));
+                if !with.is_empty() {
+                    words.push(format!("with {with}"));
+                }
                 if words.is_empty() {
                     words.push("Already fits".into());
                 }
@@ -1395,6 +1454,7 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
         edits,
         master: None,
         made: vec![],
+        swaps,
         lines: vec![],
         warn,
     })
@@ -1738,8 +1798,59 @@ fn master(
         }
         push = (push + miss * 1.15).min(most);
     }
-    let (_, done, push, ceiling) = best.unwrap();
-    chain.push(slot(Kind::Limiter, MASTER, &[(0, push), (1, ceiling), (2, 110.)]));
+    let (_, mut done, mut push, mut ceiling) = best.unwrap();
+    let limiter = |push, ceiling| slot(Kind::Limiter, MASTER, &[(0, push), (1, ceiling), (2, 110.)]);
+    chain.push(limiter(push, ceiling));
+    let mut swaps = vec![];
+    if !wishes.plugs.is_empty() {
+        job.say("Loading your own plug-ins");
+        let q = rig(&rest.borrow(), &sound, hz, part.0, chain.clone());
+        swaps = outside::gather(&q, &wishes.plugs, hz, job)?;
+        swaps.retain(|s| s.spot == outside::Spot::Bus);
+        job.say("Checking your own plug-ins");
+        let mut best: Option<(f32, Reading, f32, f32, Vec<outside::Swap>)> = None;
+        let (mut go, mut top) = (push, ceiling);
+        for _ in 0..if swaps.is_empty() { 0 } else { 5 } {
+            go = go.clamp(-12., 24.);
+            *chain.last_mut().unwrap() = limiter(go, top);
+            let last = chain.last().unwrap();
+            if swaps.iter_mut().filter(|s| s.kind == Kind::Limiter).any(|s| s.set(last).is_err()) {
+                break;
+            }
+            let mut q = rig(&rest.borrow(), &sound, hz, part.0, chain.clone());
+            outside::swap(&mut q, &swaps);
+            job.at(0.97)?;
+            let s = polish(&q, hz, part);
+            let miss = done.lufs - s.lufs;
+            let over = s.peak - CEILING;
+            if s.silent() {
+                break;
+            }
+            let score = miss.abs() + if over > 0. { 100. + over } else { 0. };
+            if best.as_ref().is_none_or(|b| score < b.0) {
+                best = Some((score, s, go, top, swaps.clone()));
+            }
+            if score < 0.2 {
+                break;
+            }
+            if over > 0. {
+                top -= over + 0.05;
+            }
+            go += miss * 1.1;
+        }
+        // Otherwise the built-in ones stay, which reached the goal.
+        swaps = match best {
+            Some(b) if b.0 < 1. => {
+                (done, push, ceiling) = (b.1, b.2, b.3);
+                outside::renew(&b.4, if wishes.rate > 0 { wishes.rate } else { hz })
+            }
+            _ => vec![],
+        };
+        *chain.last_mut().unwrap() = limiter(push, ceiling);
+        if !swaps.is_empty() {
+            lines.push(format!("With your own {}", outside::named(&swaps, &outside::Spot::Bus)));
+        }
+    }
     lines.push(format!("Limiter: {push:+.1} dB of gain, ceiling {ceiling:.1} dB"));
     let had: Vec<&str> = (chain.iter())
         .filter_map(|s| theirs(&song.bus.inserts, reuse::job(s.native()?)?))
@@ -1779,6 +1890,7 @@ fn master(
         master: Some(chain),
         tempo,
         made,
+        swaps,
         lines,
         warn,
     })
@@ -1796,6 +1908,7 @@ impl Outcome {
             place(&mut p.bus.inserts, slots.clone(), 0., Some(&self.made));
             p.master = 1.;
         }
+        outside::swap(p, &self.swaps);
     }
 }
 
@@ -2290,6 +2403,56 @@ mod checks {
             ("Beat 140", None),
         ] {
             assert_eq!(voices::named(name).map(|k| (k.key, k.scale)), key, "{name}");
+        }
+    }
+
+    // With everything that is installed here. RUSTLE_TEST_PLUGS names the list.
+    #[test]
+    #[ignore]
+    fn own_plugins_come_first() {
+        let list = std::fs::read_to_string(std::env::var("RUSTLE_TEST_PLUGS").unwrap()).unwrap();
+        let wishes = Wishes { plugs: list.lines().map(Into::into).collect(), ..Default::default() };
+        let job = Job::default();
+        let mut p = song(0.);
+        for (run, name) in [(mix as fn(&Project, &Wishes, u32, f32, &Job) -> Result<Outcome>, "mix"), (master, "master")] {
+            let start = Instant::now();
+            let out = run(&p, &wishes, 48000, 8., &job).unwrap();
+            println!("{name} took {:.1?}", start.elapsed());
+            show(&out);
+            assert!(!out.swaps.is_empty());
+            out.apply(&mut p, &BTreeSet::new());
+            for t in p.tracks.iter().chain([&p.bus]) {
+                let names: Vec<_> = t.inserts.iter().filter(|s| !s.path.as_os_str().is_empty()).map(|s| (&s.name, s.native().is_none())).collect();
+                println!("  {} {:.2}: {names:?}", t.name, t.level);
+            }
+        }
+        // A second run puts the same number there, and nothing of it is left behind.
+        let count = |p: &Project| p.tracks.iter().map(|t| t.inserts.iter().filter(|s| !s.path.as_os_str().is_empty()).count()).collect::<Vec<_>>();
+        let before = count(&p);
+        mix(&p, &wishes, 48000, 8., &job).unwrap().apply(&mut p, &BTreeSet::new());
+        assert_eq!(before, count(&p));
+        (0..p.tracks.len()).for_each(|i| strip(&mut p, i));
+        take_back(&mut p.bus.inserts, MASTER);
+        assert!(p.bus.inserts.iter().all(|s| s.native().is_some() || s.path.as_os_str().is_empty()));
+    }
+    // What a plug-in calls its controls.
+    #[test]
+    #[ignore]
+    fn plugin_controls() {
+        for path in std::env::var("RUSTLE_TEST_FX").unwrap().split(';') {
+            let fx = Insert::load(path.as_ref(), 48000, &[]).unwrap();
+            let mut c = fx.live.as_ref().unwrap().control.lock().unwrap();
+            println!("== {}", fx.name);
+            for x in c.get_parameters().unwrap().into_iter().take(60) {
+                if x.name.contains("Sync") || x.name.contains("LNote") {
+                    for k in 0..=40 {
+                        c.set_parameter(x.id, k as f64 / 40.).unwrap();
+                        print!("{} ", c.format_parameter(x.id, k as f64 / 40.).unwrap());
+                    }
+                    println!();
+                }
+                println!("{} = {} ({}) {} .. {}", x.name, c.format_parameter(x.id, x.value).unwrap(), x.step_count, c.format_parameter(x.id, 0.).unwrap(), c.format_parameter(x.id, 1.).unwrap());
+            }
         }
     }
 

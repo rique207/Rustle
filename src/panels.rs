@@ -2755,7 +2755,7 @@ impl Studio {
                     self.p = crate::demo::song();
                     self.nav.auto = None;
                     self.ideas.open = false;
-                    self.tab = if n == 156 { 1 } else { 2 };
+                    self.tab = if n == 156 && std::env::var_os("RUSTLE_STYLES").is_none() { 1 } else { 2 };
                     self.select(8);
                     if n == 156 {
                         self.open_ideas();

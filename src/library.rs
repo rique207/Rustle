@@ -224,7 +224,7 @@ fn row(ui: &mut Ui, path: &Path, title: &str, selected: bool, ac: Color32) -> Re
             }
         }
     }
-    res.on_hover_cursor(CursorIcon::Grab).on_hover_text(title)
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(title)
 }
 impl Studio {
     pub fn library(&mut self, ui: &mut Ui) {

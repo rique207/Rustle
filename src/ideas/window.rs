@@ -12,6 +12,9 @@ pub struct Panel {
     pub open: bool,
     pub set: Setup,
     past: Vec<Setup>,
+    // The next idea has to be one that nobody saw here yet.
+    draw: bool,
+    seen: std::collections::HashSet<u64>,
     pub target: Target,
     pub(super) keep: [bool; 2],
     follow: bool,
@@ -35,6 +38,8 @@ impl Default for Panel {
             open: false,
             set: Setup::default(),
             past: vec![],
+            draw: false,
+            seen: Default::default(),
             target: Target::New,
             keep: [false; 2],
             follow: true,
@@ -61,7 +66,8 @@ impl Panel {
             self.past.remove(0);
         }
         let (beat, notes) = self.set.numbers();
-        self.set.seed = self.set.seed % 9999 + 1;
+        self.set.seed = fresh();
+        self.draw = true;
         self.set.rhythm = self.keep[0].then_some(beat);
         self.set.notes = self.keep[1].then_some(notes);
     }
@@ -194,12 +200,12 @@ impl Studio {
         let s = &mut self.ideas;
         s.open = true;
         s.bar = bar;
+        // Nobody gets the idea of somebody else, and nobody gets the same one twice.
+        s.set.seed = fresh();
+        s.draw = true;
+        s.spare.seed = fresh();
         if !s.ready {
             s.ready = true;
-            // Everyone starts somewhere else. From here on the numbers count up.
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            s.set.seed = now.map_or(1, |t| (t.as_millis() % 9999) as u32 + 1);
-            s.spare.seed = s.set.seed;
             s.set.swing = if quiet { s.set.look().swing } else { 0. };
         }
         if let Some((key, scale)) = key.filter(|_| !s.tuned) {
@@ -340,11 +346,25 @@ impl Studio {
         s.around = around(&self.p, view, s.set.steps(), skip);
         let none = Around::default();
         let around = if s.follow { &s.around } else { &none };
-        s.notes = match &own {
-            Some(own) => vary::vary(own, &s.set, around, s.keep),
-            None => generate(&s.set, around),
-        };
-
+        // An idea that was here before, or the tune as it is, is thrown away for another one.
+        for _ in 0..if std::mem::take(&mut s.draw) { 16 } else { 1 } {
+            s.notes = match &own {
+                Some(own) => vary::vary(own, &s.set, around, s.keep),
+                None => generate(&s.set, around),
+            };
+            let print = |notes: &[Note]| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                notes.iter().for_each(|n| (n.at.to_bits(), n.key).hash(&mut h));
+                h.finish()
+            };
+            let now = print(&s.notes);
+            let same = own.as_ref().is_some_and(|o| print(&o.notes) == now);
+            if !same && s.seen.insert(now) {
+                break;
+            }
+            s.set.seed = fresh();
+        }
     }
     // One change to the project, so a single undo takes it back.
     pub fn insert_idea(&mut self) {
@@ -426,14 +446,32 @@ impl Studio {
             ui.horizontal(|ui| {
                 let old = s.set.style;
                 if !mine {
-                    ComboBox::from_id_salt("idea-style").width(112.).selected_text(look.name).show_ui(ui, |ui| {
-                        for (i, l) in LOOKS.iter().enumerate() {
-                            ui.choice(&mut s.set.style, i, l.name);
+                    #[cfg(feature = "png")]
+                    if std::env::var_os("RUSTLE_STYLES").is_some() {
+                        let id = ui.make_persistent_id(Id::new("idea-style")).with("popup");
+                        ui.memory_mut(|m| m.open_popup(id));
+                    }
+                    ComboBox::from_id_salt("idea-style").width(112.).height(420.).selected_text(look.name).show_ui(ui, |ui| {
+                        for (group, names) in &GROUPS {
+                            ui.add_space(3.);
+                            ui.weak(*group);
+                            for name in *names {
+                                let i = LOOKS.iter().position(|l| l.name == *name).unwrap();
+                                ui.choice(&mut s.set.style, i, *name);
+                            }
                         }
                     });
                 }
-                if s.set.style != old && quiet {
-                    s.set.swing = s.set.look().swing;
+                if s.set.style != old {
+                    if quiet {
+                        s.set.swing = s.set.look().swing;
+                    }
+                    // As with a feeling: the chords of a song decide before the style does.
+                    let bound = s.follow && !s.around.chords.is_empty();
+                    if let Some(scale) = s.set.look().scale.filter(|_| !bound && s.set.feel == 0) {
+                        s.set.scale = scale;
+                        s.tuned = true;
+                    }
                 }
                 if !drums {
                     let old = (s.set.key, s.set.scale);
@@ -606,7 +644,7 @@ impl Studio {
                         again = true;
                     }
                     let mut seed = s.set.seed;
-                    ui.add(DragValue::new(&mut seed).prefix("No. ").range(1..=9999).speed(0.1))
+                    ui.add(DragValue::new(&mut seed).prefix("No. ").range(1..=u32::MAX).speed(0.1))
                         .on_hover_text("Number of this idea. The same number and settings always give the same notes");
                     if seed != s.set.seed {
                         let (beat, notes) = s.set.numbers();

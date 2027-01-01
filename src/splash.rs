@@ -190,7 +190,7 @@ struct Act {
     // Which white keys are down.
     down: [f32; 12],
 }
-fn act(frame: i32) -> Act {
+fn act(frame: i32, stand: f32) -> Act {
     let f = frame as f32;
     let still = (frame - 48).max(0) as f32;
     let running = 1. - ease((f - 13.) / 3.);
@@ -257,12 +257,12 @@ fn act(frame: i32) -> Act {
         foot[0] += x;
         foot[1] -= lift;
         if frame <= STOP && since < 2. {
-            press(STAND + foot[0] * UNIT, 1.);
+            press(stand + foot[0] * UNIT, 1.);
             foot[1] += SINK / UNIT;
         }
     }
     let struck = if frame >= TAP { 1. - ease((f - 42.) / 3.) } else { 0. };
-    press(FIRST + 9.5 * KEY, struck);
+    press(if stand == STAND { FIRST + 9.5 * KEY } else { stand + 29. * UNIT }, struck);
     let x = run(f) + dx;
     // Feet are placed on the ground, the shell moves above them.
     for foot in &mut feet {
@@ -356,12 +356,12 @@ fn slab(s: &mut Sheet, scale: f32, x: [f32; 2], y: [f32; 2], c: Color) {
 fn left(k: usize) -> f32 {
     FIRST + k as f32 * KEY
 }
-fn white(s: &mut Sheet, scale: f32, k: usize, sunk: f32) {
+fn white(s: &mut Sheet, scale: f32, k: usize, sunk: f32, c: Color) {
     let (top, low) = (GROUND + sunk * SINK, HIGH);
     if sunk > 0. {
         slab(s, scale, [left(k), left(k + 1)], [GROUND - 2., top], CARD);
     }
-    slab(s, scale, [left(k), left(k + 1)], [top, low], BONE);
+    slab(s, scale, [left(k), left(k + 1)], [top, low], c);
     ink(s, scale, &[[left(k), top], [left(k) + 21., top + 0.3], [left(k + 1), top]], 1.9);
 }
 // What stands left of a white key: a line, ruled by hand, and often a black key.
@@ -373,7 +373,7 @@ fn black(s: &mut Sheet, scale: f32, k: usize) {
     }
 }
 // The card with everything that does not move.
-fn card(scale: f32) -> Sheet {
+fn card(scale: f32, close: bool) -> Sheet {
     let [w, h] = [WIDE, HIGH].map(|v| (v * scale).round() as usize);
     let mut s = Sheet::new(w, h);
     s.px.fill(crab::solid(CARD));
@@ -382,27 +382,75 @@ fn card(scale: f32) -> Sheet {
     name.draw(&mut s, at(20.), at(15.));
     if let Some(v) = option_env!("CARGO_PKG_VERSION") {
         let v = Word::new(v, "Bahnschrift", 13. * scale);
-        v.draw(&mut s, w - at(20.) - v.w, at(21.5));
+        // The installer has its cross in that corner.
+        let x = if close { at(20.) + name.w + at(7.) } else { w - at(20.) - v.w };
+        v.draw(&mut s, x, at(21.5));
     }
-    (0..12).for_each(|k| white(&mut s, scale, k, 0.));
+    (0..12).for_each(|k| white(&mut s, scale, k, 0., BONE));
     (0..12).for_each(|k| black(&mut s, scale, k));
     s
 }
 fn paint(s: &mut Sheet, back: &Sheet, frame: i32, scale: f32) {
+    scene(s, back, frame, scale, STAND, 0);
+}
+// Keys that are `done` stay down, in the color of the crab.
+fn scene(s: &mut Sheet, back: &Sheet, frame: i32, scale: f32, stand: f32, done: usize) {
     s.px.copy_from_slice(&back.px);
-    let act = act(frame);
+    let mut act = act(frame, stand);
+    act.down[..done.min(12)].fill(1.);
     for (k, &sunk) in act.down.iter().enumerate().filter(|d| *d.1 > 0.) {
-        white(s, scale, k, sunk);
+        white(s, scale, k, sunk, if k < done { [0.94, 0.62, 0.43] } else { BONE });
         black(s, scale, k);
         black(s, scale, k + 1);
     }
-    let ground = Map::new((STAND + act.x * UNIT) * scale, GROUND * scale, UNIT * scale);
+    let ground = Map::new((stand + act.x * UNIT) * scale, GROUND * scale, UNIT * scale);
     let seed = (frame / 3 % 4) as u32 * 977;
     crab::draw(s, &ground, &act.pose, &Pen { seed, weight: 1., tiny: false });
     let b = 0.9;
     let [w, h] = [WIDE - b, HIGH - b];
     for line in [[[b, b], [w, b]], [[w, b], [w, h]], [[w, h], [b, h]], [[b, h], [b, b]]] {
         ink(s, scale, &line, 1.8);
+    }
+}
+// The same card for the installer, with more room for words.
+pub struct Stage {
+    back: Sheet,
+    page: Sheet,
+    scale: f32,
+}
+impl Stage {
+    pub const SIZE: [f32; 2] = [WIDE, HIGH];
+    // Where the piano starts, and when the crab has arrived.
+    pub const FLOOR: f32 = GROUND;
+    pub const HERE: i32 = STOP;
+    pub fn new(scale: f32) -> Self {
+        let back = card(scale, true);
+        Self { page: Sheet::new(back.w, back.h), back, scale }
+    }
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+    pub fn drawing(t: f32) -> i32 {
+        drawing(t)
+    }
+    pub fn draw(&mut self, frame: i32, done: usize) -> ([usize; 2], Vec<u8>) {
+        scene(&mut self.page, &self.back, frame, self.scale, 300., done);
+        ([self.page.w, self.page.h], self.page.px.iter().flatten().copied().collect())
+    }
+    // A button, cut out of paper and outlined by hand.
+    pub fn button(size: [f32; 2], scale: f32, hot: bool, seed: u32) -> ([usize; 2], Vec<u8>) {
+        let [w, h] = size.map(|v| (v * scale).round() as usize);
+        let mut s = Sheet::new(w, h);
+        // The pen works in units of the crab.
+        let m = Map::new(w as f32 / 2., h as f32 / 2., UNIT * scale);
+        let [x, y] = [size[0] / UNIT / 2. - 1.2, size[1] / UNIT / 2. - 1.2];
+        let edge = [
+            [-x, -y + 0.3, 1.], [-x * 0.3, -y - 0.1, 0.], [x * 0.4, -y + 0.2, 0.], [x, -y, 1.], [x + 0.2, 0., 0.],
+            [x - 0.1, y, 1.], [x * 0.2, y + 0.2, 0.], [-x * 0.5, y - 0.1, 0.], [-x + 0.2, y + 0.1, 1.], [-x - 0.1, 0., 0.],
+        ];
+        let c = if hot { [0.94, 0.47, 0.3] } else { crab::RUST };
+        Pen { seed, weight: 1., tiny: false }.shape(&mut s, &m, &edge, Some(c), 90);
+        ([w, h], s.px.iter().flatten().copied().collect())
     }
 }
 pub struct Splash(Option<Arc<AtomicBool>>);
@@ -426,7 +474,7 @@ unsafe fn show(calm: bool, done: &AtomicBool) {
     let screen = [GetSystemMetrics(0), GetSystemMetrics(1)];
     let room = (screen[0] as f32 / WIDE).min(screen[1] as f32 / HIGH) * 0.7;
     let scale = (GetDpiForSystem() as f32 / 96. * 1.15).clamp(0.75, 4.).min(room.max(0.5));
-    let back = card(scale);
+    let back = card(scale, false);
     let mut page = back.clone();
     let size = [back.w as i32, back.h as i32];
     let at = [(screen[0] - size[0]) / 2, (screen[1] - size[1]) / 2];
@@ -621,7 +669,7 @@ mod checks {
         let word = Word::new("Rustle", "Bahnschrift SemiBold", 21.);
         assert!(word.ink.iter().sum::<f32>() > 100.);
         for scale in [1.15, 2.3] {
-            let back = card(scale);
+            let back = card(scale, false);
             let mut page = back.clone();
             let mut took = vec![];
             let mut old: Option<Sheet> = None;
@@ -642,16 +690,16 @@ mod checks {
             println!("scale {scale}: {:.2} ms, at worst {worst:.2}", took[took.len() / 2]);
         }
         // The claw is on its key when the chord sounds, and not a moment before.
-        let key = |f| act(f).down[9];
+        let key = |f| act(f, STAND).down[9];
         assert!(key(TAP - 1) == 0. && key(TAP) == 1. && key(END) == 1.);
-        assert!(act(200).x.abs() < 0.1);
+        assert!(act(200, STAND).x.abs() < 0.1);
         for f in 0..200 {
             let k = drawing((f as f32 + 0.01) / RATE);
             assert!(k == f || k == f - 1);
         }
         // Pictures for people to look at.
         if let Some(dir) = std::env::var_os("RUSTLE_OPENING") {
-            let back = card(1.);
+            let back = card(1., false);
             let (cols, rows) = (5, 8);
             let (w, h) = (back.w + 8, back.h + 8);
             let mut sheet = vec![60u8; w * cols * h * rows * 3];

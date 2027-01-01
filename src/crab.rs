@@ -237,7 +237,7 @@ pub struct Pen {
     pub tiny: bool,
 }
 impl Pen {
-    fn shape(&self, s: &mut Sheet, m: &Map, points: &[[f32; 3]], fill: Option<Color>, id: u32) {
+    pub fn shape(&self, s: &mut Sheet, m: &Map, points: &[[f32; 3]], fill: Option<Color>, id: u32) {
         let line = curve(points, true);
         if let Some(c) = fill {
             let k = m.size();
@@ -458,30 +458,67 @@ pub fn mark(n: usize) -> Vec<u8> {
     draw(&mut s, &m, &RESTING, &Pen { seed: 0, weight, tiny: false });
     straight(&s)
 }
-// Its face on a tile, for Windows.
-pub fn icon(n: usize) -> Vec<u8> {
-    let mut s = Sheet::new(n, n);
-    let k = n as f32;
-    let round: Vec<Pt> = (0..48)
-        .map(|i| {
-            let (sin, cos) = ((i as f32 + 0.5) / 48. * std::f32::consts::TAU).sin_cos();
-            [cos, sin].map(|v| k / 2. + (v.signum() * 0.35 + v * 0.15) * k)
-        })
-        .collect();
-    s.add(&round);
-    s.fill(CARD);
-    let tile: Vec<u8> = s.px.iter().map(|p| p[3]).collect();
-    s.px.fill(solid(CARD));
-    let tiny = n < 40;
-    let mut pose = RESTING;
-    pose.claws[0] = Claw { hand: [18., 1.5], aim: -1.3, open: 0.6 };
-    pose.claws[1] = Claw { hand: [17.2, 1.5], aim: -1.15, open: 0.7 };
-    let weight = if tiny { 1.2 } else { 1. + (12. / k).min(0.3) };
-    let m = Map::new(k * 0.48, k * 0.98, k / 49.);
-    draw(&mut s, &m, &pose, &Pen { seed: 0, weight, tiny });
-    let mut out = straight(&s);
-    for (p, a) in out.chunks_exact_mut(4).zip(tile) {
-        p[3] = a;
+// The sign of the program for Windows: the crab of the opening in as few strokes as possible.
+fn sign(s: &mut Sheet, m: &Map, weight: f32, smile: bool) {
+    let pen = Pen { seed: 0, weight, tiny: false };
+    // Color right up to the line: no slip of the print, no shadow.
+    let part = |s: &mut Sheet, m: &Map, points: &[[f32; 3]], c: Color, id: u32| {
+        s.add(&curve(points, true).iter().map(|&p| m.to(p)).collect::<Vec<_>>());
+        s.fill(c);
+        pen.shape(s, m, points, None, id);
+    };
+    for side in [-1f32, 1.] {
+        pen.limb(s, m, &[[side * 9., 4., 0.], [side * 17., 2., 0.6], [side * 18., -6., 0.]], [4.2, 3.6], RUST, 50);
     }
-    out
+    for side in [-1f32, 1.] {
+        let eye = m.then([side * 5.7, -10.6], 0., side, 1.);
+        let r = 5.7;
+        let ball = [[-r, 0., 0.], [-r * 0.7, -r * 0.74, 0.], [0., -r * 1.05, 0.], [r * 0.72, -r * 0.74, 0.], [r, 0., 0.], [r * 0.7, r * 0.72, 0.], [0., r, 0.], [-r * 0.7, r * 0.72, 0.]];
+        part(s, &eye, &ball, BONE, 32);
+        s.disc(m.to([side * 4.9, -10.2]), 2.5 * m.size());
+        s.fill(INK);
+    }
+    let shell = [[-15., 2., 0.], [-12.6, -4., 0.], [-7., -6.6, 0.], [0., -7.2, 0.], [7., -6.6, 0.], [12.6, -4., 0.], [15., 2., 0.], [12.2, 9., 0.], [6.2, 12.8, 0.], [0., 13.4, 0.], [-6.2, 12.8, 0.], [-12.2, 9., 0.]];
+    part(s, m, &shell, RUST, 1);
+    if smile {
+        let mouth = curve(&[[-3.6, 2.4, 0.], [0., 4.8, 0.], [3.6, 2.4, 0.]], false);
+        pen.trace(s, m, &mouth, 5, false, 0.95);
+    }
+    for side in [-1f32, 1.] {
+        // One line around the whole claw.
+        let claw = m.then([side * 18.8, -11.6], side * 0.12, side, 1.);
+        let edge = [[-3.4, 5.6, 0.], [-7.4, 0.6, 0.], [-6.8, -6., 0.], [-2.6, -11.4, 1.], [-0.6, -3., 1.], [4.6, -12.6, 1.], [8., -5.4, 0.], [7.2, 1.6, 0.], [3., 5.8, 0.]];
+        part(s, &claw, &edge, RUST, 64);
+    }
+}
+pub fn icon(n: usize) -> Vec<u8> {
+    let k = n as f32;
+    let weight = 1.35 + (14. / k).min(0.45);
+    // Drawn once to see how far it reaches, so that it fills the picture from the middle.
+    const TRY: usize = 240;
+    let mut first = Sheet::new(TRY, TRY);
+    sign(&mut first, &Map::new(120., 120., 3.), weight, n >= 48);
+    let [mut lo, mut hi] = [[TRY as f32; 2], [0f32; 2]];
+    for (i, _) in first.px.iter().enumerate().filter(|p| p.1[3] > 100) {
+        for (j, v) in [i % TRY, i / TRY].into_iter().enumerate() {
+            lo[j] = lo[j].min(v as f32);
+            hi[j] = hi[j].max(v as f32 + 1.);
+        }
+    }
+    let grow = k * 0.98 / (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let [x, y] = [0, 1].map(|j| k / 2. + (120. - (lo[j] + hi[j]) / 2.) * grow);
+    let mut s = Sheet::new(n, n);
+    sign(&mut s, &Map::new(x, y, 3. * grow), weight, n >= 48);
+    straight(&s)
+}
+#[test]
+fn the_icon_is_in_the_middle() {
+    for n in [32usize, 48, 64, 256] {
+        let px = icon(n);
+        let on: Vec<usize> = (0..n * n).filter(|i| px[i * 4 + 3] > 100).collect();
+        for at in [|i: usize, n: usize| i % n, |i: usize, n: usize| i / n] {
+            let (a, b) = on.iter().fold((n, 0), |s, &i| (s.0.min(at(i, n)), s.1.max(at(i, n))));
+            assert!(a.abs_diff(n - 1 - b) <= 1 + n / 100, "{n}: {a} {b}");
+        }
+    }
 }

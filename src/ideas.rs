@@ -6,7 +6,7 @@ mod styles;
 mod window;
 mod vary;
 use feel::{Feel, FEELS};
-use styles::{Lane, Look, LOOKS};
+use styles::{Look, GROUPS, LOOKS};
 pub use window::{entry, Panel};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,6 +113,110 @@ fn unit(seed: u32, salt: u32, i: usize) -> f32 {
 fn choose<T>(list: &[T], seed: u32, salt: u32) -> &T {
     &list[(unit(seed, salt, 0) * list.len() as f32) as usize]
 }
+// A number nobody had before: the system draws it, out of four billion.
+pub fn fresh() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    (std::collections::hash_map::RandomState::new().build_hasher().finish() as u32).max(1)
+}
+// A new row of rhythm that speaks the language of the style: every beat is taken from
+// another row, and then its light steps move, leave and join. Strong steps hold the style together.
+fn grow(rows: &[&str], seed: u32, salt: u32, free: bool) -> Vec<u8> {
+    let salt = 7000 + salt * 40;
+    let pick = |k: u32| rows[(unit(seed, salt, k as usize) * rows.len() as f32) as usize].as_bytes();
+    let base = pick(0);
+    let same: Vec<&[u8]> = rows.iter().map(|r| r.as_bytes()).filter(|r| r.len() == base.len()).collect();
+    let mut row = base.to_vec();
+    for b in 0..base.len() / 4 {
+        if unit(seed, salt + 1, b) < 0.6 {
+            let from = same[(unit(seed, salt + 2, b) * same.len() as f32) as usize];
+            row[b * 4..b * 4 + 4].copy_from_slice(&from[b * 4..b * 4 + 4]);
+        }
+    }
+    row[0] = base[0];
+    let n = row.len();
+    for s in 1..n {
+        let c = row[s];
+        let u = unit(seed, salt + 3, s);
+        if c.is_ascii_digit() && c < b'9' || free && c == b'9' && s % 8 != 0 && u < 0.3 {
+            // To the step beside it, when nobody is there.
+            let to = if unit(seed, salt + 4, s) < 0.5 { s - 1 } else { s + 1 };
+            if u < 0.3 && to > 0 && to < n && row[to] == b'.' {
+                row.swap(s, to);
+            } else if c < b'9' {
+                let d = c - b'0';
+                row[s] = b'0' + (d as i32 + [-1, 0, 1][(u * 3.) as usize % 3]).clamp(2, 8) as u8;
+            }
+        } else if free && c == b'.' && u < 0.16 && same.iter().any(|r| r[s] != b'.') {
+            row[s] = b'3' + (unit(seed, salt + 5, s) * 5.) as u8;
+        } else if !free && c == b'.' && s % 2 == 0 && u < 0.05 {
+            // A light stroke of its own.
+            row[s] = b'3' + (unit(seed, salt + 5, s) * 3.) as u8;
+        }
+    }
+    if free {
+        // Full rows breathe in other places every time.
+        for s in (1..n).filter(|s| s % 4 != 0) {
+            if row[s] != b'.' && unit(seed, salt + 8, s) < 0.14 {
+                row[s] = b'2' + (unit(seed, salt + 9, s) * 4.) as u8;
+            }
+        }
+        // Something always plays, and something is left to join when it gets busier.
+        for k in 0..12 {
+            if (0..n).filter(|s| s % 4 != 0 && (b'2'..b'6').contains(&row[*s])).count() >= 3 {
+                break;
+            }
+            let s = 2 + 2 * (unit(seed, salt + 6, k) * (n / 2 - 1) as f32) as usize;
+            if row[s] == b'.' {
+                row[s] = b'3' + (unit(seed, salt + 7, k) * 3.) as u8;
+            } else if row[s] >= b'6' && s % 4 != 0 {
+                row[s] = b'4';
+            }
+        }
+        if !row.contains(&b'9') {
+            let at = row.iter().position(|c| *c != b'.').unwrap_or(0);
+            row[at] = b'9';
+        }
+    }
+    row
+}
+// Four chords that were not written down anywhere: each one follows from the one before, as
+// chords do in this style and, now and then, as they do in music at large.
+fn turns(list: &[[u8; 4]], seed: u32, minor: bool, flat: bool) -> [u8; 4] {
+    let ways: [&[u8]; 7] = if minor {
+        [&[5, 3, 6, 2], &[4, 0], &[5, 6, 3], &[0, 4, 6, 5], &[0, 5], &[2, 6, 3, 4], &[0, 2, 5]]
+    } else {
+        [&[3, 4, 5, 1], &[4, 3], &[5, 3], &[0, 4, 1], &[0, 5, 3], &[3, 1, 4, 2], &[0, 3]]
+    };
+    let still = |t: &[u8; 4]| t.iter().all(|d| *d == t[0]);
+    let kinds = |t: &[u8; 4]| (0..4).filter(|&i| !t[..i].contains(&t[i])).count();
+    let model = choose(list, seed, 11);
+    if still(model) {
+        return *model;
+    }
+    for round in 0..8 {
+        let salt = 1100 + round * 10;
+        let mut out = [choose(list, seed, salt)[0]; 4];
+        for i in 1..4 {
+            let mut odds = [0f32; 7];
+            for t in list {
+                for j in (0..4).filter(|&j| t[j] == out[i - 1]) {
+                    odds[t[(j + 1) % 4] as usize] += if j + 1 == i { 1.6 } else { 0.8 };
+                }
+            }
+            if !flat {
+                for (k, d) in ways[out[i - 1] as usize].iter().enumerate() {
+                    odds[*d as usize] += 0.4 / (k + 1) as f32;
+                }
+            }
+            out[i] = draw(&odds, unit(seed, salt + 1, i)) as u8;
+        }
+        // Without its home chord, nobody hears which key it is.
+        if !still(&out) && (out.contains(&0) || !model.contains(&0)) && kinds(&out) >= kinds(model) {
+            return out;
+        }
+    }
+    *model
+}
 // The place of a weight picked by u from 0 to 1.
 fn draw(weights: &[f32], u: f32) -> usize {
     let mut left = u * weights.iter().sum::<f32>();
@@ -157,10 +261,10 @@ impl Setup {
     }
     // The same number is a different idea in every style.
     fn beat_seed(&self) -> u32 {
-        self.rhythm.unwrap_or(self.seed) + self.style as u32 * 10007
+        self.rhythm.unwrap_or(self.seed).wrapping_add(self.style as u32 * 10007)
     }
     fn note_seed(&self) -> u32 {
-        self.notes.unwrap_or(self.seed) + self.style as u32 * 10007
+        self.notes.unwrap_or(self.seed).wrapping_add(self.style as u32 * 10007)
     }
     // What the rhythm and the notes come from right now.
     fn numbers(&self) -> (u32, u32) {
@@ -201,7 +305,15 @@ impl Setup {
         let f = self.feel();
         let own = if minor { f.minor } else { f.major };
         let list = if !own.is_empty() { own } else if minor { l.minor } else { l.major };
-        let turns = *choose(list, seed, 11);
+        let seed = seed.wrapping_add(self.feel as u32 * 7877);
+        let home = turns(list, seed, minor, l.flat);
+        // The second round of a long idea may go somewhere else.
+        let mut away = home;
+        if !l.flat && unit(seed, 12, 0) < 0.2 + 0.5 * self.variation {
+            let other = turns(list, seed ^ 0x5bd1_e995, minor, l.flat);
+            away[2..].copy_from_slice(&other[2..]);
+        }
+        let turns = home;
         let solid = |d: usize| {
             let t = self.triad(d);
             (t[2] + 12 - t[0]) % 12 == 7
@@ -216,9 +328,7 @@ impl Setup {
             2 => vec![(turns[0], 16), (turns[if turns[1] != turns[0] { 1 } else { 2 }], 16)],
             n => (0..n)
                 .map(|b| {
-                    // The second round may end differently.
-                    let last = b == 7 && self.variation > 0.5 && unit(seed, 12, 0) < 0.6;
-                    (if last { [4, 6, 3][(unit(seed, 13, 0) * 3.) as usize] } else { turns[b % 4] }, 16)
+                    (if b < 4 { turns[b] } else { away[b % 4] }, 16)
                 })
                 .collect(),
         };
@@ -331,19 +441,17 @@ fn finish(set: &Setup, notes: &mut Vec<Note>) {
 // One bar of rhythm: the steps that play at this density.
 fn cell(set: &Setup, letter: u8, seed: u32) -> Vec<usize> {
     let cells = set.look().melody;
-    let at = (unit(seed, 21, 0) * cells.len() as f32) as usize;
-    let other = |k: usize| cells[(at + k) % cells.len()].as_bytes();
-    let first = other(0);
+    let first = grow(cells, seed, 0, true);
     // Later bars usually start like the first and end in another way, as answers do.
     let row: Vec<u8> = match letter {
         b'A' => first.to_vec(),
         c => {
-            let tail = other(1 + (unit(seed, 22, c as usize) * (cells.len() - 1) as f32) as usize);
+            let tail = grow(cells, seed, c as u32, true);
             let joined = c == b'C' || unit(seed, 23, c as usize) < 0.6;
             if joined {
                 [&first[..8], &tail[8..]].concat()
             } else {
-                tail.to_vec()
+                tail
             }
         }
     };
@@ -577,12 +685,22 @@ fn melody(set: &Setup, chords: &[Chord]) -> Vec<Note> {
         }
         lines.push((slots, line));
     }
-    let all: Vec<(usize, u8)> = lines
+    let mut all: Vec<(usize, u8)> = lines
         .iter()
         .enumerate()
         .flat_map(|(b, (slots, line))| slots.iter().zip(line).map(move |(s, c)| (b * 16 + s, *c)))
         .map(|(at, c)| (at, w.pool[c]))
         .collect();
+    // A tune that got stuck on two notes moves its light ones to the step beside them.
+    let few = all.iter().map(|n| n.1).collect::<std::collections::BTreeSet<_>>();
+    if few.len() < 3 && all.len() > 4 {
+        let end = all.len() - 1;
+        for (i, n) in all[..end].iter_mut().enumerate().filter(|(i, n)| *i > 0 && n.0 % 8 != 0) {
+            let c = w.pool.iter().position(|k| *k == n.1).unwrap_or(0);
+            let to = if unit(seed, 47, i) < 0.5 { c.saturating_sub(1) } else { c + 1 };
+            n.1 = w.pool[to.min(w.pool.len() - 1)];
+        }
+    }
     let total = set.steps();
     all.iter()
         .enumerate()
@@ -685,12 +803,12 @@ fn comping(set: &Setup, chords: &[Chord]) -> Vec<Note> {
         let last = shapes.last().cloned().unwrap_or_default();
         shapes.push(voicing(&tones, &last, set.range(), unit(seed, 73, 0)));
     }
-    let at_cell = (unit(beat, 74, 0) * l.chords.len() as f32) as usize;
+    let own = [grow(l.chords, beat, 1, true), grow(l.chords, beat, 2, true)];
     let mut hits = vec![];
     for b in 0..set.bars {
         // Every other bar may answer with a different pattern.
         let turn = b % 2 == 1 && unit(beat, 75, 0) < set.variation * 0.7;
-        let row = l.chords[(at_cell + turn as usize) % l.chords.len()].as_bytes();
+        let row = &own[turn as usize];
         for (s, &d) in row.iter().enumerate() {
             let at = b * 16 + s;
             let start = set.opens(chords, at);
@@ -720,7 +838,7 @@ fn comping(set: &Setup, chords: &[Chord]) -> Vec<Note> {
 }
 // The kick of the style as steps with the density they need.
 fn kicks(set: &Setup) -> Vec<(usize, f32)> {
-    let row = choose(set.look().kicks, set.beat_seed(), 81).as_bytes();
+    let row = grow(set.look().kicks, set.beat_seed(), 3, false);
     (0..set.steps())
         .filter_map(|at| match row[at % row.len()] {
             b'X' | b'x' => Some((at, 0.)),
@@ -738,7 +856,7 @@ fn bass(set: &Setup, chords: &[Chord], heard: &[usize]) -> Vec<Note> {
     } else {
         heard.iter().filter(|at| **at < total).map(|&at| (at, 0.)).collect()
     };
-    let row = choose(l.bass, beat, 83).as_bytes();
+    let row = grow(l.bass, beat, 4, true);
     let mut hits: Vec<(usize, f32)> = vec![];
     for at in 0..total {
         let s = at % 16;
@@ -752,7 +870,7 @@ fn bass(set: &Setup, chords: &[Chord], heard: &[usize]) -> Vec<Note> {
                 _ if s % 2 == 0 => 0.12 + 0.3 * unit(beat, 85, s),
                 _ => 0.2 + 0.35 * unit(beat, 85, s),
             }))
-            .or(own.map(|n| n + 0.5))
+            .or(own.map(|n| n + 0.55))
         } else {
             own.map(|n| if kick.is_some() { n - 0.2 } else { n })
         };
@@ -817,7 +935,7 @@ fn bass(set: &Setup, chords: &[Chord], heard: &[usize]) -> Vec<Note> {
 fn arpeggio(set: &Setup, chords: &[Chord]) -> Vec<Note> {
     let l = set.look();
     let (beat, seed) = (set.beat_seed(), set.note_seed());
-    let row = choose(l.arp, beat, 91).as_bytes();
+    let row = grow(l.arp, beat, 5, true);
     let (lo, hi) = set.range();
     let order = (unit(seed, 92, 0) * 5.) as usize;
     let wide = 4 + (unit(seed, 93, 0) * (2.5 + 2. * set.variation)) as usize;
@@ -867,27 +985,27 @@ fn drums(set: &Setup) -> Vec<Note> {
     let seed = set.beat_seed();
     let total = set.steps();
     let mut out: Vec<Note> = vec![];
-    let kick = choose(l.kicks, seed, 81);
+    let kick = grow(l.kicks, seed, 3, false);
     let last = total - 16;
     // The colors of the kit are the "notes" of a beat; its kick and its backbeat are the rhythm.
     let color = set.note_seed();
     let end = (set.bars > 1 && (set.bars > 2 || set.variation > 0.3)).then(|| choose(l.fills, color, 101));
     let ghosts = |key: u8| matches!(key, 38 | 39 | 40);
-    let kick_lane: [Lane; 1] = [(l.kick, kick)];
-    let hats = *choose(l.hats, color, 103);
-    let lanes = kick_lane
-        .iter()
-        .chain(*choose(l.backs, seed, 102))
-        .chain(hats)
-        .chain(*choose(l.extras, color, 104));
-    for (n, &(key, row)) in lanes.enumerate() {
-        let row = row.as_bytes();
+    let made = |lanes: styles::Lanes, seed: u32, salt: u32| -> Vec<(u8, Vec<u8>)> {
+        lanes.iter().enumerate().map(|(i, r)| (r.0, grow(&[r.1], seed, salt + i as u32, false))).collect()
+    };
+    let hats = made(choose(l.hats, color, 103), color, 10);
+    let (back, extra) = (made(choose(l.backs, seed, 102), seed, 20), made(choose(l.extras, color, 104), color, 30));
+    let kick_lane = [(l.kick, kick)];
+    let lanes = kick_lane.iter().chain(&back).chain(&hats).chain(&extra);
+    for (n, (key, row)) in lanes.enumerate() {
+        let key = *key;
         let hat = matches!(key, 42 | 44 | 46 | 51 | 58);
         for at in 0..total {
             let s = at % 16;
             let mut c = row[at % row.len()];
-            // Closed hats fill their own gaps when a beat gets busy.
-            if c == b'.' && key == 42 && hats.iter().all(|h| h.1.as_bytes()[at % h.1.len()] == b'.') {
+            // Hats and shakers fill their own gaps when a beat gets busy.
+            if c == b'.' && hats.first().is_some_and(|h| h.0 == key && hat) && hats.iter().all(|h| h.1[at % h.1.len()] == b'.') {
                 c = if s % 2 == 0 { b'2' } else { b'1' };
             }
             if !hat && end.is_some_and(|f| at >= last + f.from) {

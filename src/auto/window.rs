@@ -137,7 +137,9 @@ impl Studio {
         }
         let (tx, rx) = channel();
         let job = Arc::new(Job::default());
-        let (mode, wishes, inner) = (self.auto.mode, self.auto.wishes.clone(), job.clone());
+        let (mode, mut wishes, inner) = (self.auto.mode, self.auto.wishes.clone(), job.clone());
+        wishes.rate = self.a.as_ref().map_or(0, |a| a.hz);
+        wishes.plugs = if wishes.keep_plain { vec![] } else { super::outside::installed() };
         self.auto.run = Some(Run { job, rx, names: names(&p) });
         std::thread::spawn(move || {
             let work = if mode == 0 { mix } else { master };
@@ -343,7 +345,7 @@ impl Studio {
             "Finds the beat, the lead, the doubles and the ad-libs, then mixes them. Effects that \
              are already there get new settings instead of a second one."
         } else {
-            "Measures the whole mix, then adds built-in effects on the master to reach the \
+            "Measures the whole mix, then adds effects on the master to reach the \
              loudness you choose."
         });
         ui.add_space(6.);
@@ -365,6 +367,7 @@ impl Studio {
                     key_row(ui, &mut wishes.key);
                 }
                 tempo_toggle(ui, &mut wishes.keep_tempo, ac);
+                plugs_toggle(ui, &mut wishes.keep_plain, ac);
             });
         } else {
             wishes.style = wishes.style.min(STYLES.len() - 1);
@@ -374,7 +377,10 @@ impl Studio {
             }
             ui.weak(STYLES[wishes.style].hint);
             ui.add_space(6.);
-            group(ui, "", |ui| tempo_toggle(ui, &mut wishes.keep_tempo, ac));
+            group(ui, "", |ui| {
+                tempo_toggle(ui, &mut wishes.keep_tempo, ac);
+                plugs_toggle(ui, &mut wishes.keep_plain, ac);
+            });
         }
         if let Some(e) = &self.auto.error {
             ui.colored_label(PAL[7], e);
@@ -570,6 +576,12 @@ enum Act {
     Undo,
     Again,
     Skip,
+}
+// FabFilter, Valhalla, Auto-Tune and others, when they are on this computer.
+fn plugs_toggle(ui: &mut Ui, keep: &mut bool, ac: Color32) {
+    let mut on = !*keep;
+    toggle(ui, &mut on, "Use my own plug-ins before the built-in effects", ac);
+    *keep = !on;
 }
 fn tempo_toggle(ui: &mut Ui, keep: &mut bool, ac: Color32) {
     let mut on = !*keep;

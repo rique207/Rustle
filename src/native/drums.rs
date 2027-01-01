@@ -522,6 +522,22 @@ fn head(hz: f32, drop: f32, speed: f32, fall: f32, over: &[(f32, f32, f32)], muc
     }
     out
 }
+// Fuller, without the harsh edge: it bends gently, at twice the rate, so that no new tones
+// fold back from above.
+fn soften(x: &mut Buf, drive: f32) {
+    let g = 0.35 + 0.45 * (drive - 1.).max(0.);
+    let bend = |v: f32| (v * g).tanh() / g.tanh();
+    let top = loudest(x).max(1e-9);
+    let mut last = [0f32; 2];
+    for f in x.iter_mut() {
+        for (v, l) in f.iter_mut().zip(&mut last) {
+            let now = *v / top;
+            let mid = bend((now + *l) * 0.5);
+            *v = (bend(now) * 0.5 + mid * 0.5) * top;
+            *l = now;
+        }
+    }
+}
 // Adds a sound at a level that is known, whatever it was before.
 fn lay(out: &mut Buf, mut x: Buf, gain: f32, at: f32) {
     let from = (at * SR) as usize;
@@ -554,7 +570,7 @@ fn plate(lo: f32, fall: f32, lone: f32, bloom: f32, dice: &mut Dice) -> Buf {
     const TOP: f32 = 15500.;
     let long = (fall * 1.5).min(4.5);
     let mut out = silence(long);
-    let n = 9;
+    let n = 14;
     for i in 0..n {
         let hz = lo * (TOP / lo).powf((i as f32 + 0.5) / n as f32);
         let last = fall * (0.75 + 0.5 * dice.unit()) * (5000. / hz).powf(0.45).clamp(0.55, 1.5);
@@ -568,7 +584,7 @@ fn plate(lo: f32, fall: f32, lone: f32, bloom: f32, dice: &mut Dice) -> Buf {
     }
     let top = loudest(&out).max(1e-9);
     let mut ping = silence(long);
-    for _ in 0..(90. + 110. * (TOP / lo).ln()) as usize {
+    for _ in 0..(220. + 260. * (TOP / lo).ln()) as usize {
         // Plates have as many partials in every band of the same width.
         let hz = lo + (TOP - lo) * dice.unit().powf(1.35);
         let last = fall * (0.35 + 1.1 * dice.unit()) * (5000. / hz).powf(0.45).clamp(0.55, 1.6);
@@ -576,8 +592,11 @@ fn plate(lo: f32, fall: f32, lone: f32, bloom: f32, dice: &mut Dice) -> Buf {
     }
     let bell = loudest(&ping).max(1e-9);
     let mut all = silence(long);
-    add(&mut all, &out, (1. - lone) / top);
-    add(&mut all, &ping, lone / bell);
+    // Bronze rings in hundreds of tones at once. Plain noise is only the air of the stroke.
+    shape(&mut out, |t| 0.35 + 0.65 * (-t / 0.02).exp());
+    add(&mut all, &out, (1. - lone) * 0.5 / top);
+    add(&mut all, &ping, (0.6 + 0.4 * lone) / bell);
+    filter(&mut all, Pass::Low, 12500., 0.6);
     all
 }
 // Seeds that fall against a shell. Each one is a small click that the shell colors.
@@ -623,7 +642,9 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
         Kick(k) => {
             open = 0.4;
             let drop = k.drop * (0.65 + 0.35 * hard);
-            lay(&mut o, head(k.hz * vary, drop, k.speed, k.fall, &OPEN, k.skin * (0.5 + 0.5 * hard), dice), 1., 0.);
+            let mut body = head(k.hz * vary, drop, k.speed, k.fall, &OPEN, k.skin * (0.5 + 0.5 * hard), dice);
+            soften(&mut body, k.drive);
+            lay(&mut o, body, 1., 0.);
             if k.skin > 0. {
                 // The shell, and air that leaves through the front.
                 lay(&mut o, head(k.hz * 1.9 * vary, 0.5, 0.01, 0.12, &AIR, 0.6, dice), 0.22, 0.);
@@ -632,21 +653,25 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
             let (hz, g) = k.beat;
             lay(&mut o, tick(hz, 0.012, 0.9, dice), g * 1.3 * (0.2 + 0.8 * hard), 0.);
             lay(&mut o, tick(hz * 0.36, 0.02, 1.6, dice), g * 0.5 * (0.4 + 0.6 * hard), 0.0005);
-            warm(&mut o, k.drive);
+            filter(&mut o, Pass::Low, 9500., 0.7);
         }
         Snare(s) => {
             let fall = s.fall * (0.8 + 0.2 * hard);
-            lay(&mut o, head(s.hz * vary, 0.35 * hard, 0.01, fall, &OPEN, s.skin, dice), 0.75, 0.);
+            let mut body = head(s.hz * vary, 0.35 * hard, 0.01, fall, &OPEN, s.skin, dice);
+            soften(&mut body, s.drive);
+            lay(&mut o, body, 0.85, 0.);
             lay(&mut o, head(s.hz * 1.47 * vary, 0.2, 0.008, fall * 0.55, &AIR, s.skin * 0.7, dice), 0.35, 0.);
             // The wires start when the lower head moves, and go on after the drum.
-            let mut w = burst(0.0012, s.long * 0.45, s.long * 1.25, 0.4, s.lo, s.hi * (0.65 + 0.35 * hard), dice);
+            let mut w = burst(0.0006, s.long * 0.5, s.long * 1.1, 0.22, s.lo, s.hi * (0.65 + 0.35 * hard), dice);
             let mut edge = w.clone();
-            filter(&mut edge, Pass::Band, 4800., 1.1);
-            add(&mut w, &edge, 0.6);
-            lay(&mut o, w, s.wires * (0.75 + 0.25 * hard), 0.0012);
+            // Wires are brightest as they are struck, and darken while they settle.
+            filter(&mut edge, Pass::High, 5200., 0.7);
+            shape(&mut edge, |t| (-t / 0.03).exp());
+            filter(&mut w, Pass::Low, 8600., 0.6);
+            add(&mut w, &edge, 0.7);
+            lay(&mut o, w, s.wires * 1.25 * (0.7 + 0.3 * hard), 0.0008);
             lay(&mut o, tick(5200., 0.006, 0.6, dice), s.crack * 0.7 * hard, 0.);
             lay(&mut o, tick(1700., 0.011, 1.1, dice), s.crack * 0.4 * (0.3 + 0.7 * hard), 0.);
-            warm(&mut o, s.drive);
         }
         Clap(hz, fall, people) => {
             for p in 0..people.max(1) {
@@ -659,7 +684,7 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
                     filter(&mut c, Pass::Band, own, 1.1);
                     let mut air = c.clone();
                     filter(&mut air, Pass::High, 2600., 0.7);
-                    add(&mut c, &air, 1.2);
+                    add(&mut c, &air, 0.6);
                     let g = sides(pan);
                     c.iter_mut().for_each(|f| *f = [f[0] * g[0], f[1] * g[1]]);
                     lay(&mut o, c, [0.55, 0.7, 0.85, 1.][k] / (people.max(1) as f32).sqrt(), at);
@@ -727,7 +752,6 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
             lay(&mut o, head(hz * 1.12 * vary, 0.2, 0.03, fall * 0.4, &OPEN, 0.5, dice), 0.3, 0.);
             lay(&mut o, tick(1100. + 2200. * stick, 0.012, 0.9, dice), stick * (0.25 + 0.6 * hard), 0.);
             lay(&mut o, burst(0.002, 0.03, 0.12, 0.3, 150., 1600., dice), 0.1 + 0.1 * stick, 0.);
-            warm(&mut o, 1.2);
         }
         Hand(hz, fall, slap) => {
             let f = hz * vary;
@@ -869,16 +893,15 @@ pub fn strike(kit: &Kit, pad: usize, vel: f32, turn: u8) -> Buf {
     o.iter_mut().for_each(|f| *f = f.map(|v| v / top));
     if kit.room.2 > 0. {
         let (time, size, mix) = kit.room;
+        // Close microphones: the room is there, and it does not drag behind the stroke.
+        let (time, mix) = (time * 0.6, mix * 0.5);
         room(&mut o, time, size, mix * open);
     }
     if kit.push > 1. {
-        warm(&mut o, kit.push * 0.8);
+        soften(&mut o, 1. + (kit.push - 1.) * 0.5);
     }
     if kit.dust > 0. {
-        // An old sampler: less top and a little grain.
-        for f in &mut o {
-            *f = f.map(|x| (x * 300.).round() / 300.);
-        }
+        // Old tape: a round top and no grain.
         filter(&mut o, Pass::Low, kit.dust, 0.65);
         filter(&mut o, Pass::Low, kit.dust * 1.5, 0.7);
     }

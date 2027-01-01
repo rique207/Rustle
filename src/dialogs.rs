@@ -384,6 +384,10 @@ impl Studio {
         self.auto_window(ctx);
         self.updates_window(ctx);
         self.ideas_window(ctx);
+        // A hand over the sounds of the browser, and the sign for moving once one is carried.
+        if crate::moves::dragged::<std::path::PathBuf>(ctx).is_some() && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        }
     }
     fn settings_window(&mut self, ctx: &Context) {
         let ac = self.accent();

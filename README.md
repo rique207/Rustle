@@ -21,7 +21,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 **Write**
 - Click beats in the Channel Rack, or drop your own samples on it.
 - Play and draw notes in the Piano Roll, with chords, quantize, strum, arpeggio, chop and more.
-- Ask Ideas for melodies, chords, bass and drums in many styles. It runs on your computer, without internet.
+- Ask Ideas for melodies, chords, bass and drums in 47 styles, from funk, samba and piseiro to Afrobeats, trap, house and jazz. Each idea is worked out at that moment, not picked from a list. It runs on your computer, without internet.
 
 **Arrange**
 - Build the song in the Playlist with patterns, audio and automation clips.
@@ -30,7 +30,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 
 **Mix and finish**
 - Mix with sends, sidechain, track folders and track presets.
-- Let Auto Mix balance the tracks and Auto Master set the final loudness. You can compare before and after, and undo it all at once.
+- Let Auto Mix balance the tracks and Auto Master set the final loudness. They use your own plug-ins first when they know them, such as FabFilter, Valhalla and Auto-Tune, and the built-in effects for the rest. You can compare before and after, and undo it all at once.
 - Export to WAV, MP3, FLAC, OGG and more. Formats other than WAV use FFmpeg.
 
 **Make it yours**
@@ -55,7 +55,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 ## Installing and updating
 
 1. Download the installer above and run it. You need 64-bit Windows.
-2. The installer has no Windows certificate, so Windows may show a warning the first time.
+2. The installer has no Windows certificate, so Windows may show a warning the first time. See the [code signing policy](CODE_SIGNING.md), which also covers privacy.
 3. New versions appear under **Updates** inside Rustle. Each one is checked against a signature, and nothing is installed until you click.
 
 Back up important projects before you update. A project that uses newer effects needs that version of Rustle, or a later one, to sound the same.

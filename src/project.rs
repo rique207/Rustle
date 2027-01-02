@@ -1025,17 +1025,36 @@ impl Project {
         Ok(())
     }
     pub fn offline(&self, hz: u32) -> Result<Project> {
+        self.offline_told(hz, false, &|_| Ok(()))
+    }
+    // `told` hears how much is ready, and may end it. With `lend` the plug-ins of the tracks
+    // are the ones that run already. Nobody else may play them meanwhile.
+    pub fn offline_told(&self, hz: u32, lend: bool, told: &dyn Fn(f32) -> Result<()>) -> Result<Project> {
+        use crate::host::Insert;
         let mut p = self.clone();
-        for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
+        let mut slots = vec![];
+        let tracks = p.tracks.len();
+        let start = |instrument: bool, slot: &mut Insert| -> Result<()> {
+            let mut new = Insert::load_role(&slot.path, hz, &slot.data, instrument)?;
+            new.curves = std::mem::take(&mut slot.curves);
+            new.baseline.extend(std::mem::take(&mut slot.baseline));
+            if !instrument {
+                new.wet = slot.wet;
+            }
+            *slot = new;
+            Ok(())
+        };
+        for (k, t) in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)).enumerate() {
+            let lend = lend && k < tracks;
             if let Some(slot) = &mut t.instrument {
                 if !slot.loaded() {
                     return Err(format!("Missing instrument: {}", slot.name));
                 }
-                let curves = std::mem::take(&mut slot.curves);
-                let baseline = std::mem::take(&mut slot.baseline);
-                *slot = crate::host::Insert::load_role(&slot.path, hz, &slot.data, true)?;
-                slot.curves = curves;
-                slot.baseline.extend(baseline);
+                if slot.native().is_some() {
+                    start(true, slot)?;
+                } else if lend {
+                    slot.beside();
+                }
                 if slot.native() == Some(crate::native::Kind::Vault) {
                     // The song must not start before the samples are there.
                     let samples = crate::native::vault::fetch(&slot.data);
@@ -1051,6 +1070,9 @@ impl Project {
                     }
                     slot.samples = Some(samples);
                 }
+                if slot.native().is_none() && !lend {
+                    slots.push((true, slot));
+                }
             }
             if t.bypass || t.mute {
                 continue;
@@ -1063,14 +1085,19 @@ impl Project {
                     // Built-in effects keep their settings and start clean in the new engine.
                     continue;
                 }
-                let baseline = slot.baseline.clone();
-                let curves = slot.curves.clone();
-                let wet = slot.wet;
-                *slot = crate::host::Insert::load(&slot.path, hz, &slot.data)?;
-                slot.wet = wet;
-                slot.curves = curves;
-                slot.baseline.extend(baseline);
+                if lend {
+                    slot.beside();
+                } else {
+                    slots.push((false, slot));
+                }
             }
+        }
+        let trouble = std::cell::Cell::new(None);
+        let failed = crate::host::start_many(slots, &start, &|k, n, _| {
+            told(k as f32 / n as f32).map_err(|e| trouble.set(Some(e))).is_ok()
+        });
+        if let Some(e) = trouble.take().or_else(|| failed.into_iter().next().map(|f| format!("{}: {}", f.0, f.1))) {
+            return Err(e);
         }
         Ok(p)
     }

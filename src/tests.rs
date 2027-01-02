@@ -927,6 +927,64 @@ fn precision_and_session() {
     assert_eq!(c.envelope(4.), 1.);
 }
 
+fn of(name: &str, or: usize) -> usize {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+// RUSTLE_TEST_SONG with the first RUSTLE_TEST_CAP of its plug-ins.
+pub fn some_of_a_song() -> Project {
+    let t = std::time::Instant::now();
+    let mut p = Project::load(std::env::var("RUSTLE_TEST_SONG").unwrap().as_ref()).unwrap();
+    println!("read in {:?}", t.elapsed());
+    let mut n = 0;
+    for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
+        for s in t.instrument.iter_mut().chain(&mut t.inserts).filter(|s| !s.path.as_os_str().is_empty() && s.native().is_none()) {
+            n += 1;
+            if n > of("RUSTLE_TEST_CAP", 30) {
+                *s = Default::default();
+            }
+        }
+    }
+    println!("{n} plug-ins");
+    p
+}
+// A copy of a real song: how long it takes to open, and whether it plays in time right away.
+#[test]
+#[ignore = "Needs a song and its plug-ins"]
+fn a_big_song_opens_and_plays() {
+    use std::time::{Duration, Instant};
+    let mut p = some_of_a_song();
+    let t = Instant::now();
+    let failed = super::revive(&mut p, 48000, &|_| ());
+    println!("plug-ins, started in {:?}, failed {failed:?}", t.elapsed());
+    std::thread::sleep(Duration::from_secs(of("RUSTLE_TEST_WAIT", 0) as u64));
+    let t = Instant::now();
+    let mut e = crate::engine::Engine::new(&p, 48000).live();
+    println!("engine in {:?}", t.elapsed());
+    crate::pool::hurry();
+    for round in 0..2 {
+        let (start, at) = (Instant::now(), of("RUSTLE_TEST_AT", 0) as u64 * 48000);
+        let block = Duration::from_secs_f64(crate::host::N as f64 / 48000.);
+        let mut took = vec![];
+        let mut late = Duration::ZERO;
+        for k in 0..of("RUSTLE_TEST_SECONDS", 8) as u32 * 188 {
+            let due = block * k;
+            while start.elapsed() < due {
+                std::thread::sleep(Duration::from_micros(300));
+            }
+            let t = Instant::now();
+            for f in 0..crate::host::N as u64 {
+                std::hint::black_box(e.frame(at + k as u64 * crate::host::N as u64 + f, false));
+            }
+            took.push(t.elapsed().as_secs_f32() * 1000.);
+            late = late.max(start.elapsed().saturating_sub(due + block));
+        }
+        let first = took.iter().take(188).fold(0f32, |a, b| a.max(*b));
+        let over = took.iter().filter(|t| **t > 5.33).count();
+        let mut s = took.clone();
+        s.sort_by(f32::total_cmp);
+        println!("round {round}: middle {:.2} ms, 99% {:.2}, longest {:.1}, longest of the first second {first:.1}, over {over} of {}, behind up to {late:?}", s[s.len() / 2], s[s.len() * 99 / 100], s[s.len() - 1], s.len());
+    }
+}
 #[test]
 #[ignore]
 fn automatic_recall() {

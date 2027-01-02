@@ -133,7 +133,7 @@ fn write_mix(
     if !matches!(bits, 16 | 24 | 32) || !(8000..=384000).contains(&hz) {
         return Err("Unsupported WAV depth or sample rate".into());
     }
-    let mut e = Engine::new(&p.offline(hz)?, hz);
+    let mut e = Engine::new(&p.offline_told(hz, false, &|_| progress(0.))?, hz);
     let (begin, len) = bounds(e.len, hz, p.bpm, tail, zone)?;
     validate_size(len, bits, mono)?;
     let offset = e.latency as u64 + begin;

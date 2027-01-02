@@ -76,6 +76,7 @@ struct Report {
 }
 struct Run {
     job: Arc<Job>,
+    lend: bool,
     rx: Receiver<Result<Outcome>>,
     names: Vec<String>,
 }
@@ -91,6 +92,8 @@ pub struct Auto {
     run: Option<Run>,
     report: Option<Report>,
     error: Option<String>,
+    // What plays as soon as the plug-ins are free again.
+    later: Option<(f32, f32)>,
     // The loop and the playhead before the window started the song, and the loop it set.
     zone: Option<(Option<(f32, f32)>, f32, (f32, f32), f32)>,
 }
@@ -134,18 +137,35 @@ impl Studio {
                 r.sides[0].put(&mut p);
             }
         }
-        if let Some(part) = part(&p, LISTEN).filter(|_| !self.auto.silent) {
+        // Starting all plug-ins of a big song a second time takes long and a lot of memory. The
+        // master only has to hear the tracks once, so it borrows the ones that run, and the
+        // song plays after that.
+        let rate = self.a.as_ref().map_or(0, |a| a.hz);
+        let lend = self.auto.mode == 1
+            && matches!(rate, 44100 | 48000)
+            && p.tracks.iter().flat_map(|t| t.instrument.iter().chain(&t.inserts)).any(|s| s.live.is_some());
+        let part = part(&p, LISTEN).filter(|_| !self.auto.silent);
+        self.auto.later = None;
+        if lend {
+            if self.playing() {
+                self.stop();
+            }
+            self.tell_plugins(true);
+            self.auto.later = part;
+        } else if let Some(part) = part {
             self.auto_play(part);
         }
         let (tx, rx) = channel();
         let job = Arc::new(Job::default());
         let (mode, mut wishes, inner) = (self.auto.mode, self.auto.wishes.clone(), job.clone());
-        wishes.rate = self.a.as_ref().map_or(0, |a| a.hz);
+        wishes.rate = rate;
+        wishes.lend = lend;
         wishes.plugs = if wishes.keep_plain { vec![] } else { super::outside::installed() };
-        self.auto.run = Some(Run { job, rx, names: names(&p) });
+        self.auto.run = Some(Run { job, rx, names: names(&p), lend });
         std::thread::spawn(move || {
             let work = if mode == 0 { mix } else { master };
-            let _ = tx.send(work(&p, &wishes, 48000, LISTEN, &inner));
+            let hz = if wishes.lend { wishes.rate } else { 48000 };
+            let _ = tx.send(work(&p, &wishes, hz, LISTEN, &inner));
         });
     }
     // For those who ask without the window. The result comes from `auto_result`.
@@ -204,11 +224,23 @@ impl Studio {
         self.seek(part.0);
         self.play();
     }
+    // Auto Master plays the plug-ins of the song right now, so nobody else can.
+    pub fn lent(&self) -> bool {
+        self.auto.run.as_ref().is_some_and(|r| r.lend && !r.job.heard.load(Relaxed))
+    }
     fn auto_poll(&mut self, ctx: &Context) {
         let Some(run) = &self.auto.run else {
             return;
         };
         ctx.request_repaint_after(Duration::from_millis(50));
+        if run.lend && run.job.heard.load(Relaxed) && !run.job.stop.load(Relaxed) {
+            if let Some(part) = self.auto.later.take() {
+                self.auto_play(part);
+            }
+        }
+        let Some(run) = &self.auto.run else {
+            return;
+        };
         // Never in the middle of a drag or a take.
         if self.changed
             || self.history
@@ -223,6 +255,9 @@ impl Studio {
             Err(_) => Err("The analysis stopped because of a problem in an effect.".into()),
         };
         let same = run.names == names(&self.p);
+        if run.lend && !self.playing() {
+            self.tell_plugins(false);
+        }
         self.auto.run = None;
         match result {
             Ok(_) if !same => {

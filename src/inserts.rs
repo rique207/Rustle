@@ -27,6 +27,8 @@ pub struct Rack {
     )>,
     pub editing: Option<(usize, usize)>,
     pub window: Option<host::Editor>,
+    // A window that is being opened, and whose.
+    pub coming: Option<(std::sync::Arc<host::Live>, Receiver<project::Result<host::Editor>>)>,
     // Plug-ins whose window was open since their settings were last read.
     pub opened: Vec<std::sync::Arc<host::Live>>,
     pub rename: bool,
@@ -905,6 +907,36 @@ impl Studio {
             self.automate_param(i, j, crate::automation::MIX, "Mix", wet);
         }
     }
+    // Takes the window of a plug-in that is ready by now.
+    pub fn tend_editor(&mut self, ctx: &Context) {
+        if let Some((live, rx)) = self.fx.coming.take() {
+            match rx.try_recv() {
+                Ok(Ok(w)) => {
+                    self.fx.window = Some(w);
+                    self.fx.opened.push(live);
+                    self.status = String::new();
+                    self.dirty = true
+                }
+                Ok(Err(e)) => {
+                    let gone = live.control.lock().map_or(true, |p| p.isolation_pid().is_none());
+                    self.notice = Some(if gone {
+                        "The plugin closed while opening its window. It restarts with its last saved settings.".into()
+                    } else {
+                        err(e)
+                    });
+                }
+                Err(TryRecvError::Empty) => {
+                    self.fx.coming = Some((live, rx));
+                    ctx.request_repaint_after(Duration::from_millis(32));
+                }
+                Err(_) => {}
+            }
+        }
+        if let Some(editor) = &mut self.fx.window {
+            editor.poll();
+            ctx.request_repaint_after(Duration::from_millis(32));
+        }
+    }
     pub fn fx_dialogs(&mut self, ctx: &Context) {
         self.collect_insert();
         self.collect_preset();
@@ -1162,7 +1194,7 @@ impl Studio {
                     self.fx.editing = None;
                     return;
                 }
-                self.fx.window = None;
+                let old = self.fx.window.take();
                 let Some(slot) = self.p.channel_mut(i).and_then(|t| t.slot_mut(j)) else {
                     self.fx.editing = None;
                     return;
@@ -1173,22 +1205,19 @@ impl Studio {
                     self.load_for(i, path, Some(j));
                     return;
                 }
-                match host::Editor::open(live.clone()) {
-                    Ok(w) => {
-                        self.fx.editing = None;
-                        self.fx.window = Some(w);
-                        self.fx.opened.push(live.clone());
-                        self.dirty = true
-                    }
-                    Err(_) if live.control.lock().map_or(true, |p| p.isolation_pid().is_none()) => {
-                        self.fx.editing = None;
-                        self.notice = Some(
-                            "The plugin closed while opening its window. It restarts with its last saved settings."
-                                .into(),
-                        );
-                    }
-                    Err(e) => self.notice = Some(err(e)),
+                self.fx.editing = None;
+                if self.fx.coming.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &live)) {
+                    return;
                 }
+                // Some plug-ins need seconds to draw themselves. The program goes on meanwhile.
+                let (tx, rx) = channel();
+                let (owner, one) = (host::active_window(), live.clone());
+                std::thread::spawn(move || {
+                    drop(old);
+                    let _ = tx.send(host::Editor::open_over(one, owner));
+                });
+                self.fx.coming = Some((live.clone(), rx));
+                self.status = "Opening VST3 in a separate process…".into();
             }
             if !open {
                 self.fx.editing = None;

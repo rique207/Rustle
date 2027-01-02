@@ -195,6 +195,8 @@ fn a_preset_carries_the_sound_and_not_the_song() {
     let mut b = Track::new(Sound::Keys, 1);
     b.name = "Lead".into();
     b.patterns[0].push(Note::new(4., 70));
+    // The old effects go when the preset comes.
+    b.inserts = vec![native::Kind::Reverb.insert(), native::Kind::Delay.insert()];
     s.p.tracks = vec![a, b];
     // Saving twice over the same file leaves nothing else behind.
     for _ in 0..2 {

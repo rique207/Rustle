@@ -318,10 +318,11 @@ Stereo separation • Left widens, right sums to mono	Separação estéreo • E
 Volume  ·  Double-click for 0 dB  ·  Right-click to automate	Volume  ·  Duplo clique para 0 dB  ·  Botão direito para automatizar
 Master effects  ·  Right-click for Auto Mix and Auto Master	Efeitos do master  ·  Botão direito para Auto Mix e Auto Master
 Drag to move, or onto another track to put it inside  ·  Double-click to rename	Arraste para mover, ou sobre outra faixa para pôr dentro  ·  Duplo clique para renomear
-Toggle channel effects  ·  Drag onto another channel to copy them all, with Alt to move them	Liga e desliga os efeitos do canal  ·  Arraste para outro canal para copiar todos, com Alt para mover
+Toggle channel effects  ·  Drag onto another channel to put them there instead of its own (Alt moves them)	Liga e desliga os efeitos do canal  ·  Arraste para outro canal para colocar todos no lugar dos dele (com Alt, move)
 Effects moved	Efeitos movidos
 Effect moved	Efeito movido
 Effect copied	Efeito copiado
+Auto Master is listening to the song. It plays in a moment	O Auto Master está ouvindo a música. Ela toca em um instante
 Effects copied	Efeitos copiados
 Send {}% • Drag to adjust, click to disconnect	Envio {}% • Arraste para ajustar, clique para desconectar
 Main output • right-click to route	Saída principal • botão direito para rotear

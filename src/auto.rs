@@ -113,8 +113,12 @@ impl Role {
 #[derive(Default)]
 pub struct Job {
     done: AtomicU32,
+    // Where the work itself begins.
+    base: AtomicU32,
     stop: AtomicBool,
     step: Mutex<String>,
+    // The plug-ins of the song are played by the one who listens, until this is set.
+    heard: AtomicBool,
 }
 const STOPPED: &str = "Stopped";
 impl Job {
@@ -122,8 +126,14 @@ impl Job {
         if self.stop.load(Relaxed) {
             return Err(STOPPED.into());
         }
-        self.done.store(u.clamp(0., 1.).to_bits(), Relaxed);
+        let base = f32::from_bits(self.base.load(Relaxed));
+        self.done.store((base + (1. - base) * u.clamp(0., 1.)).to_bits(), Relaxed);
         Ok(())
+    }
+    // Starting the plug-ins of a big song is a good part of the way.
+    fn loaded(&self, u: f32) -> Result<()> {
+        self.base.store((0.4 * u).to_bits(), Relaxed);
+        self.at(0.)
     }
     fn say(&self, text: impl Into<String>) {
         if let Ok(mut step) = self.step.lock() {
@@ -466,7 +476,7 @@ pub fn inspect(p: &Project, span: Option<(f32, f32)>, every: bool) -> Result<ser
     let mut work = p.clone();
     // Solo belongs to what is heard here.
     let solo: Vec<bool> = work.tracks.iter().map(|t| t.solo).collect();
-    work = offline(&work, 48000)?;
+    work = offline_for(&work, 48000, false, &|_| Ok(()))?;
     for (t, on) in work.tracks.iter_mut().zip(solo) {
         t.solo = on;
     }
@@ -642,6 +652,8 @@ struct Wishes {
     style: usize,
     // Effects of other makers on this computer, when they come before the built-in ones.
     plugs: Vec<std::path::PathBuf>,
+    // Play the tracks through the plug-ins that run already.
+    lend: bool,
     keep_plain: bool,
     // The rate of the song outside of this run. Zero is the same.
     rate: u32,
@@ -683,7 +695,11 @@ fn units(p: &Project) -> Vec<Unit> {
     out
 }
 // Copy for the background: no solo, no master effects and no link to the open editors.
+#[cfg(test)]
 fn offline(p: &Project, hz: u32) -> Result<Project> {
+    offline_for(p, hz, false, &|_| Ok(()))
+}
+fn offline_for(p: &Project, hz: u32, lend: bool, told: &dyn Fn(f32) -> Result<()>) -> Result<Project> {
     let mut p = p.clone();
     for t in p.tracks.iter_mut().chain([&mut p.bus]) {
         t.solo = false;
@@ -691,7 +707,7 @@ fn offline(p: &Project, hz: u32) -> Result<Project> {
             s.scope = Default::default();
         }
     }
-    p.offline(hz)
+    p.offline_told(hz, lend, told)
 }
 
 struct Plan {
@@ -1272,7 +1288,7 @@ fn mix(p: &Project, wishes: &Wishes, hz: u32, seconds: f32, job: &Job) -> Result
     job.at(0.)?;
     let mut work = song.clone();
     let off = outside::wake(&mut work);
-    let mut work = offline(&work, hz)?;
+    let mut work = offline_for(&work, hz, false, &|u| job.loaded(u))?;
     for (i, k) in off {
         if let Some(t) = work.tracks.get_mut(i) {
             t.inserts[k].enabled = false;
@@ -1637,7 +1653,7 @@ fn master(
     job.at(0.)?;
     let mut work = song.clone();
     let off = outside::wake(&mut work);
-    let mut work = offline(&work, hz)?;
+    let mut work = offline_for(&work, hz, wishes.lend, &|u| job.loaded(u))?;
     for (i, k) in off {
         let t = if i < work.tracks.len() { &mut work.tracks[i] } else { &mut work.bus };
         t.inserts[k].enabled = false;
@@ -1666,6 +1682,7 @@ fn master(
         Arc::new(frames.into())
     };
     work.bus.bypass = bypass;
+    job.heard.store(true, Relaxed);
     let runs = std::cell::Cell::new(0);
     // What gets new settings further down is heard without its old ones until then.
     let mut rest = work.clone();
@@ -2467,6 +2484,19 @@ mod checks {
     }
 
     // With everything that is installed here. RUSTLE_TEST_PLUGS names the list.
+    // RUSTLE_TEST_SONG is a copy of a song with its plug-ins.
+    #[test]
+    #[ignore = "Needs a song and its plug-ins"]
+    fn the_master_of_a_big_song_borrows() {
+        use std::time::Instant;
+        let mut p = crate::tests::some_of_a_song();
+        crate::revive(&mut p, 48000, &|_| ());
+        for lend in [true, false] {
+            let (t, job) = (Instant::now(), Job::default());
+            let out = master(&p, &Wishes { lend, keep_tempo: true, keep_plain: true, ..Default::default() }, 48000, 20., &job).unwrap();
+            println!("lend {lend}: {:?}, before {:?}, after {:?}", t.elapsed(), out.before, out.after);
+        }
+    }
     #[test]
     #[ignore]
     fn own_plugins_come_first() {

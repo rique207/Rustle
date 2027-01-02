@@ -148,6 +148,37 @@ impl Live {
             turns,
         })
     }
+    // Starting touches a lot of memory that is never looked at again. Windows gets that back at
+    // once, and a few blocks bring in what playing needs. Given back later, the first play had to
+    // wait for the memory of all plug-ins at the same time.
+    pub fn warm_up(&self, hz: u32) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+            fn SetProcessWorkingSetSize(process: isize, least: usize, most: usize) -> i32;
+            fn CloseHandle(h: isize) -> i32;
+        }
+        const SET_QUOTA: u32 = 0x100;
+        let Some(pid) = self.control.lock().ok().and_then(|c| c.isolation_pid()) else { return };
+        unsafe {
+            let h = OpenProcess(SET_QUOTA, 0, pid);
+            if h != 0 {
+                SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                CloseHandle(h);
+            }
+        }
+        let Ok(mut audio) = self.audio.lock() else { return };
+        let mut block = AudioBuffers::new(2, 2, N, hz as f64);
+        for k in 0..40 {
+            for (i, v) in block.inputs.iter_mut().flat_map(|c| c.iter_mut().enumerate()) {
+                // Far too soft to hear, and silence at the end.
+                *v = if k < 20 { ((i * 7919 + k * 31) % 97) as f32 * 1e-8 } else { 0. };
+            }
+            if audio.process_audio(&mut block).is_err() {
+                break;
+            }
+        }
+    }
     // Gives the plug-in the block that it needs to take over its knobs, before its state
     // is read. A running engine does that by itself. Nobody may hold 'control' here.
     pub fn settle(&self) -> Result<()> {

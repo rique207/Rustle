@@ -319,12 +319,23 @@ impl Studio {
         self.changed = true;
         self.status = failed.unwrap_or_else(|| "Effect copied".into());
     }
-    // All effects of a channel go behind those of another one: copies, or the effects themselves.
+    // All effects of a channel take the place of those of another one: copies, or the effects
+    // themselves.
     pub fn send_chain(&mut self, i: usize, dest: usize, whole: bool) {
         if i == dest || self.p.channel(dest).is_none() || self.p.channel(i).is_none() {
             return;
         }
         let real = |x: &host::Insert| !x.path.as_os_str().is_empty();
+        if !self.p.channel(i).is_some_and(|t| t.inserts.iter().any(real)) {
+            return;
+        }
+        let old = std::mem::take(&mut self.p.channel_mut(dest).unwrap().inserts);
+        if self.fx.window.as_ref().is_some_and(|w| old.iter().filter_map(|x| x.live.as_ref()).any(|l| std::sync::Arc::ptr_eq(l, &w.0))) {
+            self.fx.window = None;
+        }
+        self.fx.panels.open.retain(|k| k.0 != dest || k.1 == crate::panels::SYNTH);
+        self.nav.auto = self.nav.auto.filter(|k| k.0 != dest || k.1 == crate::panels::SYNTH);
+        self.fx.editing = None;
         if whole {
             let n = self.p.channel(i).map_or(0, |t| t.inserts.len());
             for j in 0..n {
@@ -348,11 +359,7 @@ impl Studio {
         }
         let mut all: Vec<_> = self.p.channel(i).map_or(vec![], |t| t.inserts.iter().filter(|x| real(x)).cloned().collect());
         all.iter_mut().for_each(host::Insert::part);
-        let list = &mut self.p.channel_mut(dest).unwrap().inserts;
-        while list.last().is_some_and(|x| !real(x)) {
-            list.pop();
-        }
-        list.extend(all);
+        self.p.channel_mut(dest).unwrap().inserts = all;
         self.fx.wake = true;
         self.changed = true;
         self.status = "Effects copied".into();
@@ -403,15 +410,16 @@ mod tests {
         s.p.tracks[0].inserts = vec![fx, host::Insert::default(), Kind::Delay.insert()];
         s.p.tracks[1].inserts = vec![Kind::Compressor.insert(), host::Insert::default()];
         let names = |s: &Studio, i: usize| s.p.channel(i).unwrap().inserts.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
-        let [c, r, d] = [Kind::Compressor, Kind::Reverb, Kind::Delay].map(|k| k.insert().name);
+        let [r, d] = [Kind::Reverb, Kind::Delay].map(|k| k.insert().name);
         s.send_chain(0, 1, false);
-        assert_eq!(names(&s, 1), [c.clone(), r.clone(), d.clone()]);
-        assert_eq!((names(&s, 0).len(), s.p.tracks[1].inserts[1].wet, s.changed), (3, 0.3, true));
+        // Nothing of the old ones is left.
+        assert_eq!(names(&s, 1), [r.clone(), d.clone()]);
+        assert_eq!((names(&s, 0).len(), s.p.tracks[1].inserts[0].wet, s.changed), (3, 0.3, true));
         // The copies have pictures of their own.
-        assert!(!std::sync::Arc::ptr_eq(&s.p.tracks[0].inserts[0].scope, &s.p.tracks[1].inserts[1].scope));
+        assert!(!std::sync::Arc::ptr_eq(&s.p.tracks[0].inserts[0].scope, &s.p.tracks[1].inserts[0].scope));
         s.send_chain(1, usize::MAX, true);
         let bus = names(&s, usize::MAX);
-        assert!(s.p.tracks[1].inserts.is_empty() && bus[bus.len() - 3..] == [c, r, d]);
+        assert!(s.p.tracks[1].inserts.is_empty() && bus == [r, d]);
         s.send_chain(0, 0, false);
         assert_eq!(names(&s, 0).len(), 3);
     }

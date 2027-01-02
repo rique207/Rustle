@@ -150,52 +150,31 @@ impl Prefs {
 pub const PLUGINS: &str = r"C:\Program Files\Common Files\VST3";
 // Starts the plug-ins of a file that was just read. Returns the names of those that failed.
 fn revive(p: &mut Project, hz: u32, note: &dyn Fn(String)) -> Vec<String> {
-    let mut failed = vec![];
-    let total = p
-        .tracks
-        .iter()
-        .chain(std::iter::once(&p.bus))
-        .flat_map(|t| t.instrument.iter().chain(&t.inserts))
-        .filter(|s| !s.path.as_os_str().is_empty())
-        .count();
-    let mut current = 0;
-    for (instrument, slot) in p
-        .tracks
-        .iter_mut()
-        .chain(std::iter::once(&mut p.bus))
-        .flat_map(|t| {
-            t.instrument
-                .iter_mut()
-                .map(|s| (true, s))
-                .chain(t.inserts.iter_mut().map(|s| (false, s)))
-        })
-    {
-        if slot.path.as_os_str().is_empty() {
-            continue;
-        }
-        if let Some(kind) = slot.native() {
-            slot.scope = kind.insert().scope;
-            continue;
-        }
-        current += 1;
-        note(format!("{current}/{total}   ·   {}", slot.name));
-        let Some(path) = catalog::here(&slot.path, true) else {
-            failed.push(slot.name.clone());
-            continue;
-        };
-        // Some plug-ins fail the first time after they were installed, while they set up.
-        let load = || host::Insert::load_role(&path, hz, &slot.data, instrument);
-        match load().or_else(|_| load()) {
-            Ok(mut loaded) => {
-                loaded.enabled = slot.enabled;
-                loaded.wet = slot.wet;
-                loaded.curves = std::mem::take(&mut slot.curves);
-                *slot = loaded;
+    let mut slots = vec![];
+    for t in p.tracks.iter_mut().chain(std::iter::once(&mut p.bus)) {
+        let all = t.instrument.iter_mut().map(|s| (true, s)).chain(t.inserts.iter_mut().map(|s| (false, s)));
+        for (instrument, slot) in all.filter(|s| !s.1.path.as_os_str().is_empty()) {
+            if let Some(kind) = slot.native() {
+                slot.scope = kind.insert().scope;
+            } else {
+                slots.push((instrument, slot));
             }
-            Err(_) => failed.push(slot.name.clone()),
         }
     }
-    failed
+    let start = |instrument: bool, slot: &mut host::Insert| {
+        let path = catalog::here(&slot.path, true).ok_or("Not on this computer")?;
+        let mut loaded = host::Insert::load_role(&path, hz, &slot.data, instrument)?;
+        loaded.enabled = slot.enabled;
+        loaded.wet = slot.wet;
+        loaded.curves = std::mem::take(&mut slot.curves);
+        *slot = loaded;
+        Ok(())
+    };
+    let told = |k: usize, total: usize, name: &str| {
+        note(format!("{k}/{total}   ·   {name}"));
+        true
+    };
+    host::start_many(slots, &start, &told).into_iter().map(|f| f.0).collect()
 }
 struct Studio {
     // The command whose new shortcut is about to be typed.
@@ -671,6 +650,10 @@ impl Studio {
                 self.stop();
                 return;
             }
+            if self.lent() {
+                self.status = "Auto Master is listening to the song. It plays in a moment".into();
+                return;
+            }
             // A sound from the browser that still plays would be heard twice, slightly apart.
             a.hear(None);
             let pending = state.seek.load(Relaxed);
@@ -769,7 +752,7 @@ impl Studio {
             self.stop();
             return;
         }
-        if self.measures_delay() {
+        if self.measures_delay() || self.lent() {
             return;
         }
         if self.a.is_none() {

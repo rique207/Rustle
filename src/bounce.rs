@@ -38,7 +38,20 @@ fn render(
     p.bus = Project::demo().bus;
     p.bus.bypass = true;
     p.master = 1. / ROOM;
-    let mut e = Engine::new(&p.offline(hz)?, hz);
+    // Plug-ins that no clip goes through stay out, because each one takes time to start.
+    let mut used: Vec<bool> = p.tracks.iter().map(|t| t.clips.iter().any(|c| !c.muted)).collect();
+    while let Some(next) = (0..used.len())
+        .filter(|&i| used[i])
+        .flat_map(|i| p.tracks[i].routing.edges().map(|e| e.0))
+        .find(|&i| used.get(i) == Some(&false))
+    {
+        used[next] = true;
+    }
+    for (t, _) in p.tracks.iter_mut().zip(used).filter(|u| !u.1) {
+        t.inserts.clear();
+        t.instrument = None;
+    }
+    let mut e = Engine::new(&p.offline_told(hz, false, &|_| step(0.))?, hz);
     let spot = |x: f32| (x as f64 * 15. * hz as f64 / p.bpm as f64).round() as u64;
     let lag = e.latency as u64;
     let (a, b) = (spot(lo) + lag, spot(hi) + lag);

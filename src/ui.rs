@@ -701,10 +701,7 @@ impl eframe::App for Studio {
         if matches!(ctx.cumulative_pass_nr(), 1 | 4) && !cfg!(feature = "png") {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
-        if let Some(editor) = &mut self.fx.window {
-            editor.poll();
-            ctx.request_repaint_after(Duration::from_millis(32));
-        }
+        self.tend_editor(ctx);
         if self.loading(ctx) {
             return;
         }

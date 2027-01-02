@@ -28,7 +28,7 @@ use winapi::{
         LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow, UpdateWindow,
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DPICHANGED, WM_TIMER, WNDCLASSEXW,
-        WS_OVERLAPPEDWINDOW,
+        WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
     },
 };
 
@@ -729,10 +729,11 @@ impl PluginWindow {
 
                 // Calculate initial window size including DPI-aware nonclient chrome.
                 let (window_width, window_height) =
-                    adjust_window_size_for_dpi(width, height, WS_OVERLAPPEDWINDOW, 0, system_dpi());
+                    adjust_window_size_for_dpi(width, height, WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, system_dpi());
 
                 let hwnd = CreateWindowExW(
-                    0,
+                    // No button of its own in the taskbar: it belongs to the program.
+                    WS_EX_TOOLWINDOW,
                     class_name.as_ptr(),
                     window_name.as_ptr(),
                     WS_OVERLAPPEDWINDOW,
@@ -1288,7 +1289,7 @@ impl PluginWindow {
             // The plugin sizes its *client* area; grow the frame by the window's DPI-aware chrome,
             // the same way `open()` sizes the window to the editor in the first place.
             let (window_width, window_height) =
-                adjust_window_size_for_dpi(width, height, WS_OVERLAPPEDWINDOW, 0, window_dpi(hwnd));
+                adjust_window_size_for_dpi(width, height, WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, window_dpi(hwnd));
             // SAFETY: `hwnd` is live and owned by this `PluginWindow` until `close()`.
             unsafe {
                 SetWindowPos(

@@ -181,6 +181,7 @@ impl Insert {
             .map(|p| (p.id, p.value as f32))
             .collect();
         drop(plug);
+        live.warm_up(hz);
         Ok(Self {
             baseline,
             curves: vec![],
@@ -232,6 +233,10 @@ impl Insert {
         drop(plug);
         self.data = data.to_vec();
         Ok(self)
+    }
+    // The same plug-in in another engine, while the first one rests.
+    pub fn beside(&mut self) {
+        (self.errors, self.glide, self.rest) = Default::default();
     }
     // A copy that is used beside the first one. A running plug-in belongs to one place only.
     pub fn part(&mut self) {
@@ -347,6 +352,60 @@ impl Insert {
         }
     }
 }
+// How many plug-ins start at the same time. Each is a program of its own that mostly waits for
+// the disk and for itself, but all of them at once would take the computer away.
+fn starters() -> usize {
+    #[cfg(test)]
+    if let Some(n) = std::env::var("RUSTLE_TEST_WORKERS").ok().and_then(|n| n.parse().ok()) {
+        return n;
+    }
+    std::thread::available_parallelism().map_or(2, |n| n.get() * 3 / 4).clamp(2, 10)
+}
+// Starts many plug-ins side by side. `told` hears about each one that is ready, and ends the
+// whole thing with false. Returns the name and the trouble of those that did not start.
+pub fn start_many(
+    slots: Vec<(bool, &mut Insert)>,
+    start: &(dyn Fn(bool, &mut Insert) -> Result<()> + Sync),
+    told: &dyn Fn(usize, usize, &str) -> bool,
+) -> Vec<(String, String)> {
+    let total = slots.len();
+    let queue = Mutex::new(slots.into_iter().enumerate());
+    let left = Mutex::new(vec![]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut on = true;
+    std::thread::scope(|s| {
+        for _ in 0..starters().min(total) {
+            let (queue, left, tx) = (&queue, &left, tx.clone());
+            s.spawn(move || loop {
+                let next = queue.lock().ok().and_then(|mut q| q.next());
+                let Some((k, (instrument, slot))) = next else { break };
+                let done = start(instrument, slot);
+                let _ = tx.send(slot.name.clone());
+                if let (Err(_), Ok(mut left)) = (done, left.lock()) {
+                    left.push((k, instrument, slot));
+                }
+            });
+        }
+        drop(tx);
+        for (k, name) in rx.iter().enumerate() {
+            on = on && told(k + 1, total, &name);
+            if !on {
+                // Nobody waits any more, so no other one begins.
+                if let Ok(mut q) = queue.lock() {
+                    q.by_ref().for_each(drop);
+                }
+            }
+        }
+    });
+    if !on {
+        return vec![];
+    }
+    // Some plug-ins fail the first time after they were installed, while they set up, and some
+    // do not like company. They get another try, one by one.
+    let mut left = left.into_inner().unwrap_or_default();
+    left.sort_by_key(|l| l.0);
+    left.into_iter().filter_map(|(_, role, slot)| start(role, slot).err().map(|e| (slot.name.clone(), e))).collect()
+}
 pub fn check(path: &std::path::Path) -> Result<String> {
     let mut fx = Insert::load(path, 48000, &[])?;
     let mut buf = AudioBuffers::new(2, 2, N, 48000.);
@@ -390,6 +449,60 @@ pub struct EditorChanges {
     pub latency: Option<u32>,
 }
 
+// Keeps the window of a plug-in over the program, without being a part of it: a plug-in that
+// hangs would take the program along. Over other programs it does not stay.
+struct Above {
+    owner: isize,
+    window: isize,
+    last: isize,
+    // Where it was before the program was minimized.
+    place: Option<[i32; 2]>,
+}
+impl Above {
+    fn tend(&mut self) {
+        const ON_TOP: isize = -1;
+        const NOT_ON_TOP: isize = -2;
+        // Neither size nor focus, and without waiting for the plug-in.
+        const CALM: u32 = 0x4011;
+        const STAY: u32 = CALM | 2;
+        if self.window == 0 {
+            return;
+        }
+        unsafe {
+            if self.owner != 0 && IsIconic(self.owner) != 0 {
+                let mut r = [0; 4];
+                if self.place.is_none() && GetWindowRect(self.window, &mut r) != 0 {
+                    self.place = Some([r[0], r[1]]);
+                    SetWindowPos(self.window, 0, -32000, -32000, 0, 0, CALM | 4);
+                }
+                return;
+            }
+            if let Some([x, y]) = self.place.take() {
+                SetWindowPos(self.window, 0, x, y, 0, 0, CALM | 4);
+            }
+            let front = GetForegroundWindow();
+            if front == 0 {
+                return;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(front, &mut pid);
+            let ours = front == self.window || pid == std::process::id() && class_of(front) != "#32770";
+            let want = if ours { ON_TOP } else { front };
+            if want != self.last {
+                self.last = want;
+                const TOPMOST: isize = 8;
+                let after = if !ours && GetWindowLongPtrW(front, -20) & TOPMOST != 0 { NOT_ON_TOP } else { want };
+                SetWindowPos(self.window, after, 0, 0, 0, 0, STAY);
+            }
+        }
+    }
+}
+fn class_of(hwnd: isize) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize])
+}
+
 struct EditorService {
     changes: Arc<Mutex<EditorChanges>>,
     stop: Option<std::sync::mpsc::Sender<()>>,
@@ -397,7 +510,7 @@ struct EditorService {
 }
 
 impl EditorService {
-    fn start(live: &Arc<Live>, hwnd: isize) -> Result<Self> {
+    fn start(live: &Arc<Live>, hwnd: isize, owner: isize) -> Result<Self> {
         use std::sync::mpsc::{channel, RecvTimeoutError};
         use std::time::{Duration, Instant};
         const TICK: Duration = Duration::from_millis(15);
@@ -416,11 +529,13 @@ impl EditorService {
             .spawn(move || {
                 let mut last_edit = Instant::now();
                 let mut names = std::collections::HashMap::new();
+                let mut above = Above { owner, window: hwnd, last: 0, place: None };
                 while !live.offline.load(Relaxed) {
                     let start = Instant::now();
                     if hwnd != 0 && unsafe { IsWindow(hwnd) == 0 } {
                         break;
                     }
+                    above.tend();
                     let hidden =
                         hwnd != 0 && unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 };
                     if let Ok(mut control) = live.control.try_lock() {
@@ -514,8 +629,12 @@ impl EditorFocus {
     }
 }
 impl Editor {
+    #[cfg(test)]
     pub fn open(live: Arc<Live>) -> Result<Self> {
-        let owner = unsafe { GetActiveWindow() };
+        Self::open_over(live, active_window())
+    }
+    // Takes as long as the plug-in needs to draw itself, so not on the thread of the window.
+    pub fn open_over(live: Arc<Live>, owner: isize) -> Result<Self> {
         let mut focus = EditorFocus {
             owner,
             window: 0,
@@ -534,7 +653,7 @@ impl Editor {
                 }
             }
         }
-        let service = match EditorService::start(&live, focus.window) {
+        let service = match EditorService::start(&live, focus.window, owner) {
             Ok(service) => service,
             Err(e) => {
                 if let Ok(mut p) = live.control.lock() {
@@ -655,12 +774,10 @@ fn present(h: isize, owner: isize) {
     }
 }
 fn is_editor_window(hwnd: isize) -> bool {
-    let mut class = [0u16; 64];
-    let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    class[..n.max(0) as usize]
-        .iter()
-        .copied()
-        .eq("VST3PluginWindow".encode_utf16())
+    class_of(hwnd) == "VST3PluginWindow"
+}
+pub fn active_window() -> isize {
+    unsafe { GetActiveWindow() }
 }
 fn editor_window(pid: u32) -> isize {
     struct Pair {
@@ -743,6 +860,73 @@ fn a_running_plugin_takes_the_settings_of_another() {
         drop((a, b));
         println!("{}: {} knobs, {turned} turned, {far} differ, taken on in {took:?}, closed in {:?}", path.display(), x.len(), t.elapsed());
         assert!(turned > 0 && far == 0 && t.elapsed().as_millis() < 100);
+    }
+}
+#[test]
+fn many_start_side_by_side() {
+    use std::sync::atomic::AtomicUsize;
+    let (now, most, calls) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let mut all: Vec<Insert> = (0..12).map(|k| Insert { name: k.to_string(), ..Default::default() }).collect();
+    let start = |_: bool, s: &mut Insert| {
+        most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+        calls.fetch_add(1, Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        now.fetch_sub(1, Relaxed);
+        // One fails once, and one always.
+        let again = std::mem::replace(&mut s.wet, 0.5) == 0.5;
+        if s.name == "5" || s.name == "7" && !again { Err("no".to_string()) } else { Ok(()) }
+    };
+    let seen = Mutex::new(vec![]);
+    let failed = start_many(all.iter_mut().map(|s| (false, s)).collect(), &start, &|k, n, _| {
+        seen.lock().unwrap().push((k, n));
+        true
+    });
+    assert_eq!(failed, [("5".to_string(), "no".to_string())]);
+    assert_eq!(*seen.lock().unwrap(), (1..=12).map(|k| (k, 12)).collect::<Vec<_>>());
+    assert!(most.load(Relaxed) > 1 && calls.load(Relaxed) == 14);
+    // Whoever gives up does not wait for all of them.
+    calls.store(0, Relaxed);
+    let many: Vec<_> = all.iter_mut().map(|s| (false, s)).collect();
+    assert!(start_many(many, &start, &|_, _, _| false).is_empty());
+    assert!(calls.load(Relaxed) < 12 || starters() * 2 >= 12);
+}
+#[test]
+fn the_window_of_a_plugin_goes_with_the_program() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, instance: isize, param: isize) -> isize;
+        fn DestroyWindow(w: isize) -> i32;
+    }
+    unsafe {
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let make = |x| CreateWindowExW(0x80, class.as_ptr(), std::ptr::null(), 0x80000000, x, -3000, 40, 40, 0, 0, 0, 0);
+        let (owner, window) = (make(-3000), make(-3100));
+        ShowWindow(owner, 4);
+        ShowWindow(window, 4);
+        let at = || {
+            let mut r = [0; 4];
+            GetWindowRect(window, &mut r);
+            [r[0], r[1]]
+        };
+        let mut above = Above { owner, window, last: 0, place: None };
+        above.tend();
+        assert_eq!(at(), [-3100, -3000]);
+        ShowWindow(owner, 6);
+        above.tend();
+        above.tend();
+        assert_eq!(at(), [-32000, -32000]);
+        ShowWindow(owner, 9);
+        above.tend();
+        assert_eq!(at(), [-3100, -3000]);
+        // Another program in front is not covered.
+        let front = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(front, &mut pid);
+        if front != 0 && pid != std::process::id() {
+            assert_eq!(GetWindowLongPtrW(window, -20) & 8, 0);
+        }
+        DestroyWindow(window);
+        DestroyWindow(owner);
     }
 }
 #[test]

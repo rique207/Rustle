@@ -387,7 +387,7 @@ impl Studio {
                             );
                             let fx = ui
                                 .interact(fxrect, id.with("bypass"), Sense::click_and_drag())
-                                .on_hover_text("Toggle channel effects  ·  Drag onto another channel to copy them all, with Alt to move them");
+                                .on_hover_text("Toggle channel effects  ·  Drag onto another channel to put them there instead of its own (Alt moves them)");
                             let track = self.p.channel_mut(dst).unwrap();
                             if track.inserts.iter().any(|x| !x.path.as_os_str().is_empty()) {
                                 fx.dnd_set_drag_payload(ChainDrag(dst));

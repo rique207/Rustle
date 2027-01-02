@@ -851,7 +851,7 @@ impl Studio {
                 let _ = self.apply_audio();
             }
         } else {
-            let way = format!("{}|{}", self.prefs.driver, self.prefs.output);
+            let way = way(&self.prefs);
             self.prefs.steps.retain(|s| s.0 != way);
             self.prefs.steps.push((way, self.auto_size.step));
             if !cfg!(test) {
@@ -1508,6 +1508,11 @@ pub struct Pulse {
     search: Option<std::sync::mpsc::Receiver<bool>>,
     asked: Option<std::time::Instant>,
 }
+// The output a step belongs to. Steps of versions before 1.6.8 came from the first play after
+// opening a song, which waited for the memory of all plug-ins, so they do not count.
+fn way(prefs: &crate::Prefs) -> String {
+    format!("b|{}|{}", prefs.driver, prefs.output)
+}
 // How far Automatic has gone with the buffer, and what it heard lately.
 #[derive(Default)]
 pub struct AutoSize {
@@ -1535,7 +1540,7 @@ impl AutoSize {
     }
     // A song that needed a larger buffer yesterday crackles again today, until it grew anew.
     pub fn recall(prefs: &crate::Prefs) -> Self {
-        let way = format!("{}|{}", prefs.driver, prefs.output);
+        let way = way(prefs);
         let step = prefs.steps.iter().find(|s| s.0 == way).map_or(0, |s| s.1.min(2));
         Self { step, ..Default::default() }
     }

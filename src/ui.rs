@@ -515,14 +515,20 @@ impl Studio {
         });
     }
     // How much of its time the audio engine needs, like the CPU meter of other programs.
+    // Milliseconds between two pictures of a song that plays. A processor that is busy with
+    // the sound draws less often, so that the sound does not stop.
+    fn rhythm(&self) -> u64 {
+        let Some(a) = self.a.as_ref().filter(|_| self.playing()) else { return 16 };
+        let load = a.state.busy.load(Relaxed) as f32 / 1000.;
+        match load {
+            v if v > 0.8 => 48,
+            v if v > 0.5 => 32,
+            _ => 16,
+        }
+    }
     fn load_meter(&self, ui: &mut Ui) {
         let Some(a) = &self.a else { return };
-        let frames = a.state.block_frames.load(Relaxed);
-        let now = if self.playing() && frames > 0 {
-            a.state.render_us.load(Relaxed) as f32 * a.hz as f32 / (frames as f32 * 1e6)
-        } else {
-            0.
-        };
+        let now = if self.playing() { a.state.busy.load(Relaxed) as f32 / 1000. } else { 0. };
         let id = Id::new("audio-load");
         // Quick to rise and slow to fall, so that a short peak can be read.
         let old = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
@@ -547,9 +553,21 @@ impl Studio {
             ui.visuals().text_color(),
         );
         let late = a.state.overruns.load(Relaxed);
-        b.on_hover_text(format!(
+        let text = format!(
             "Time the sound needs of what it has  ·  {late} late blocks\nIf it gets close to 100%, freeze some tracks or raise the buffer in Settings > Audio"
-        ));
+        );
+        b.on_hover_ui(|ui| {
+            ui.label(text);
+            if self.pattern_mode || !self.playing() {
+                return;
+            }
+            // What is worth freezing.
+            let mut all: Vec<_> = self.p.tracks.iter().zip(&a.costs).map(|(t, c)| (f32::from_bits(c.load(Relaxed)) * 100., t)).collect();
+            all.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (v, t) in all.iter().take(4).filter(|x| x.0 >= 0.5) {
+                ui.monospace(format!("{v:4.0}%  {}", crate::lang::own(&t.name)));
+            }
+        });
     }
     fn record_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.);
@@ -671,12 +689,16 @@ impl eframe::App for Studio {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         // A mouse that moves asks for a picture each time, which is 180 a second on a fast
         // screen and keeps the graphics card busy for nothing.
-        const LEAST: Duration = Duration::from_millis(9);
+        // While the song plays, the sound goes first.
+        let least = if self.playing() { self.rhythm().min(32) } else { 9 };
         if !cfg!(test) {
-            std::thread::sleep(LEAST.saturating_sub(self.drawn.elapsed()));
+            std::thread::sleep(Duration::from_millis(least).saturating_sub(self.drawn.elapsed()));
             self.drawn = std::time::Instant::now();
         }
-        if matches!(ctx.cumulative_pass_nr(), 1 | 4) {
+        #[cfg(feature = "png")]
+        let _clock = bench::Clock::start(ctx);
+        // Pictures are taken beside the screen, and a window that fills it would come back.
+        if matches!(ctx.cumulative_pass_nr(), 1 | 4) && !cfg!(feature = "png") {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
         if let Some(editor) = &mut self.fx.window {
@@ -767,8 +789,22 @@ impl eframe::App for Studio {
                     ));
                     demo.route(0, 2, 2);
                 }
+                if let Some(song) = std::env::var_os("RUSTLE_BENCH_SONG") {
+                    // The window alone is measured, so plug-ins of others stay closed.
+                    demo = Project::load(song.as_ref()).unwrap();
+                    demo.bus.inserts.retain(|v| v.native().is_some());
+                    for t in &mut demo.tracks {
+                        t.inserts.retain(|v| v.native().is_some());
+                        t.instrument.take_if(|v| v.native().is_none());
+                    }
+                }
                 self.replace(demo, None);
                 self.dirty = false;
+                if std::env::var_os("RUSTLE_BENCH").is_some() {
+                    self.audio_draft.0 = 4;
+                    let _ = self.apply_audio();
+                    self.tab = std::env::var("RUSTLE_BENCH").map_or(0, |v| v.parse().unwrap_or(0));
+                }
                 self.seek(63.);
                 self.play()
             }
@@ -1187,11 +1223,13 @@ impl eframe::App for Studio {
             if ctx.input(|i| i.viewport().minimized == Some(true)) {
                 // Nobody sees it, and the sound runs by itself.
                 120
-            } else if (self.playing() || self.opening.is_some()) && !ctx.input(|i| i.focused) {
+            } else if (self.playing() || self.opening.is_some()) && !ctx.input(|i| i.focused || cfg!(feature = "png") && std::env::var_os("RUSTLE_BENCH").is_some()) {
                 // Another program is being used.
                 40
             } else if self.playing() || self.opening.is_some() {
-                22
+                // Counted from the start of this picture. From its end, the next one would miss
+                // the screen and come a whole turn later, now and then.
+                self.rhythm().saturating_sub(self.drawn.elapsed().as_millis() as u64 + 1)
             } else if self.meter > 0.001 {
                 // The meters are still falling.
                 40
@@ -1261,4 +1299,68 @@ pub fn dial(
     r.on_hover_cursor(CursorIcon::ResizeVertical)
         .on_hover_text("Drag • Shift for fine adjustment • Double-click to reset");
     old != *v
+}
+// RUSTLE_BENCH=1: where the time of the window goes while a song plays, once every 240 pictures.
+#[cfg(feature = "png")]
+mod bench {
+    use std::time::Instant;
+    #[derive(Default)]
+    struct Sum {
+        n: u32,
+        own: [f64; 2],
+        rest: [f64; 2],
+        last: Option<(Instant, f64)>,
+        begun: Option<Instant>,
+        gaps: Vec<f64>,
+    }
+    static SUM: std::sync::Mutex<Option<Sum>> = std::sync::Mutex::new(None);
+    pub struct Clock(Instant, f64);
+    // Milliseconds that this thread really worked.
+    fn worked() -> f64 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn QueryThreadCycleTime(t: isize, n: *mut u64) -> i32;
+        }
+        let mut n = 0;
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
+        n as f64 / 3_300_000.
+    }
+    impl Clock {
+        pub fn start(ctx: &eframe::egui::Context) -> Option<Self> {
+            std::env::var_os("RUSTLE_BENCH")?;
+            if std::env::var_os("RUSTLE_FAST").is_some() {
+                ctx.request_repaint();
+            }
+            let now = (Instant::now(), worked());
+            let mut all = SUM.lock().unwrap();
+            let s = all.get_or_insert_default();
+            if let Some(b) = s.begun.replace(now.0) {
+                s.gaps.push((now.0 - b).as_secs_f64() * 1000.);
+            }
+            if let Some((t, w)) = s.last.take() {
+                s.n += 1;
+                s.rest[0] += (now.0 - t).as_secs_f64() * 1000.;
+                s.rest[1] += now.1 - w;
+            }
+            if s.n == 240 {
+                let n = s.n as f64;
+                s.gaps.sort_by(f64::total_cmp);
+                let at = |u: f64| s.gaps.get((u * s.gaps.len() as f64) as usize).copied().unwrap_or(0.);
+                println!("between two pictures: 5% {:.1} ms, half {:.1}, 95% {:.1}, 99% {:.1}, longest {:.1}", at(0.05), at(0.5), at(0.95), at(0.99), s.gaps.last().unwrap_or(&0.));
+                println!("pictures a second {:.0}  |  own code {:.2} ms (busy {:.2})  |  drawing and waiting {:.2} ms (busy {:.2})  |  glass {:?}", 1000. * n / (s.own[0] + s.rest[0]), s.own[0] / n, s.own[1] / n, s.rest[0] / n, s.rest[1] / n, crate::backdrop::glass_cost(n as f32));
+                *s = Sum::default();
+            }
+            Some(Self(now.0, now.1))
+        }
+    }
+    impl Drop for Clock {
+        fn drop(&mut self) {
+            let mut all = SUM.lock().unwrap();
+            let s = all.get_or_insert_default();
+            s.own[0] += self.0.elapsed().as_secs_f64() * 1000.;
+            s.own[1] += worked() - self.1;
+            s.last = Some((Instant::now(), worked()));
+        }
+    }
 }

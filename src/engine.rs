@@ -38,6 +38,8 @@ struct Lane {
     block: [Frame; N],
     buf: vst3_host::AudioBuffers,
     peak: Arc<AtomicU32>,
+    // Share of the time that this track needed lately.
+    cost: Arc<AtomicU32>,
 }
 // The last block in parts, for measuring a mix. It is only filled on request.
 struct Tap {
@@ -382,7 +384,7 @@ impl Engine {
         let mut after = vec![0; order.len()];
         for &i in &order {
             let t = &p.tracks[i];
-            let dest = t.routing.parent.map_or(latency, |j| before[j]);
+            let dest = t.routing.main().map_or(latency, |j| before[j]);
             after[i] = dest.saturating_sub(before[i] + lag(t)).min(3 * hz as usize);
         }
 
@@ -482,6 +484,7 @@ impl Engine {
                     block: [[0.; 2]; N],
                     buf: vst3_host::AudioBuffers::new(2, 2, N, sr),
                     peak: Arc::default(),
+                    cost: Arc::default(),
                 }
             })
             .collect();
@@ -621,6 +624,7 @@ impl Engine {
     }
     pub fn frame(&mut self, frame: u64, metro: bool) -> Frame {
         if frame.wrapping_sub(self.at) >= N as u64 || self.at == u64::MAX {
+            let _flush = crate::pool::Flush::new();
             self.at = frame;
             self.cache.fill([0.; 2]);
             self.inputs.fill([[0.; 2]; N]);
@@ -634,7 +638,11 @@ impl Engine {
                 let (lanes, tracks) = (Each(self.lanes.as_mut_ptr()), Each(self.p.tracks.as_mut_ptr()));
                 let (inputs, keys, sounds) = (&self.inputs, &self.keys, Each(self.sounds.as_mut_ptr()));
                 let one = |idx: usize| unsafe {
+                    let t = std::time::Instant::now();
                     *sounds.at(idx) = play(lanes.at(idx), tracks.at(idx), &inputs[idx], &keys[idx], frame, step, sr);
+                    let now = t.elapsed().as_secs_f32() * sr as f32 / N as f32;
+                    let old = f32::from_bits(lanes.at(idx).cost.load(Relaxed));
+                    lanes.at(idx).cost.store((old + (now - old) / 64.).to_bits(), Relaxed);
                 };
                 if first.len() > 1 {
                     self.pool.run(first.len(), &|k| one(first[k]));
@@ -763,6 +771,9 @@ pub struct State {
     pub errors: AtomicU32,
     pub block_frames: AtomicU32,
     pub render_us: AtomicU32,
+    // Share of the time that the sound needed lately, in thousandths, and what it is made of.
+    pub busy: AtomicU32,
+    spent: [AtomicU32; 2],
     pub overruns: AtomicU32,
     pub xruns: AtomicU32,
     // When the first sample of a take went into the microphone, and when the song left the
@@ -779,6 +790,16 @@ impl State {
         self.block_frames.store(frames as u32, Relaxed);
         self.render_us
             .store(elapsed.as_micros().min(u32::MAX as u128) as u32, Relaxed);
+        // A small buffer gets its sound in blocks: one call does the work and the next ones
+        // have none. Only many of them together tell how much there is to do.
+        let us = self.spent[0].load(Relaxed).saturating_add(elapsed.as_micros().min(1_000_000) as u32);
+        let all = self.spent[1].load(Relaxed) + frames as u32;
+        let full = all >= hz / 20;
+        if full {
+            self.busy.store((us as u64 * hz as u64 / (all as u64 * 1000)) as u32, Relaxed);
+        }
+        self.spent[0].store(if full { 0 } else { us }, Relaxed);
+        self.spent[1].store(if full { 0 } else { all }, Relaxed);
         // A missed rendering budget is distinct from a driver-reported discontinuity.
         if frames != 0 && elapsed.as_nanos() * hz as u128 > frames as u128 * 1_000_000_000 {
             self.overruns.fetch_add(1, Relaxed);
@@ -857,6 +878,7 @@ pub struct Audio {
     pub hz: u32,
     pub name: String,
     pub meters: Vec<Arc<AtomicU32>>,
+    pub costs: Vec<Arc<AtomicU32>>,
     pub audition: Arc<std::sync::Mutex<Option<(Vec<Frame>, usize)>>>,
     send: Producer<Engine>,
     back: Consumer<Engine>,
@@ -930,6 +952,7 @@ impl Audio {
         let mut e = Engine::new(p, hz).live();
         e.free = p.title == crate::pitch::ALONE;
         let meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
+        let costs = e.lanes.iter().map(|l| l.cost.clone()).collect();
         let (send, mut rx) = RingBuffer::<Engine>::new(2);
         let (mut tx, back) = RingBuffer::new(4);
         let monitor = Arc::new(crossbeam_queue::ArrayQueue::<Frame>::new(8192));
@@ -1198,6 +1221,7 @@ impl Audio {
             hz,
             name: display,
             meters,
+            costs,
             send,
             back,
             audition: preview_slot,
@@ -1216,6 +1240,7 @@ impl Audio {
         // The guard at the end keeps the pitch editor from crackling.
         e.free = p.title == crate::pitch::ALONE;
         self.meters = e.lanes.iter().map(|l| l.peak.clone()).collect();
+        self.costs = e.lanes.iter().map(|l| l.cost.clone()).collect();
         self.send.push(e).is_ok()
     }
     pub fn record(
@@ -1357,6 +1382,15 @@ mod callback_tests {
         assert_eq!(s.overruns.load(Relaxed), 1);
         assert_eq!(s.render_us.load(Relaxed), 10_000);
         assert_eq!(s.block_frames.load(Relaxed), 441);
+        // One call in four does the work of all of them.
+        let s = State::default();
+        for i in 0..200 {
+            s.render_timing(64, 48000, std::time::Duration::from_micros(if i % 4 == 0 { 1600 } else { 0 }));
+        }
+        assert!((250..350).contains(&s.busy.load(Relaxed)), "{}", s.busy.load(Relaxed));
+        let s = State::default();
+        s.render_timing(441, 44100, std::time::Duration::from_millis(10));
+        s.render_timing(441, 44100, std::time::Duration::from_micros(10_001));
         assert_eq!(s.xruns.load(Relaxed), 0);
     }
 

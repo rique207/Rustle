@@ -275,12 +275,12 @@ impl Insert {
             return;
         }
         let Some(live) = &self.live else { return };
-        // After ten seconds of silence even the longest echo is over. The plug-in wakes up
+        // After four seconds without a sound going in or coming out even a long echo is over. The plug-in wakes up
         // with the first sound that comes in.
         let silent = frames.iter().flatten().all(|v| v.abs() < 1e-7);
         if !silent {
             self.rest.store(0, Relaxed);
-        } else if self.rest.load(Relaxed) as usize * N > 10 * 48000 {
+        } else if self.rest.load(Relaxed) as usize * N > 4 * 48000 {
             return;
         }
         // A second renderer must never block the device callback.

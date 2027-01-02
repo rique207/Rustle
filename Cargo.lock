@@ -1437,8 +1437,6 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "910906e3f042ea6d2378ec12a6fd07698e14ddae68aed2d819ffe944a73aab9e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5766,8 +5764,6 @@ dependencies = [
 [[package]]
 name = "vst3-host"
 version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791124a9066dca5ef1712efb9a91d6504805716f0e52da209f8494d4c08618fc"
 dependencies = [
  "core-foundation 0.10.1",
  "crossbeam-queue",

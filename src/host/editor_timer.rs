@@ -77,8 +77,28 @@ fn give_back() {
     }
     for wait in [12, 60] {
         std::thread::sleep(std::time::Duration::from_secs(wait));
+        // Not while it plays: fetching the memory again could hold up the sound.
+        for _ in 0..600 {
+            let before = worked();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if worked() - before < 30_000 {
+                break;
+            }
+        }
         unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
     }
+}
+// Time that the processor spent on this plug-in, in steps of 100 nanoseconds.
+fn worked() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(process: isize, made: *mut u64, ended: *mut u64, system: *mut u64, own: *mut u64) -> i32;
+    }
+    let mut t = [0u64; 4];
+    let [a, b, c, d] = &mut t;
+    unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d) };
+    t[2] + t[3]
 }
 pub fn run_helper() {
     let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(give_back);

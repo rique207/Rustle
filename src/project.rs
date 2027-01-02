@@ -1077,18 +1077,48 @@ impl Project {
 }
 
 impl Project {
-    // Only these plug-ins. Each one is asked in its own process, which takes its time.
-    pub fn capture_some(&mut self, these: &[Arc<crate::host::Live>]) -> Result<bool> {
-        let mut changed = false;
-        let all = self.tracks.iter_mut().chain([&mut self.bus]);
-        for slot in all.flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts)) {
-            if slot.live.as_ref().is_some_and(|l| these.iter().any(|x| Arc::ptr_eq(x, l))) {
-                let old = slot.data.clone();
-                slot.capture()?;
-                changed |= old != slot.data;
+    // Asks only these plug-ins, each in its own process. That takes its time, and the window
+    // would stand still for as long, so it happens beside it.
+    // Comes with the settings from before.
+    pub fn ask_some(&self, these: &[Arc<crate::host::Live>]) -> Option<Asked> {
+        let all = self.tracks.iter().chain([&self.bus]).flat_map(|t| t.instrument.iter().chain(&t.inserts));
+        let mut list: Vec<crate::host::Insert> = vec![];
+        for s in all {
+            let wanted = s.live.as_ref().is_some_and(|l| these.iter().any(|x| Arc::ptr_eq(x, l)));
+            if wanted && !list.iter().any(|x| same_plug(x, s)) {
+                list.push(s.clone());
             }
         }
-        Ok(changed)
+        if list.is_empty() {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let told = list.into_iter().filter_map(|mut s| {
+                let old = s.data.clone();
+                s.capture().ok()?;
+                Some((old, s))
+            });
+            let _ = tx.send(told.collect());
+        });
+        Some(rx)
+    }
+    // Takes the answers over. One whose settings came from somewhere else in the meantime is
+    // returned, to be asked again.
+    pub fn told(&mut self, answers: Vec<(Vec<u8>, crate::host::Insert)>) -> (bool, Vec<Arc<crate::host::Live>>) {
+        let (mut changed, mut again) = (false, vec![]);
+        for (old, new) in answers {
+            let all = self.tracks.iter_mut().chain([&mut self.bus]).flat_map(|t| t.instrument.iter_mut().chain(&mut t.inserts));
+            for slot in all.filter(|s| same_plug(s, &new)) {
+                if slot.data == old {
+                    changed |= old != new.data;
+                    slot.data = new.data.clone();
+                } else if slot.data != new.data {
+                    again.extend(new.live.clone());
+                }
+            }
+        }
+        (changed, again)
     }
     pub fn capture_changes(&mut self) -> Result<bool> {
         let mut changed = false;
@@ -1106,6 +1136,11 @@ impl Project {
     }
 }
 
+// What plug-ins answer about their settings.
+pub type Asked = std::sync::mpsc::Receiver<Vec<(Vec<u8>, crate::host::Insert)>>;
+fn same_plug(a: &crate::host::Insert, b: &crate::host::Insert) -> bool {
+    matches!((&a.live, &b.live), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+}
 impl Track {
     pub fn range(&self, lo: usize, hi: usize) -> Frame {
         let (mut l, r) = if self.rev {
@@ -1157,8 +1192,16 @@ impl Routing {
     pub fn to_master(&self) -> bool {
         self.parent.is_none() && !self.cut
     }
+    // The channel that somebody chose for this track.
+    pub fn chosen(&self) -> Option<usize> {
+        self.sends.iter().find(|e| self.cut && !e.2).map(|e| e.0)
+    }
+    // A subtrack stays inside its main track, but the sound may go through another channel.
+    pub fn main(&self) -> Option<usize> {
+        self.parent.filter(|_| self.chosen().is_none())
+    }
     pub fn edges(&self) -> impl Iterator<Item = (usize, f32, bool)> + '_ {
-        self.parent
+        self.main()
             .into_iter()
             .map(|j| (j, 1., false))
             .chain(self.sends.iter().copied())
@@ -1212,7 +1255,24 @@ impl Project {
     // The channel of the Mixer that this track plays through. None is its own one.
     pub fn channel_of(&self, src: usize) -> Option<usize> {
         let r = &self.tracks.get(src)?.routing;
-        r.parent.or_else(|| r.sends.iter().find(|e| r.cut && !e.2).map(|e| e.0))
+        r.chosen().or(r.parent)
+    }
+    // Whether the Mixer shows this track. Subtracks and tracks that play through another
+    // channel have none there, unless they have effects of their own.
+    pub fn has_strip(&self, i: usize) -> bool {
+        let t = &self.tracks[i];
+        let bare = t.inserts.iter().all(|x| x.path.as_os_str().is_empty());
+        t.routing.parent.is_none() && (t.routing.chosen().is_none() || !bare || t.bus == Some(true) || self.has_children(i))
+    }
+    // The channel of the Mixer where this track is seen.
+    pub fn strip_of(&self, mut i: usize) -> usize {
+        for _ in 0..self.tracks.len() {
+            match self.channel_of(i).filter(|_| i < self.tracks.len() && !self.has_strip(i)) {
+                Some(j) => i = j,
+                None => break,
+            }
+        }
+        i
     }
     // All of the sound goes through that channel and its effects, and only there.
     pub fn play_through(&mut self, src: usize, dst: Option<usize>) -> bool {
@@ -1223,8 +1283,12 @@ impl Project {
         let old = self.tracks[src].routing.clone();
         let r = &mut self.tracks[src].routing;
         r.sends.retain(|e| e.2 || Some(e.0) != before && Some(e.0) != dst);
-        (r.parent, r.cut) = (None, dst.is_some());
-        if let Some(d) = dst {
+        let home = dst.is_some() && dst == r.parent;
+        r.cut = dst.is_some() && !home;
+        if dst.is_none() {
+            r.parent = None;
+        }
+        if let Some(d) = dst.filter(|_| !home) {
             // First, because that is the one that counts as its channel.
             r.sends.insert(0, (d, 1., false));
         }
@@ -1261,7 +1325,7 @@ impl Project {
         }
         if dst != usize::MAX {
             match kind {
-                1 => r.parent = Some(dst),
+                1 => (r.parent, r.cut) = (Some(dst), false),
                 2 | 3 => r
                     .sends
                     .push((dst, if kind == 2 { 0.5 } else { 1. }, kind == 3)),

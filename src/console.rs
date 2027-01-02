@@ -193,7 +193,7 @@ fn fader(
     resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
 }
-use crate::moves::{dragged, SlotDrag, Spot, TrackDrag};
+use crate::moves::{dragged, ChainDrag, SlotDrag, Spot, TrackDrag};
 impl Studio {
     pub fn console(&mut self, ui: &mut Ui) {
         let ac = self.accent();
@@ -206,9 +206,9 @@ impl Studio {
         let busw = total - fxw - 12.;
         // Subtracks play through their main track, so only main tracks get a strip.
         let mains: Vec<usize> = (0..self.p.tracks.len())
-            .filter(|&i| self.p.tracks[i].routing.parent.is_none())
+            .filter(|&i| self.p.has_strip(i))
             .collect();
-        let shown = self.p.root(self.sel);
+        let shown = self.p.strip_of(self.sel);
         let w = ((busw - 66.) / (mains.len() + 1) as f32).clamp(78., 104.);
         let mut pick = None;
         let mut rename = false;
@@ -217,6 +217,7 @@ impl Studio {
         let mut marked = None;
         let mut place = None;
         let mut slot_to = None;
+        let mut chain_to = None;
         let mut preset = None;
         let mut route = None;
         ui.horizontal_top(|ui| {
@@ -369,6 +370,12 @@ impl Studio {
                                 if let Some(file) = file {
                                     preset = Some((file, own));
                                 }
+                                if let Some(d) = dragged::<ChainDrag>(ui.ctx()).filter(|d| d.0 != own) {
+                                    marked = Some((r, Spot::Into(own), c));
+                                    if done {
+                                        chain_to = Some((d.0, own, ui.input(|i| i.modifiers.alt)));
+                                    }
+                                }
                                 if let Some(d) = dragged::<SlotDrag>(ui.ctx()) {
                                     if d.0 != own {
                                         marked = Some((r, Spot::Into(own), c));
@@ -388,9 +395,12 @@ impl Studio {
                                 vec2(30., 21.),
                             );
                             let fx = ui
-                                .interact(fxrect, id.with("bypass"), Sense::click())
-                                .on_hover_text("Toggle channel effects");
+                                .interact(fxrect, id.with("bypass"), Sense::click_and_drag())
+                                .on_hover_text("Toggle channel effects  ·  Drag onto another channel to copy them all, with Alt to move them");
                             let track = self.p.channel_mut(dst).unwrap();
+                            if track.inserts.iter().any(|x| !x.path.as_os_str().is_empty()) {
+                                fx.dnd_set_drag_payload(ChainDrag(dst));
+                            }
                             if fx.clicked() {
                                 track.bypass = !track.bypass;
                                 self.changed = true;
@@ -413,7 +423,7 @@ impl Studio {
                             );
                             if !self.fx.master && shown != dst {
                                 let source = &mut self.p.tracks[shown];
-                                let link = if master { source.routing.to_master() } else { source.routing.parent == Some(dst) }
+                                let link = if master { source.routing.to_master() } else { source.routing.main() == Some(dst) }
                                     || source.routing.sends.iter().any(|e| e.0 == dst);
                                 let rr = Rect::from_center_size(
                                     pos2(x + 17., r.bottom() - 17.),
@@ -622,7 +632,7 @@ impl Studio {
                         if !self.fx.master && self.sel < self.p.tracks.len() {
                             let y = area.bottom() - 38.;
                             let place = |i: usize| {
-                                let i = self.p.root(i);
+                                let i = self.p.strip_of(i);
                                 mains.iter().position(|&k| k == i).unwrap_or(0) as f32
                             };
                             let x = area.min.x + w * (place(shown) + 1.5) + 14.;
@@ -711,6 +721,10 @@ impl Studio {
         }
         if let Some((i, j, dest)) = slot_to {
             self.send_slot(i, j, dest);
+            return;
+        }
+        if let Some((i, dest, whole)) = chain_to {
+            self.send_chain(i, dest, whole);
             return;
         }
         if let Some((i, cmd)) = track_cmd {

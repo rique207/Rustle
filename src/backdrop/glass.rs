@@ -37,6 +37,12 @@ struct Gpu {
     tex: Vec<(glow::Texture, glow::Framebuffer)>,
     size: [i32; 2],
     full: bool,
+    steps: u32,
+    // Where the numbers of the programs are. To ask for a name is slow.
+    names: std::collections::HashMap<(glow::Program, &'static str), Option<glow::UniformLocation>>,
+}
+fn place(names: &mut std::collections::HashMap<(glow::Program, &'static str), Option<glow::UniformLocation>>, gl: &glow::Context, program: glow::Program, name: &'static str) -> Option<glow::UniformLocation> {
+    names.entry((program, name)).or_insert_with(|| unsafe { gl.get_uniform_location(program, name) }).clone()
 }
 
 const VERTEX: &str = "void main(){vec2 p=vec2(float((gl_VertexID&1)*4-1),float((gl_VertexID&2)*2-1));gl_Position=vec4(p,0.,1.);}";
@@ -143,17 +149,30 @@ fn step(gl: &glow::Context, f: impl FnOnce(&mut Gpu, &glow::Context) -> Result<(
     let mut gpu = GPU.lock().unwrap();
     #[cfg(feature = "png")]
     let (start, query) = unsafe {
-        let q = gl.create_query().unwrap();
-        gl.begin_query(glow::TIME_ELAPSED, q);
+        // Asking for it holds up the picture, so only a picture that is looked at does that.
+        let q = std::env::var_os("RUSTLE_BENCH").is_none().then(|| gl.create_query().unwrap());
+        if let Some(q) = q {
+            gl.begin_query(glow::TIME_ELAPSED, q);
+        }
         (std::time::Instant::now(), q)
     };
     let run = || {
+        // Asking for errors makes the processor wait for the graphics card, several times in
+        // every picture. A driver that can not do it shows that at once.
+        let look = gpu.as_ref().is_none_or(|g| g.steps < 60);
         // What others left behind is not our fault.
-        (0..8).take_while(|_| unsafe { gl.get_error() } != glow::NO_ERROR).count();
+        if look {
+            (0..8).take_while(|_| unsafe { gl.get_error() } != glow::NO_ERROR).count();
+        }
         if gpu.is_none() {
             *gpu = Some(unsafe { Gpu::new(gl)? });
         }
-        f(gpu.as_mut().unwrap(), gl)?;
+        let g = gpu.as_mut().unwrap();
+        g.steps = g.steps.saturating_add(1);
+        f(g, gl)?;
+        if !look {
+            return Ok(());
+        }
         match unsafe { gl.get_error() } {
             glow::NO_ERROR => Ok(()),
             e => Err(format!("OpenGL error {e:#x}")),
@@ -166,9 +185,12 @@ fn step(gl: &glow::Context, f: impl FnOnce(&mut Gpu, &glow::Context) -> Result<(
     #[cfg(feature = "png")]
     unsafe {
         let mine = start.elapsed().as_secs_f32() * 1000.;
-        gl.end_query(glow::TIME_ELAPSED);
-        let card = gl.get_query_parameter_u32(query, glow::QUERY_RESULT) as f32 / 1e6;
-        gl.delete_query(query);
+        let card = query.map_or(0., |q| {
+            gl.end_query(glow::TIME_ELAPSED);
+            let card = gl.get_query_parameter_u32(q, glow::QUERY_RESULT) as f32 / 1e6;
+            gl.delete_query(q);
+            card
+        });
         COST.lock().unwrap().push([card, mine]);
     }
 }
@@ -240,7 +262,8 @@ impl Gpu {
         gl.enable(glow::BLEND);
         gl.bind_vertex_array(Some(self.empty));
         gl.use_program(Some(self.line));
-        let at = |name| gl.get_uniform_location(self.line, name);
+        let program = self.line;
+        let mut at = |name| place(&mut self.names, gl, program, name);
         let b = frame(info);
         gl.uniform_4_f32(at("box").as_ref(), b[0], b[1], b[2], b[3]);
         gl.uniform_1_f32(at("corner").as_ref(), corner * info.pixels_per_point);
@@ -258,6 +281,8 @@ impl Gpu {
             tex: vec![],
             size: [0; 2],
             full: false,
+            steps: 0,
+            names: Default::default(),
         })
     }
     // Pixels of the screen per texel of a level.
@@ -348,7 +373,7 @@ impl Gpu {
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         Ok(())
     }
-    unsafe fn pass(&self, gl: &glow::Context, program: glow::Program, from: usize, to: usize, cut: [i32; 4], reach: f32) {
+    unsafe fn pass(&mut self, gl: &glow::Context, program: glow::Program, from: usize, to: usize, cut: [i32; 4], reach: f32) {
         let ([w, h], [fw, fh]) = (self.extent(to), self.extent(from));
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.tex[to].1));
         gl.viewport(0, 0, w, h);
@@ -356,13 +381,15 @@ impl Gpu {
         gl.scissor(c[0], c[1], c[2] - c[0] + 1, c[3] - c[1] + 1);
         gl.use_program(Some(program));
         gl.bind_texture(glow::TEXTURE_2D, Some(self.tex[from].0));
-        let at = |name| gl.get_uniform_location(program, name);
+        let mut names = std::mem::take(&mut self.names);
+        let mut at = |name| place(&mut names, gl, program, name);
         gl.uniform_1_i32(at("from").as_ref(), 0);
         gl.uniform_2_f32(at("texel").as_ref(), 1. / fw as f32, 1. / fh as f32);
         gl.uniform_1_f32(at("reach").as_ref(), reach);
         let c = self.within(cut, from);
         gl.uniform_4_f32(at("within").as_ref(), c[0], c[1], c[2], c[3]);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        self.names = names;
     }
     // Centers of the outermost texels of a level that belong to the copied part.
     fn within(&self, cut: [i32; 4], level: usize) -> [f32; 4] {
@@ -387,7 +414,9 @@ impl Gpu {
         gl.enable(glow::BLEND);
         gl.bind_vertex_array(Some(self.empty));
         gl.use_program(Some(self.lens));
-        let at = |name| gl.get_uniform_location(self.lens, name);
+        let mut names = std::mem::take(&mut self.names);
+        let program = self.lens;
+        let mut at = |name| place(&mut names, gl, program, name);
         // Level 1 holds the finished blur, level 0 the screen as it was copied.
         for (i, (name, level)) in [("soft", 1), ("near", 0)].into_iter().enumerate() {
             gl.active_texture(glow::TEXTURE0 + i as u32);
@@ -411,6 +440,7 @@ impl Gpu {
         gl.active_texture(glow::TEXTURE1);
         gl.bind_texture(glow::TEXTURE_2D, None);
         gl.active_texture(glow::TEXTURE0);
+        self.names = names;
         Ok(())
     }
 }

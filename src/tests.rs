@@ -1275,6 +1275,40 @@ fn perf_effects() {
         println!("{:20} {:.2}% of one core  {hash:016x}", kind.info().1, share * 100.);
     }
 }
+// The same as on a real device: one block after the other at the time it is due, beside a
+// window that is busy. Tells how late blocks get and what the waiting costs.
+#[test]
+#[ignore = "Performance measurement"]
+fn a_song_at_its_own_pace() {
+    use std::time::{Duration, Instant};
+    let var = |k: &str| std::env::var(k).ok();
+    let p = Project::load(var("RUSTLE_TEST_SONG").unwrap().as_ref()).unwrap().offline(48000).unwrap();
+    let at = (var("RUSTLE_TEST_FROM").map_or(700., |v| v.parse::<f64>().unwrap()) * 48000. * 15. / p.bpm as f64) as u64 / 256 * 256;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for _ in 0..var("RUSTLE_TEST_BUSY").map_or(0, |v| v.parse().unwrap()) {
+        let stop = stop.clone();
+        std::thread::spawn(move || while !stop.load(Relaxed) { std::hint::spin_loop() });
+    }
+    let cost = std::thread::spawn(move || {
+        crate::pool::hurry();
+        let mut e = crate::engine::Engine::new(&p, 48000).live();
+        let (start, mut cost) = (Instant::now(), vec![]);
+        for b in 0..2800u64 {
+            let due = Duration::from_nanos(b * 256 * 1_000_000_000 / 48000);
+            std::thread::sleep(due.saturating_sub(start.elapsed()));
+            let t = Instant::now();
+            e.frame(at + b * 256, false);
+            cost.push(t.elapsed().as_secs_f64() * 48000. / 2.56);
+        }
+        cost.split_off(400)
+    }).join().unwrap();
+    stop.store(true, Relaxed);
+    let late = cost.iter().filter(|c| **c > 100.).count();
+    let mut cost = cost;
+    cost.sort_by(f64::total_cmp);
+    let q = |u: f64| cost[(u * (cost.len() - 1) as f64) as usize];
+    println!("pace mean {:.1}% median {:.1}% p95 {:.1}% p99 {:.1}% max {:.1}% late {late}", cost.iter().sum::<f64>() / cost.len() as f64, q(0.5), q(0.95), q(0.99), q(1.));
+}
 #[test]
 #[ignore = "Performance measurement"]
 fn perf_window() {
@@ -1283,6 +1317,14 @@ fn perf_window() {
     let mut s = super::Studio::new(None);
     s.landing = false;
     s.p = crate::demo::song();
+    if let Ok(song) = std::env::var("RUSTLE_TEST_SONG") {
+        s.p = Project::load(song.as_ref()).unwrap();
+        s.audio_draft = (4, String::new(), String::new(), 0);
+        s.settle_audio(false);
+        s.prev = s.p.clone();
+        s.seek(700.);
+        s.play();
+    }
     for (tab, name) in ["Channel Rack", "Piano Roll", "Mixer"].into_iter().enumerate() {
         s.tab = tab;
         let mut spent = [std::time::Duration::ZERO; 2];
@@ -1404,6 +1446,48 @@ fn closing_a_project_returns_to_the_start_page() {
     s.close_project();
     assert!(s.landing && s.path.is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+// What one turn of a knob costs the window in a real song: RUSTLE_TEST_SONG.
+#[test]
+#[ignore]
+fn the_cost_of_a_change() {
+    let p = Project::load(std::env::var("RUSTLE_TEST_SONG").unwrap().as_ref()).unwrap();
+    let all = || p.tracks.iter().flat_map(|t| t.inserts.iter().chain(&t.instrument)).chain(&p.bus.inserts);
+    let notes: usize = p.tracks.iter().flat_map(|t| &t.patterns).map(|n| n.len()).sum();
+    println!(
+        "{} tracks, {} clips, {notes} notes, {} plug-ins, {} effects of Rustle, their settings {} KB",
+        p.tracks.len(),
+        p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+        all().filter(|v| v.native().is_none()).count(),
+        all().filter(|v| v.native().is_some()).count(),
+        all().map(|v| v.data.len()).sum::<usize>() >> 10,
+    );
+    let took = |name: &str, f: &mut dyn FnMut()| {
+        let mut all: Vec<f64> = (0..30)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        println!("{name}: {:.2} ms, worst {:.2} ms", all[15], all[29]);
+    };
+    took("copy of the song", &mut || drop(std::hint::black_box(p.clone())));
+    let mut made = vec![];
+    took("new engine", &mut || made.push(crate::engine::Engine::new(&p, 48000).live()));
+    took("old engine away", &mut || drop(made.pop()));
+    let mut s = super::Studio::new(None);
+    s.p = p.clone();
+    s.prev = p.clone();
+    took("tidy", &mut || {
+        s.tidy_tracks();
+    });
+    took("names", &mut || crate::co::name(&mut s.p));
+    took("tuning", &mut || {
+        s.p.carry_tuning(&s.prev);
+    });
+
 }
 // How much of the time a real song needs, on one core and on several, and that both sound
 // the same. RUSTLE_TEST_SONG, RUSTLE_TEST_FROM and RUSTLE_TEST_EXE say what to play.
@@ -1796,10 +1880,35 @@ fn a_track_plays_through_the_channel_that_was_chosen() {
     s.choose_channel(0, 0);
     assert!(s.p.channel_of(0).is_none() && s.p.tracks[0].routing.to_master());
     assert!((loud(&s.p) - own).abs() < 0.01);
-    // A subtrack leaves its main track.
+    // A subtrack stays where it is, gets no channel of its own, and is only heard through
+    // the one that was chosen.
+    s.p.tracks[0].routing.sends.clear();
     assert!(s.p.route(0, 1, 1) && s.p.channel_of(0) == Some(1));
+    let strips = |p: &Project| (0..p.tracks.len()).filter(|&i| p.has_strip(i)).collect::<Vec<_>>();
+    let before = strips(&s.p);
     s.choose_channel(0, 2);
-    assert!(s.p.channel_of(0) == Some(2) && s.p.tracks[0].routing.parent.is_none());
+    assert_eq!((s.p.channel_of(0), s.p.tracks[0].routing.parent, s.p.strip_of(0)), (Some(2), Some(1), 2));
+    assert_eq!((strips(&s.p), s.p.tracks.len()), (before.clone(), 4));
+    s.p.tracks[1].level = 0.;
+    assert!((loud(&s.p) - own).abs() < 0.01);
+    s.p.tracks[2].level = 0.;
+    assert_eq!(loud(&s.p), 0.);
+    // It is saved that way.
+    let file = std::env::temp_dir().join(format!("rustle-channel-{}.rustle", std::process::id()));
+    s.p.save(&file).unwrap();
+    let q = Project::load(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((q.channel_of(0), q.tracks[0].routing.parent), (Some(2), Some(1)));
+    // Back to the main track.
+    s.choose_channel(0, 1);
+    assert!(s.p.channel_of(0) == Some(1) && !s.p.tracks[0].routing.cut && loud(&s.p) == 0.);
+    // A main track without effects leaves the Mixer, and is back with its own channel.
+    s.p.route(0, usize::MAX, 0);
+    assert_eq!(strips(&s.p), [0, 1, 2, 3]);
+    s.choose_channel(0, 2);
+    assert_eq!((strips(&s.p), s.p.strip_of(0)), (vec![1, 2, 3], 2));
+    s.choose_channel(0, 0);
+    assert_eq!(strips(&s.p), [0, 1, 2, 3]);
 }
 #[test]
 #[ignore = "Needs an MP3 in RUSTLE_TEST_MP3"]

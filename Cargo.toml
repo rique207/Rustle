@@ -27,8 +27,12 @@ tokio={version="1",features=["rt-multi-thread","time","io-util","sync"]}
 [patch.crates-io]
 # egui 0.31.1 with src/words.rs, which shows the interface in other languages.
 egui={path="vendor/egui"}
+# egui_glow 0.31.1 that sends each picture to the graphics card in one piece.
+egui_glow={path="vendor/egui_glow"}
 # iroh 1.7.0 built only as a Rust library. Its DLL has too many symbols for MinGW.
 iroh={path="vendor/iroh"}
+# vst3-host 0.13.1 with a longer sleep and a higher priority for the sound of a plug-in.
+vst3-host={path="vendor/vst3-host"}
 [features]
 png=[]
 [build-dependencies]

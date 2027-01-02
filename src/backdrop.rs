@@ -115,6 +115,12 @@ pub struct Look {
     pub tint: [u8; 3],
     pub skin: Skin,
 }
+// Milliseconds that the glass takes in each picture: graphics card and processor.
+#[cfg(feature = "png")]
+pub fn glass_cost(pictures: f32) -> [f32; 2] {
+    let all = std::mem::take(&mut *glass::COST.lock().unwrap());
+    [0, 1].map(|k| all.iter().map(|c| c[k]).sum::<f32>() / pictures)
+}
 pub fn folder() -> PathBuf {
     home().join("backgrounds")
 }

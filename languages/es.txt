@@ -318,7 +318,9 @@ Stereo separation • Left widens, right sums to mono	Separación estéreo • I
 Volume  ·  Double-click for 0 dB  ·  Right-click to automate	Volumen  ·  Doble clic para 0 dB  ·  Clic derecho para automatizar
 Master effects  ·  Right-click for Auto Mix and Auto Master	Efectos del máster  ·  Clic derecho para Auto Mix y Auto Master
 Drag to move, or onto another track to put it inside  ·  Double-click to rename	Arrastra para mover, o sobre otra pista para ponerla dentro  ·  Doble clic para renombrar
-Toggle channel effects	Activar o desactivar los efectos del canal
+Toggle channel effects  ·  Drag onto another channel to copy them all, with Alt to move them	Activa o desactiva los efectos del canal  ·  Arrastra a otro canal para copiarlos todos, con Alt para moverlos
+Effects moved	Efectos movidos
+Effects copied	Efectos copiados
 Send {}% • Drag to adjust, click to disconnect	Envío {}% • Arrastra para ajustar, clic para desconectar
 Main output • right-click to route	Salida principal • clic derecho para enrutar
 Send audio • right-click for routing or sidechain	Enviar audio • clic derecho para rutas o sidechain

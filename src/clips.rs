@@ -41,7 +41,8 @@ impl Studio {
             self.p.tracks.iter().enumerate().map(|(k, t)| format!("{}  {}", k + 1, crate::lang::own(&t.name))).collect();
         let off: Vec<bool> = self.p.tracks.iter().map(Track::offstage).collect();
         // Subtracks have no channel, they play through their main track.
-        let strips: Vec<usize> = (0..names.len()).filter(|&k| k != i && self.p.tracks[k].routing.parent.is_none()).collect();
+        let strips: Vec<usize> = (0..names.len()).filter(|&k| k != i && self.p.has_strip(k)).collect();
+        let inside = self.p.tracks[i].routing.parent.is_some();
         let channel = self.p.channel_of(i).unwrap_or(i);
         let mut through = channel;
         let t = &mut self.p.tracks[i];
@@ -90,7 +91,9 @@ impl Studio {
                             .width(230.)
                             .selected_text(if channel == i { "Its own channel" } else { names[channel].as_str() })
                             .show_ui(ui, |ui| {
-                                ui.choice(&mut through, i, "Its own channel");
+                                if !inside {
+                                    ui.choice(&mut through, i, "Its own channel");
+                                }
                                 for &k in &strips {
                                     ui.choice(&mut through, k, names[k].as_str());
                                 }

@@ -5,6 +5,8 @@ use egui::*;
 // What is being dragged: a track, or an effect slot of a channel.
 pub struct TrackDrag(pub usize);
 pub struct SlotDrag(pub usize, pub usize);
+// All effects of a channel.
+pub struct ChainDrag(pub usize);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spot {
@@ -234,6 +236,14 @@ impl Studio {
             if let Some(t) = self.p.tracks.get(d.0) {
                 ghost(ctx, &t.name, crate::backdrop::hue(t.color));
             }
+        } else if let Some(d) = dragged::<ChainDrag>(ctx) {
+            if let Some(t) = self.p.channel(d.0) {
+                let n = t.inserts.iter().filter(|x| !x.path.as_os_str().is_empty()).count();
+                let sign = if ctx.input(|i| i.modifiers.alt) { egui_phosphor::regular::ARROW_RIGHT } else { egui_phosphor::regular::COPY };
+                let name = if d.0 == usize::MAX { "Master".to_owned() } else { crate::lang::own(&t.name) };
+                let color = if d.0 == usize::MAX { self.accent() } else { crate::backdrop::hue(t.color) };
+                ghost(ctx, &format!("{sign}  FX  ·  {name}  ·  {n}"), color);
+            }
         } else if let Some(d) = dragged::<SlotDrag>(ctx) {
             let slot = self.p.channel(d.0).and_then(|t| t.inserts.get(d.1));
             if let Some(s) = slot {
@@ -269,6 +279,44 @@ impl Studio {
         }
         self.fx.editing = None;
         self.changed = true;
+    }
+    // All effects of a channel go behind those of another one: copies, or the effects themselves.
+    pub fn send_chain(&mut self, i: usize, dest: usize, whole: bool) {
+        if i == dest || self.p.channel(dest).is_none() || self.p.channel(i).is_none() {
+            return;
+        }
+        let real = |x: &host::Insert| !x.path.as_os_str().is_empty();
+        if whole {
+            let n = self.p.channel(i).map_or(0, |t| t.inserts.len());
+            for j in 0..n {
+                if self.p.channel(i).is_some_and(|t| real(&t.inserts[j])) {
+                    self.send_slot(i, j, dest);
+                }
+            }
+            if let Some(t) = self.p.channel_mut(i) {
+                t.inserts.clear();
+            }
+            self.status = "Effects moved".into();
+            return;
+        }
+        // The copies start with what the knobs say right now.
+        if let Some(t) = self.p.channel_mut(i) {
+            for x in &mut t.inserts {
+                if let Err(e) = x.capture() {
+                    self.status = e;
+                }
+            }
+        }
+        let mut all: Vec<_> = self.p.channel(i).map_or(vec![], |t| t.inserts.iter().filter(|x| real(x)).cloned().collect());
+        all.iter_mut().for_each(host::Insert::part);
+        let list = &mut self.p.channel_mut(dest).unwrap().inserts;
+        while list.last().is_some_and(|x| !real(x)) {
+            list.pop();
+        }
+        list.extend(all);
+        self.fx.wake = true;
+        self.changed = true;
+        self.status = "Effects copied".into();
     }
     // Moves an effect to the end of another channel.
     pub fn send_slot(&mut self, i: usize, j: usize, dest: usize) {
@@ -306,6 +354,65 @@ mod tests {
             })
             .collect();
         s
+    }
+    #[test]
+    fn all_effects_go_to_another_channel() {
+        use crate::native::Kind;
+        let mut s = studio(&[("A", None), ("B", None)]);
+        let mut fx = Kind::Reverb.insert();
+        fx.wet = 0.3;
+        s.p.tracks[0].inserts = vec![fx, host::Insert::default(), Kind::Delay.insert()];
+        s.p.tracks[1].inserts = vec![Kind::Compressor.insert(), host::Insert::default()];
+        let names = |s: &Studio, i: usize| s.p.channel(i).unwrap().inserts.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        let [c, r, d] = [Kind::Compressor, Kind::Reverb, Kind::Delay].map(|k| k.insert().name);
+        s.send_chain(0, 1, false);
+        assert_eq!(names(&s, 1), [c.clone(), r.clone(), d.clone()]);
+        assert_eq!((names(&s, 0).len(), s.p.tracks[1].inserts[1].wet, s.changed), (3, 0.3, true));
+        // The copies have pictures of their own.
+        assert!(!std::sync::Arc::ptr_eq(&s.p.tracks[0].inserts[0].scope, &s.p.tracks[1].inserts[1].scope));
+        s.send_chain(1, usize::MAX, true);
+        let bus = names(&s, usize::MAX);
+        assert!(s.p.tracks[1].inserts.is_empty() && bus[bus.len() - 3..] == [c, r, d]);
+        s.send_chain(0, 0, false);
+        assert_eq!(names(&s, 0).len(), 3);
+    }
+    // The hand on the FX button of one channel, let go over another one.
+    #[test]
+    fn the_fx_button_is_dragged() {
+        for alt in [false, true] {
+            let mut s = studio(&[("A", None), ("B", None)]);
+            s.p.bus.inserts.clear();
+            s.p.tracks[0].inserts = vec![crate::native::Kind::Reverb.insert(), crate::native::Kind::Delay.insert()];
+            let ctx = Context::default();
+            let mut time = 0.;
+            let mut show = |s: &mut Studio, events: Vec<Event>| {
+                time += 0.05;
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 420.)));
+                let modifiers = Modifiers { alt, ..Default::default() };
+                let out = ctx.run(RawInput { screen_rect, time: Some(time), events, modifiers, ..Default::default() }, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| s.console(ui));
+                    s.carry(ctx);
+                });
+                out.shapes.into_iter().filter_map(|c| if let Shape::Text(t) = c.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())) } else { None }).collect::<Vec<_>>()
+            };
+            show(&mut s, vec![]);
+            let all = show(&mut s, vec![]);
+            // The master, A and B.
+            let fx: Vec<Pos2> = all.iter().filter(|t| t.0 == "FX").map(|t| t.1).collect();
+            assert_eq!(fx.len(), 3, "{all:?}");
+            let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers { alt, ..Default::default() } };
+            show(&mut s, vec![Event::PointerMoved(fx[1])]);
+            show(&mut s, vec![press(fx[1], true)]);
+            show(&mut s, vec![Event::PointerMoved(fx[1] + vec2(20., 0.))]);
+            show(&mut s, vec![Event::PointerMoved(fx[2])]);
+            let all = show(&mut s, vec![]);
+            assert!(all.iter().any(|t| t.0.contains("FX  ·  A  ·  2")), "{all:?}");
+            show(&mut s, vec![press(fx[2], false)]);
+            show(&mut s, vec![]);
+            let count = [0, 1].map(|i| s.p.tracks[i].inserts.len());
+            assert_eq!(count, if alt { [0, 2] } else { [2, 2] });
+            assert!(!s.p.tracks[0].bypass && !s.p.tracks[1].bypass, "a drag is no click");
+        }
     }
     #[test]
     fn copied_clips_follow_their_track() {

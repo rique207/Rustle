@@ -289,8 +289,12 @@ struct Studio {
     meter: f32,
     peaks: Vec<f32>,
     lastsave: Instant,
+    // Plug-ins that were open tell their settings.
+    asking: Option<project::Asked>,
     // When the window was drawn last.
     drawn: Instant,
+    // Where the playhead was shown last, in seconds of the song.
+    shown: (f64, Instant),
     // The last automatic save went wrong.
     save_failed: bool,
     // Changed since the last copy of a song that has no file.
@@ -309,6 +313,33 @@ struct Studio {
     auto: auto::Auto,
     ai: mcp::Desk,
     co: co::Desk,
+}
+// The sound comes in blocks of about 20 ms, which do not fit to the pictures of a screen: the
+// playhead would stand still in one and jump in the next. It runs by the clock, and is drawn
+// gently to where the sound is. After a jump in the song it is there at once.
+fn glide(last: f64, passed: f64, real: f64) -> f64 {
+    let guess = last + passed;
+    let off = real - guess;
+    if off.abs() > 0.09 { real } else { (guess + off * (passed * 5.).min(1.)).max(last) }
+}
+#[test]
+fn the_playhead_moves_evenly() {
+    // Blocks of 20 ms and pictures of 16.7 ms.
+    let real = |t: f64| (t / 0.02).floor() * 0.02;
+    let dt = 1. / 60.;
+    let (mut at, mut steps) = (0., vec![]);
+    for k in 1..600 {
+        let t = k as f64 * dt;
+        let new = glide(at, dt, real(t));
+        assert!((new - t).abs() < 0.025, "{new} at {t}");
+        steps.push(new - at);
+        at = new;
+    }
+    let (least, most) = steps[120..].iter().fold((1f64, 0f64), |m, s| (m.0.min(*s), m.1.max(*s)));
+    assert!(least > dt * 0.85 && most < dt * 1.15, "{least} {most}");
+    // To another place, and back in a loop.
+    assert_eq!(glide(at, dt, 60.), 60.);
+    assert_eq!(glide(60., dt, 2.), 2.);
 }
 fn open_dialog() -> FileDialog {
     FileDialog::new().add_filter("Rustle and FL Studio projects", &["rustle", "flp"])
@@ -440,6 +471,8 @@ impl Studio {
             peaks: vec![],
             lastsave: Instant::now(),
             drawn: Instant::now(),
+            shown: (0., Instant::now()),
+            asking: None,
             save_failed: false,
             unkept: false,
             check: Instant::now(),
@@ -601,14 +634,27 @@ impl Studio {
             .with_tempo(Some(self.p.bpm as f64));
         state.project_time_samples = a.state.pos.load(Relaxed) as i64;
         state.project_time_music = Some(self.head as f64 / 4.);
-        for t in self.p.tracks.iter().chain(std::iter::once(&self.p.bus)) {
-            for slot in t.instrument.iter().chain(&t.inserts) {
-                if let Some(live) = &slot.live {
-                    if let Ok(mut plug) = live.control.lock() {
-                        let _ = plug.set_transport_state(state);
+        // Each one answers from its own process, and a large song has dozens. One thread tells them
+        // in the right order, and the window goes on.
+        type Word = (Vec<std::sync::Arc<host::Live>>, vst3_host::transport::TransportState);
+        static WORDS: std::sync::OnceLock<std::sync::mpsc::Sender<Word>> = std::sync::OnceLock::new();
+        let words = WORDS.get_or_init(|| {
+            let (tx, rx) = channel::<Word>();
+            std::thread::spawn(move || {
+                for (all, state) in rx {
+                    for live in all {
+                        if let Ok(mut plug) = live.control.lock() {
+                            let _ = plug.set_transport_state(state);
+                        }
                     }
                 }
-            }
+            });
+            tx
+        });
+        let all = self.p.tracks.iter().chain([&self.p.bus]).flat_map(|t| t.instrument.iter().chain(&t.inserts));
+        let all: Vec<_> = all.filter_map(|s| s.live.clone()).collect();
+        if !all.is_empty() {
+            let _ = words.send((all, state));
         }
     }
     fn play(&mut self) {
@@ -1308,7 +1354,11 @@ impl Studio {
                     }));
                 }
             }
-            self.head = a.state.pos.load(Relaxed) as f32 * self.p.bpm / (15. * a.hz as f32);
+            let real = a.state.pos.load(Relaxed) as f64 / a.hz as f64;
+            let now = Instant::now();
+            let at = if a.state.run.load(Relaxed) { glide(self.shown.0, (now - self.shown.1).as_secs_f64(), real) } else { real };
+            self.shown = (at, now);
+            self.head = (at * self.p.bpm as f64 / 15.) as f32;
             self.meter = (self.meter * 0.9).max(f32::from_bits(a.state.peak.swap(0, Relaxed)));
             self.peaks.resize(a.meters.len(), 0.);
             for (v, m) in self.peaks.iter_mut().zip(&a.meters) {
@@ -1360,6 +1410,14 @@ impl Studio {
                 }
             }
         }
+        if let Some(Ok(answers)) = self.asking.as_ref().map(|rx| rx.try_recv()) {
+            self.asking = None;
+            if self.p.told(answers).0 {
+                // Saved with the next picture.
+                self.dirty = true;
+                self.lastsave = Instant::now().checked_sub(self.p.patience()).unwrap_or(self.lastsave);
+            }
+        }
         if !self.recording()
             && self.saving.is_none()
             && self.path.is_some()
@@ -1371,7 +1429,9 @@ impl Studio {
                 && self.fx.window.is_some()
             {
                 let mut opened = std::mem::take(&mut self.fx.opened);
-                self.dirty |= self.p.capture_some(&opened).unwrap_or(true);
+                if self.asking.is_none() {
+                    self.asking = self.p.ask_some(&opened);
+                }
                 // The one that is open may still be changed.
                 opened.retain(|l| self.fx.window.as_ref().is_some_and(|w| std::sync::Arc::ptr_eq(l, &w.0)));
                 opened.truncate(1);

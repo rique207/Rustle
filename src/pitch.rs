@@ -380,7 +380,10 @@ impl Pitch {
         p
     }
     pub fn start(&mut self, p: &Project, output: &str, driver:usize) -> project::Result<()> {
-        let a = Audio::configured(&self.solo(p),driver,output,"",0)?;
+        // Headphones that are switched off. The song plays through the output of Windows then, and
+        // so does this.
+        let solo = self.solo(p);
+        let a = Audio::configured(&solo, driver, output, "", 0).or_else(|e| Audio::configured(&solo, 0, "", "", 0).map_err(|_| e))?;
         let step = 15. * a.hz as f32 / p.bpm;
         a.state.seek.store((self.cue * step) as u64 + 1, Relaxed);
         a.state
@@ -1138,6 +1141,16 @@ fn detect() {
         assert!((key - want).abs() < 0.12, "{keys:?}");
     }
     assert!((tones[1].a - 4.).abs() < 0.6 && tones[0].b == tones[1].a);
+}
+#[test]
+fn headphones_that_are_gone_do_not_stop_the_editor() {
+    let mut p = Project::blank();
+    p.tracks.push(Track::sample("Voice".into(), vec![[0.; 2]; 48000], 48000, p.bpm, 0.));
+    let clip = p.tracks[0].clips[0].clone();
+    let mut editor = Pitch::new(0, &clip, &p.tracks[0], p.bpm);
+    let any = Audio::configured(&p, 0, "", "", 0).is_ok();
+    assert_eq!(editor.start(&p, "Headphones that are gone", 0).is_ok(), any);
+    assert_eq!(editor.active(), any);
 }
 #[test]
 fn center_variation_and_reopening() {

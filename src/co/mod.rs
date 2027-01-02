@@ -154,6 +154,7 @@ pub struct Desk {
     // When a knob of a plug-in was last turned, and of which ones.
     pub knob: Option<Instant>,
     pub turned: Vec<Arc<crate::host::Live>>,
+    asking: Option<crate::project::Asked>,
     // The song was changed here.
     pub due: bool,
     // Another song was opened.
@@ -414,12 +415,26 @@ impl Studio {
         } else if self.history && !self.changed {
             self.co_flow();
         }
-        if self.co.knob.is_some_and(|t| t.elapsed().as_millis() > 1200) {
+        if self.co.knob.is_some_and(|t| t.elapsed().as_millis() > 1200) && self.co.asking.is_none() {
             self.co.knob = None;
             let turned = std::mem::take(&mut self.co.turned);
-            if self.co.live && self.p.capture_some(&turned).unwrap_or(false) {
-                self.changed = true;
+            if self.co.live {
+                self.co.asking = self.p.ask_some(&turned);
             }
+        }
+        match self.co.asking.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(answers)) => {
+                self.co.asking = None;
+                let (changed, again) = self.p.told(answers);
+                self.changed |= changed;
+                if !again.is_empty() {
+                    self.co.knob = Some(Instant::now());
+                    self.co.turned.extend(again);
+                }
+            }
+            Some(Err(TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            Some(Err(TryRecvError::Disconnected)) => self.co.asking = None,
+            None => {}
         }
         if self.co.again.is_some_and(|t| t.elapsed().as_secs() >= 2) {
             self.co.again = None;

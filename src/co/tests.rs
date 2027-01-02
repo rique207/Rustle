@@ -219,7 +219,12 @@ fn everybody_has_recording_channels_of_their_own() {
         s.new_take();
         settled(s);
     }
-    run(&mut a, "the takes", |a| same(a) && a[2].p.tracks.len() == 9);
+    // Tracks of the same moment are put in order by each on their own, so "order" alone may differ.
+    let order = doc::Key::Song("order".into());
+    let level = |s: &Studio| doc::diff(&s.co.mirror, &s.co.truth).iter().all(|(k, _)| *k == order);
+    run(&mut a, "the takes", |a| {
+        a.iter().all(|s| !s.co.due && s.co.pending.is_empty() && s.co.mirror == a[0].co.mirror && level(s) && s.p.tracks.len() == 9)
+    });
     assert_eq!([on(&a[0]), on(&a[1]), on(&a[2])], [vec![0], vec![2], vec![]]);
     for s in &a {
         let mut to: Vec<_> = s.p.tracks[7..].iter().map(|t| t.routing.parent).collect();
@@ -231,7 +236,8 @@ fn everybody_has_recording_channels_of_their_own() {
     let lane = doc::json(&(crate::project::REC, 0f32, 1f32, [[0f32, 1f32]]));
     a[1].co.truth.insert(doc::Key::Track(id, format!("lane0/{}", crate::project::REC)), lane);
     a[1].co_bring();
-    assert!(!a[1].p.tracks[3].rec && a[1].co.mirror == a[1].co.truth);
+    assert!(!a[1].p.tracks[3].rec && level(&a[1]));
+    assert_eq!(on(&a[1]), [2]);
 }
 #[test]
 fn a_stranger_cannot_reach_files() {

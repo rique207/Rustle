@@ -181,10 +181,15 @@ pub fn of(p: &Project, names: &mut Names, old: &Doc, sums: Sums) -> Option<Doc> 
         field("icon", json(&crate::badge::name(t.icon)));
         field("bands", json(&(t.native.bands, t.native.pulse)));
         let mut lanes: HashMap<&str, usize> = HashMap::new();
-        for l in t.native.lanes.iter().chain(&t.rec_lane()) {
+        for l in &t.native.lanes {
             let n = lanes.entry(&l.0).or_default();
             field(&format!("lane{n}/{}", l.0), json(l));
             *n += 1;
+        }
+        // Everybody has recording channels of their own. Version 1.6.6 shared them, and what it
+        // sent stays in the list as it is.
+        if let Some((k, v)) = old.get_key_value(&Key::Track(id, format!("lane0/{}", crate::project::REC))) {
+            doc.insert(k.clone(), v.clone());
         }
         for (k, notes) in t.patterns.iter().enumerate() {
             let (name, notes_were) = was.patterns.get(k).cloned().unwrap_or_else(|| (fresh(), vec![]));
@@ -458,9 +463,8 @@ fn build(
     if let Some((bands, pulse)) = field("bands").and_then(|v| read(v)) {
         (t.native.bands, t.native.pulse) = (bands, pulse);
     }
-    let many = lanes.len();
     lanes.retain(|l| l.0 != crate::project::REC);
-    t.rec = lanes.len() < many;
+    t.rec = old.is_some_and(|t| t.rec);
     // In the order they had.
     if let Some(old) = old {
         let place = |n: &str| old.native.lanes.iter().position(|l| l.0 == n).unwrap_or(usize::MAX);

@@ -168,14 +168,70 @@ fn two_ways_never_close_a_circle() {
     a[0].p.tracks[0].routing.sends = vec![(1, 0.5, false)];
     a[1].p.tracks[1].routing.sends = vec![(0, 0.5, false)];
     a[1].p.tracks[2].routing.cut = true;
-    a[1].p.tracks[2].rec = true;
     a[1].p.tracks[2].icon = crate::badge::find("rocket");
     a.iter_mut().for_each(done);
     run(&mut a, "the ways", |a| a.iter().all(|s| !s.co.due && s.co.pending.is_empty()) && a[0].co.truth == a[1].co.truth && doc::sum(&a[0].co.mirror) == doc::sum(&a[1].co.mirror));
     a.iter().for_each(|s| s.p.validate().unwrap());
     assert_eq!(crate::badge::name(a[0].p.tracks[2].icon), "rocket");
-    assert!(a[0].p.tracks[2].rec && !a[0].p.tracks[3].rec && a[0].p.tracks[2].native.lanes == a[1].p.tracks[2].native.lanes);
     assert!(a[0].p.tracks[2].routing.cut && !a[0].p.tracks[3].routing.cut);
+}
+#[test]
+fn a_song_i_was_in_is_remembered() {
+    let mut a = party(2);
+    let code = a[0].co.code().unwrap();
+    let ctx = Context::default();
+    assert!(a[1].co_shared().is_empty());
+    for _ in 0..2 {
+        a[1].co.came = Some(format!("Come in: {code}"));
+        a[1].co_step(&ctx);
+        a[1].co_step(&ctx);
+    }
+    // Once in the list, also after the second time, and it leads to the same place.
+    let list = a[1].co_shared();
+    assert_eq!((list.len(), &*list[0].host, &list[0].title), (1, "Bia", &a[1].p.title));
+    assert_eq!(read_invite(&list[0].code), read_invite(&code));
+    a[1].co_leave();
+    assert_eq!(a[1].co_shared().len(), 1);
+    assert!(a[0].co_shared().is_empty(), "the own song is in the other list");
+}
+#[test]
+fn everybody_has_recording_channels_of_their_own() {
+    let mut a = party(3);
+    let settled = |s: &mut Studio| {
+        s.changed = false;
+        done(s);
+    };
+    let on = |s: &Studio| s.p.tracks.iter().enumerate().filter(|(_, t)| t.rec).map(|(i, _)| i).collect::<Vec<_>>();
+    for (k, i) in [(0, 0), (1, 2), (2, 2)] {
+        a[k].arm_track(i);
+        settled(&mut a[k]);
+    }
+    a[1].p.tracks[2].level = 0.37;
+    a[0].p.tracks[2].name = "Kin".into();
+    a.iter_mut().for_each(settled);
+    run(&mut a, "the changes", |a| same(a) && a.iter().all(|s| s.p.tracks[2].level == 0.37 && s.p.tracks[2].name == "Kin"));
+    assert_eq!([on(&a[0]), on(&a[1]), on(&a[2])], [vec![0], vec![2], vec![2]]);
+    // One goes out. The others keep theirs, and each take goes to its own.
+    a[2].arm_track(2);
+    settled(&mut a[2]);
+    for s in &mut a[..2] {
+        s.sel = 3;
+        s.new_take();
+        settled(s);
+    }
+    run(&mut a, "the takes", |a| same(a) && a[2].p.tracks.len() == 9);
+    assert_eq!([on(&a[0]), on(&a[1]), on(&a[2])], [vec![0], vec![2], vec![]]);
+    for s in &a {
+        let mut to: Vec<_> = s.p.tracks[7..].iter().map(|t| t.routing.parent).collect();
+        to.sort();
+        assert_eq!(to, [Some(0), Some(2)]);
+    }
+    // What version 1.6.6 sends changes nothing here, and everybody still has the same list.
+    let id = a[0].p.tracks[3].id;
+    let lane = doc::json(&(crate::project::REC, 0f32, 1f32, [[0f32, 1f32]]));
+    a[1].co.truth.insert(doc::Key::Track(id, format!("lane0/{}", crate::project::REC)), lane);
+    a[1].co_bring();
+    assert!(!a[1].p.tracks[3].rec && a[1].co.mirror == a[1].co.truth);
 }
 #[test]
 fn a_stranger_cannot_reach_files() {

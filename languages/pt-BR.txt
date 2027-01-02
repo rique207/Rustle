@@ -784,6 +784,9 @@ Unsaved work	Trabalho não salvo
 Unsaved work, one step earlier	Trabalho não salvo, um passo antes
 Recover	Recuperar
 Projects	Projetos
+Shared projects	Projetos compartilhados
+Enter this song again. Your friend has to have it open.	Entrar nessa música de novo. Seu amigo precisa estar com ela aberta.
+Enter	Entrar
 {} of {}	{} de {}
 Search	Buscar
 List	Lista

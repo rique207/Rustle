@@ -41,6 +41,16 @@ struct Book {
     songs: HashMap<PathBuf, Invite>,
     // Seconds that getting online and finding a friend took the last time.
     took: [Option<f32>; 2],
+    // Songs of friends, the last one first.
+    shared: Vec<Shared>,
+}
+// A song of a friend that I was in. Its invite lets me come back with one click.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Shared {
+    pub code: String,
+    pub title: String,
+    pub host: String,
+    pub time: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Invite {
@@ -155,6 +165,10 @@ pub struct Desk {
     tapes: HashMap<u32, tape::Tape>,
     taped: tape::Sent,
     book: Option<Book>,
+    // The invite that is being used, until the song is there.
+    came: Option<String>,
+    #[cfg(test)]
+    pub tried: u32,
     invite: Option<Invite>,
     net: Option<Net>,
     pub guest: bool,
@@ -273,8 +287,20 @@ impl Desk {
         *self = Self { open, book, ..Default::default() };
     }
 }
+#[cfg(test)]
+impl Desk {
+    pub fn known_song(&mut self, code: &str, title: &str, host: &str) {
+        let one = Shared { code: code.into(), title: title.into(), host: host.into(), time: 1_700_000_000 };
+        self.book = Some(Book { shared: vec![one], ..Default::default() });
+    }
+}
 #[cfg(feature = "png")]
 impl Desk {
+    pub fn pretend_shared(&mut self, n: usize, now: u64) {
+        let all = [("geracao de ouro", "Mathias", 900), ("Night Bus", "Kinn", 90000), ("A Very Long Song Name That Does Not Fit On The Card", "Ana", 700000), ("Beat 4", "Mathias", 2000000)];
+        let shared = all.iter().take(n).map(|s| Shared { code: s.0.into(), title: s.0.into(), host: s.1.into(), time: now - s.2 }).collect();
+        self.book = Some(Book { shared, ..Default::default() });
+    }
     pub fn waiting_to_enter(&mut self) {
         *self = Self { open: true, guest: true, way: Some(Way::new(25.)), ..Default::default() };
         self.way.as_mut().unwrap().begun -= std::time::Duration::from_secs(11);
@@ -342,6 +368,7 @@ impl Studio {
         for m in news {
             self.co_hear(m);
         }
+        self.co_remember();
         if let Some(rx) = &self.co.summing {
             match rx.try_recv() {
                 Ok(list) => {
@@ -475,6 +502,10 @@ impl Studio {
         }
     }
     pub fn co_join(&mut self, text: &str, ctx: &Context) -> bool {
+        #[cfg(test)]
+        {
+            self.co.tried += 1;
+        }
         let Some((id, token)) = read_invite(text) else { return false };
         if self.co.code().is_some_and(|c| read_invite(&c).is_some_and(|c| c.0 == id)) {
             self.co.trouble = "This is your own invite. Send it to a friend.".into();
@@ -496,7 +527,31 @@ impl Studio {
         let ctx = ctx.clone();
         self.co.net = Some(Net::open(device, Some(id), move || ctx.request_repaint_after(SOON)));
         (self.co.guest, self.co.token, self.co.open) = (true, token, true);
+        self.co.came = Some(text.trim().to_owned());
         true
+    }
+    pub fn co_shared(&mut self) -> Vec<Shared> {
+        self.co.book.get_or_insert_with(Book::open).shared.clone()
+    }
+    pub fn co_forget(&mut self, code: &str) {
+        let book = self.co.book.get_or_insert_with(Book::open);
+        book.shared.retain(|s| s.code != code);
+        book.save();
+    }
+    // I am in: the start page offers this song from now on.
+    fn co_remember(&mut self) {
+        if !self.co.live || !self.co.guest {
+            return;
+        }
+        let Some(host) = self.co.people.iter().find(|p| p.id == 0).map(|p| p.name.clone()) else { return };
+        let Some(code) = self.co.came.take() else { return };
+        let (id, title) = (read_invite(&code), self.p.title.clone());
+        let time = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
+        let book = self.co.book.get_or_insert_with(Book::open);
+        book.shared.retain(|s| read_invite(&s.code) != id);
+        book.shared.insert(0, Shared { code, title, host, time });
+        book.shared.truncate(20);
+        book.save();
     }
     pub fn co_leave(&mut self) {
         let guest = self.co.guest;
@@ -1106,6 +1161,10 @@ impl Studio {
         doc::render(&view, &mut self.p, &mut names, Some(&touched), &mut find);
         self.co.names = names;
 
+        // My recording channels are known again after the connection was gone.
+        for t in self.p.tracks.iter_mut().filter(|t| !ids.contains(&t.id)) {
+            t.rec = self.prefs.armed.contains(&t.id);
+        }
         let now: HashMap<u64, usize> = self.p.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         if ids.len() != self.p.tracks.len() || ids.iter().enumerate().any(|(i, t)| now.get(t) != Some(&i)) {
             let ways: Vec<_> = self.p.tracks.iter().map(|t| t.routing.clone()).collect();
@@ -1147,10 +1206,14 @@ impl Studio {
         self.prev = self.p.clone();
         // A friend with an older version still sends it. It changes nothing here.
         for (k, v) in &news {
-            if let (Key::Track(_, f), Some(v)) = (k, v) {
-                if f == doc::MUTE {
+            match (k, v) {
+                (Key::Track(_, f), Some(v)) if f == doc::MUTE || f.ends_with(crate::project::REC) => {
                     self.co.mirror.insert(k.clone(), v.clone());
                 }
+                (Key::Track(_, f), None) if f.ends_with(crate::project::REC) => {
+                    self.co.mirror.remove(k);
+                }
+                _ => {}
             }
         }
         self.co_besides(&news, &view, before);

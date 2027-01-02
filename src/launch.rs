@@ -569,6 +569,7 @@ impl Studio {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 self.launch_recover(ui);
+                self.launch_shared(ui, ac);
                 if !any {
                     self.launch_first(ui, ac);
                     return;
@@ -868,6 +869,59 @@ impl Studio {
             }
         }
     }
+    // Songs of friends, below the own ones. One click goes back in, without the invite.
+    fn launch_shared(&mut self, ui: &mut Ui, ac: Color32) {
+        let list = self.co_shared();
+        if list.is_empty() {
+            return;
+        }
+        let mut go = None;
+        let mut gone = None;
+        TopBottomPanel::bottom("launch-shared").exact_height(118.).show_separator_line(false).frame(egui::Frame::NONE).show_inside(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
+            rule(ui, r.with_max_y(r.top() + 1.).with_min_x(r.left() + 8.).with_max_x(r.right() - 16.));
+            let ink = ui.visuals().text_color();
+            let w = line(ui.painter(), r.with_min_x(r.left() + 8.), "Shared projects", word(15.), ink);
+            line(ui.painter(), r.with_min_x(r.left() + 18. + w), &list.len().to_string(), figure(12.), sub(ui));
+            ScrollArea::horizontal().id_salt("shared").auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.);
+                    for s in &list {
+                        let (r, b) = ui.allocate_exact_size(vec2(244., 68.), Sense::click());
+                        let b = b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Enter this song again. Your friend has to have it open.");
+                        b.context_menu(|ui| {
+                            if ui.button("Enter").clicked() {
+                                go = Some(s.code.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Remove from this list").clicked() {
+                                gone = Some(s.code.clone());
+                                ui.close_menu();
+                            }
+                        });
+                        if b.clicked() {
+                            go = Some(s.code.clone());
+                        }
+                        let hot = ui.ctx().animate_bool_with_time(b.id, b.hovered() || b.has_focus(), 0.12);
+                        let (r, p, v) = (r.shrink(4.), ui.painter(), ui.visuals());
+                        p.rect_filled(r, 10, v.extreme_bg_color.lerp_to_gamma(v.text_color(), 0.05 * hot));
+                        p.text(r.left_center() + vec2(25., 0.), Align2::CENTER_CENTER, icon::USERS_THREE, word(20.), sub(ui).lerp_to_gamma(ac, hot));
+                        let at = |y: f32| Rect::from_min_max(pos2(r.left() + 48., r.top() + y), pos2(r.right() - 12., r.top() + y + 18.));
+                        line(p, at(12.), &crate::lang::own(&s.title), word(13.5), ink);
+                        let who = line(p, at(31.).with_max_x(r.left() + 130.), &crate::lang::own(&s.host), word(11.5), sub(ui));
+                        line(p, at(31.).with_min_x(r.left() + 58. + who), &modified(s.time), word(11.5), sub(ui));
+                    }
+                });
+            });
+        });
+        if let Some(code) = gone {
+            self.co_forget(&code);
+        }
+        if let Some(code) = go.filter(|_| !self.launch_busy()) {
+            self.co_join(&code, &ui.ctx().clone());
+        }
+    }
     fn launch_head(&mut self, ui: &mut Ui, state: &mut State, shown: usize, ac: Color32) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
         let ink = ui.visuals().text_color();
@@ -1070,6 +1124,7 @@ impl Studio {
             }
             self.prefs.recent.push(path);
         }
+        self.co.pretend_shared(4, now());
         self.landing = true;
     }
 }
@@ -1234,6 +1289,7 @@ fn project_list() {
     assert_eq!(tail(r"D:\Music\Song"), r"D:\Music\Song");
     assert_eq!(tail(r"C:\Users\me\Music\Songs\One"), r"…\Music\Songs\One");
     let mut s = Studio::new(None);
+    s.prefs.faces.clear();
     s.p = Project::demo();
     for name in ["a", "b", "a"] {
         s.path = Some(PathBuf::from(format!("{name}.rustle")));
@@ -1306,6 +1362,44 @@ fn the_first_screen_works_with_the_keyboard() {
     assert_eq!((state.find.as_str(), name(&state).as_str()), ("tw", "two"));
     assert_eq!(show(&mut s, small, vec![Event::Text("x".into())]).find, "twx");
     assert_eq!(show(&mut s, small, vec![press(Key::Escape)]).find, "");
+}
+// The page finds a place of the screen where some text stands.
+#[test]
+fn a_song_of_a_friend_opens_with_one_click() {
+    let mut s = Studio::new(None);
+    s.landing = true;
+    let ctx = Context::default();
+    let mut time = 0.;
+    let mut show = |s: &mut Studio, events: Vec<Event>| {
+        time += 0.1;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 700.)));
+        let out = ctx.run(RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| s.welcome(ctx));
+        out.shapes.into_iter().filter_map(|c| if let Shape::Text(t) = c.shape { Some((t.galley.text().to_owned(), t.pos)) } else { None }).collect::<Vec<_>>()
+    };
+    let find = |all: &[(String, Pos2)], n: &str| all.iter().find(|t| t.0 == n).map(|t| t.1);
+    show(&mut s, vec![]);
+    assert!(find(&show(&mut s, vec![]), "Shared projects").is_none(), "nothing to show yet");
+    // With and without songs of my own.
+    for own in [vec![], vec![PathBuf::from("one.rustle")]] {
+        s.prefs.recent = own.clone();
+        s.co.known_song("not an invite", "Night Bus", "Kinn");
+        show(&mut s, vec![]);
+        let all = show(&mut s, vec![]);
+        let (head, song) = (find(&all, "Shared projects").unwrap(), find(&all, "Night Bus").unwrap());
+        assert!(song.y > head.y && song.y < 700. && find(&all, "Kinn").is_some());
+        if !own.is_empty() {
+            assert!(find(&all, "Projects").unwrap().y < head.y);
+        }
+        assert_eq!(s.co.tried, 0);
+        for pressed in [true, false] {
+            let at = song + vec2(6., 6.);
+            show(&mut s, vec![Event::PointerMoved(at)]);
+            show(&mut s, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        assert_eq!(std::mem::take(&mut s.co.tried), 1);
+    }
+    s.co_forget("not an invite");
+    assert!(s.co_shared().is_empty());
 }
 #[test]
 fn every_button_at_the_side_does_what_it_says() {

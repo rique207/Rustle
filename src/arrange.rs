@@ -188,8 +188,10 @@ impl Studio {
     }
     // The menu command also removes tracks that were created and never used.
     pub fn remove_empty_tracks(&mut self) {
+        // A friend may record into a main track that is empty here, and only they know it.
+        let friends = self.co.live();
         for t in &mut self.p.tracks {
-            t.used = true;
+            t.used = !friends || t.routing.parent.is_some();
         }
         let before = self.p.tracks.len();
         if self.tidy_tracks() {
@@ -211,9 +213,22 @@ impl Studio {
         }
         let t = &mut self.p.tracks[i];
         t.rec = !t.rec;
-        if t.rec {
-            self.rec_home = t.id;
+        let (id, on) = (t.id, t.rec);
+        if on {
+            self.rec_home = id;
+            // Friends do not see the button. An empty track must not go to their Mixer.
+            t.bus.get_or_insert(false);
         }
+        self.prefs.armed.retain(|a| *a != id);
+        if on {
+            self.prefs.armed.push(id);
+            let many = self.prefs.armed.len().saturating_sub(200);
+            self.prefs.armed.drain(..many);
+        }
+        if !cfg!(test) {
+            self.persist();
+        }
+        let t = &self.p.tracks[i];
         self.status = if t.rec { "Recordings now go inside this track, and it always stays" } else { "No longer a recording channel" }.into();
         self.changed = true;
     }
@@ -515,7 +530,7 @@ mod tests {
         // Nothing was recorded: the take goes, the channel stays.
         assert!(s.tidy_tracks());
         assert_eq!(s.p.tracks.len(), 3);
-        // A friend has one too. Mine is still the one I used last, unless I select theirs.
+        // With two of them it is the one I used last, unless I select the other.
         s.p.tracks[2].rec = true;
         assert_eq!(s.rec_channel(), Some(1));
         s.sel = 2;

@@ -82,6 +82,8 @@ struct Prefs {
     delays: Vec<(String, f32)>,
     // How far the buffer had to grow, for each driver and output.
     steps: Vec<(String, usize)>,
+    // My recording channels in the songs of friends, by the numbers of their tracks.
+    armed: Vec<u64>,
     light: bool,
     theme: usize,
     scale: f32,

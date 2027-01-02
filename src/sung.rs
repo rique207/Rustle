@@ -267,6 +267,9 @@ struct Pulse {
     right: f64,
     gain: f32,
     mark: Option<u32>,
+    // The vibration on the other side of the place, and how much of it is heard.
+    other: f64,
+    mix: f32,
 }
 // What is being played. Kept between samples, so the pitch can move freely.
 #[derive(Clone, Copy, Default)]
@@ -295,7 +298,7 @@ impl Singer {
             let k = v.at(time).checked_sub(1).filter(|&k| v.gap(k, true).is_some_and(|g| v.marks[k].0 + g > time));
             let at = k.map_or(time, |k| v.marks[k].0);
             *self = Self { live: true, time, count: 1, ..Default::default() };
-            self.pulses[0] = Pulse { at, from: at, left: 0., right: hz * 0.004, gain: 1., mark: k.map(|k| k as u32) };
+            self.pulses[0] = Pulse { at, from: at, left: 0., right: hz * 0.004, gain: 1., mark: k.map(|k| k as u32), ..Default::default() };
         }
         while self.count < MOST {
             let (next, right) = self.follow(v, pitch, plain, hz);
@@ -313,7 +316,11 @@ impl Singer {
             let u = if d < 0. { -d / p.left.max(1e-9) } else { d / p.right.max(1e-9) };
             if u < 1. {
                 let w = (0.5 + 0.5 * (std::f32::consts::PI * u as f32).cos()) * p.gain;
-                let s = read(p.from + d);
+                let mut s = read(p.from + d);
+                if p.mix > 0. {
+                    let o = read(p.other + d);
+                    (0..2).for_each(|k| s[k] += (o[k] - s[k]) * p.mix);
+                }
                 y[0] += s[0] * w;
                 y[1] += s[1] * w;
             }
@@ -349,7 +356,7 @@ impl Singer {
         let breath = hz * 0.004;
         let aside = |at: f64| {
             let d = at - last.at;
-            (Pulse { at, from: at, left: d, right: d, gain: 1., mark: None }, d)
+            (Pulse { at, from: at, left: d, right: d, gain: 1., ..Default::default() }, d)
         };
         let Some(m) = last.mark.map(|m| m as usize) else {
             // Waiting for the next vibration.
@@ -383,12 +390,22 @@ impl Singer {
         let left = v.gap(k, false).unwrap_or(d).max(least);
         let right = v.gap(m, true).unwrap_or(d).max(least);
         let gain = if at == from && plain { 1. } else { (d / period).clamp(0.25, 4.).sqrt() as f32 };
-        (Pulse { at, from, left, right: v.gap(k, true).unwrap_or(d), gain, mark: Some(k as u32) }, right)
+        // The voice goes from one vibration to the next without steps. Taking only the closest
+        // one would play some of them twice, which is heard as a tremble.
+        let (mut other, mut mix) = (0., 0f32);
+        if !plain {
+            let j = if at > from { Some(k + 1) } else { k.checked_sub(1) };
+            if let Some(o) = j.and_then(|j| v.marks.get(j)).filter(|o| o.1 == run) {
+                other = o.0;
+                mix = ((at - from) / (o.0 - from)).clamp(0., 0.5) as f32;
+            }
+        }
+        (Pulse { at, from, left, right: v.gap(k, true).unwrap_or(d), gain, mark: Some(k as u32), other, mix }, right)
     }
 }
-// A gentle high pass at 7 kHz.
+// A gentle high pass at 10 kHz. Lower down, the recording would be heard beside the moved voice.
 fn air(hz: f32) -> (f32, f32, f32, f32) {
-    let w = std::f32::consts::TAU * 7000f32.min(hz * 0.4) / hz;
+    let w = std::f32::consts::TAU * 10000f32.min(hz * 0.4) / hz;
     let (sin, cos) = w.sin_cos();
     let alpha = sin / 1.3;
     let n = 1. / (1. + alpha);

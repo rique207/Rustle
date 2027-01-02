@@ -221,6 +221,9 @@ impl Studio {
         let mut route = None;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(busw, h + 8.), Layout::top_down(Align::Min), |ui| {
+                if w * (mains.len() + 1) as f32 > busw {
+                    crate::navigation::sideways(ui, ui.max_rect());
+                }
                 ScrollArea::both()
                     .id_salt("bus")
                     .auto_shrink([false, false])

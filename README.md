@@ -28,7 +28,7 @@ Rustle is a digital audio workstation (DAW) inspired by programs like FL Studio 
 **Arrange**
 - Build the song in the Playlist with patterns, audio and automation clips.
 - Right-click any knob or fader to automate it.
-- Tune vocals note by note in the Pitch Editor.
+- Tune vocals note by note in the Pitch Editor. It keeps the natural movement of the voice.
 
 **Mix and finish**
 - Mix with sends, sidechain, track folders and track presets.

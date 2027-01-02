@@ -297,6 +297,14 @@ Length	Duração
 Repeat	Repetir
 Listen	Ouvir
 Pitch editor	Editor de afinação
+Plays a note while you move it	Toca a nota enquanto você mexe nela
+Join with the next note	Juntar com a próxima nota
+Click a note to change only that one	Clique numa nota para mudar só ela
+Changes only what is selected	Muda só o que está selecionado
+Exact	Exata
+Steady	Firmeza
+Takes away the slow drift inside a note. The vibrato stays	Tira a voz escorregando no meio da nota. O vibrato continua
+Drag a note up or down  ·  Shift: freely  ·  Double-click: in tune  ·  Alt+click: cut  ·  Drag the line between two notes to move it, double-click it to join them	Arraste uma nota para cima ou para baixo  ·  Shift: livre  ·  Clique duplo: afina  ·  Alt+clique: corta  ·  Arraste a linha entre duas notas para mover, clique duplo nela para juntar
 See and tune the notes of a voice	Ver e afinar as notas de uma voz
 Replace…	Substituir…
 Normalize	Normalizar
@@ -1125,14 +1133,12 @@ Play clip	Tocar clipe
 Space  ·  Plays only this clip	Espaço  ·  Toca só este clipe
 Hear the recording as it was	Ouvir a gravação como era
 Tuned	Afinado
-Finds the key from what is sung	Acha o tom pelo que é cantado
 Put in tune	Afinar
 One octave up	Uma oitava acima
 One octave down	Uma oitava abaixo
 Cut here	Cortar aqui
 Vibrato	Vibrato
 Slide	Deslize
-Drag a note up or down  ·  Shift: freely  ·  Double-click: cut  ·  Right-click: more	Arraste uma nota para cima ou para baixo  ·  Shift: livre  ·  Duplo clique: cortar  ·  Botão direito: mais
 Co-op…	Co-op…
 Co-op	Co-op
 Copy invite	Copiar convite
@@ -1233,12 +1239,8 @@ Center on the note	Centralizar na nota
 Flatten	Achatar
 Back to the original	Voltar ao original
 In tune	Afinado
-{} cents too high	{} cents acima
-{} cents too low	{} cents abaixo
 All {} notes	Todas as {} notas
 {} notes selected	{} notas selecionadas
-All in tune	Tudo afinado
-{} out of tune	{} desafinadas
 Pulls each note to the exact pitch	Puxa cada nota para a afinação exata
 How much vibrato and movement stays. 0% is flat, 100% is the original	Quanto do vibrato e do movimento fica. 0% é reto, 100% é o original
 Transition	Transição

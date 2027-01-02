@@ -297,6 +297,14 @@ Length	Duración
 Repeat	Repetir
 Listen	Escuchar
 Pitch editor	Editor de afinación
+Plays a note while you move it	Reproduce la nota mientras la mueves
+Join with the next note	Unir con la nota siguiente
+Click a note to change only that one	Haz clic en una nota para cambiar solo esa
+Changes only what is selected	Cambia solo lo seleccionado
+Exact	Exacta
+Steady	Firmeza
+Takes away the slow drift inside a note. The vibrato stays	Quita la deriva lenta dentro de la nota. El vibrato se queda
+Drag a note up or down  ·  Shift: freely  ·  Double-click: in tune  ·  Alt+click: cut  ·  Drag the line between two notes to move it, double-click it to join them	Arrastra una nota arriba o abajo  ·  Mayús: libre  ·  Doble clic: afina  ·  Alt+clic: corta  ·  Arrastra la línea entre dos notas para moverla, doble clic en ella para unirlas
 See and tune the notes of a voice	Ver y afinar las notas de una voz
 Replace…	Reemplazar…
 Normalize	Normalizar
@@ -1125,14 +1133,12 @@ Play clip	Reproducir clip
 Space  ·  Plays only this clip	Espacio  ·  Reproduce solo este clip
 Hear the recording as it was	Oír la grabación como era
 Tuned	Afinado
-Finds the key from what is sung	Halla el tono por lo que se canta
 Put in tune	Afinar
 One octave up	Una octava arriba
 One octave down	Una octava abajo
 Cut here	Cortar aquí
 Vibrato	Vibrato
 Slide	Deslizar
-Drag a note up or down  ·  Shift: freely  ·  Double-click: cut  ·  Right-click: more	Arrastra una nota arriba o abajo  ·  Shift: libre  ·  Doble clic: cortar  ·  Clic derecho: más
 Co-op…	Co-op…
 Co-op	Co-op
 Copy invite	Copiar invitación
@@ -1233,12 +1239,8 @@ Center on the note	Centrar en la nota
 Flatten	Aplanar
 Back to the original	Volver al original
 In tune	Afinado
-{} cents too high	{} cents por encima
-{} cents too low	{} cents por debajo
 All {} notes	Las {} notas
 {} notes selected	{} notas seleccionadas
-All in tune	Todo afinado
-{} out of tune	{} desafinadas
 Pulls each note to the exact pitch	Lleva cada nota a la afinación exacta
 How much vibrato and movement stays. 0% is flat, 100% is the original	Cuánto vibrato y movimiento queda. 0% es plano, 100% es el original
 Transition	Transición

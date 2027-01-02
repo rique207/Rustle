@@ -44,6 +44,7 @@ mod export;
 mod panels;
 mod navigation;
 mod pitch;
+mod tones;
 mod pool;
 mod preset;
 mod project;

@@ -114,6 +114,24 @@ pub fn over_knob(ctx: &Context) -> bool {
         && now - w.scrolled >= Wheel::REST
         && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| w.knob.contains(p))
 }
+// The wheel moves a row of things to the side, also over the knobs on them.
+pub fn sideways(ui: &Ui, r: Rect) {
+    if !ui.rect_contains_pointer(r) || ui.input(|i| i.modifiers.any()) {
+        return;
+    }
+    let moves = ui.input_mut(|i| {
+        let moves = i.smooth_scroll_delta.y != 0. || i.events.iter().any(|e| matches!(e, Event::MouseWheel { .. }));
+        for d in [&mut i.smooth_scroll_delta, &mut i.raw_scroll_delta] {
+            *d = vec2(d.x + d.y, 0.);
+        }
+        moves
+    });
+    if moves {
+        let (now, mut w) = Wheel::get(ui.ctx());
+        w.scrolled = now;
+        w.set(ui.ctx());
+    }
+}
 // Notes at the end of a frame who had the wheel. Returns whether a knob is being turned,
 // so that one spin becomes one step of undo.
 pub fn rest_wheel(ctx: &Context) -> bool {

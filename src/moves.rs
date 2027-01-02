@@ -515,6 +515,51 @@ mod tests {
             }
         }
     }
+    // The wheel over the channels goes along the Mixer, also over a fader, and changes no volume.
+    #[test]
+    fn the_wheel_moves_the_mixer_sideways() {
+        let names: Vec<String> = (0..30).map(|i| format!("T{i}")).collect();
+        let list: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+        for (count, moves) in [(30, true), (3, false)] {
+            let mut s = studio(&list[..count]);
+            s.p.bus.inserts.clear();
+            s.select(0);
+            let ctx = Context::default();
+            let mut time = 0.;
+            let mut show = |s: &mut Studio, events: Vec<Event>| {
+                time += 0.05;
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1500., 460.)));
+                let out = ctx.run(RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| s.console(ui));
+                    crate::navigation::rest_wheel(ctx);
+                });
+                let place = |c: egui::epaint::ClippedShape| if let Shape::Text(t) = c.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())) } else { None };
+                out.shapes.into_iter().filter_map(place).collect::<Vec<_>>()
+            };
+            let find = |all: &[(String, Pos2)], name: &str| all.iter().find(|t| t.0 == name).map(|t| t.1);
+            show(&mut s, vec![]);
+            let before = find(&show(&mut s, vec![]), "T2").unwrap();
+            let gains: Vec<(f32, f32)> = s.p.tracks.iter().map(|t| (t.level, t.pan)).collect();
+            let spin = |y: f32| Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., y), modifiers: Modifiers::default() };
+            // Over every height of a channel, so also over its fader and its pan.
+            for k in 1..12 {
+                show(&mut s, vec![Event::PointerMoved(pos2(before.x, 30. * k as f32))]);
+                show(&mut s, vec![spin(-1.)]);
+            }
+            (0..20).for_each(|_| drop(show(&mut s, vec![])));
+            let now = find(&show(&mut s, vec![]), "T2");
+            if moves {
+                assert!(now.is_none_or(|p| p.x < before.x - 100. && (p.y - before.y).abs() < 1.), "{before:?} {now:?}");
+                assert_eq!(gains, s.p.tracks.iter().map(|t| (t.level, t.pan)).collect::<Vec<_>>());
+                (0..60).for_each(|_| drop(show(&mut s, vec![spin(3.)])));
+                (0..20).for_each(|_| drop(show(&mut s, vec![])));
+                let back = find(&show(&mut s, vec![]), "T2").unwrap();
+                assert!((back.x - before.x).abs() < 1., "{before:?} {back:?}");
+            } else {
+                assert_eq!(now, Some(before));
+            }
+        }
+    }
     #[test]
     fn copied_clips_follow_their_track() {
         let mut s = studio(&[("A", None), ("B", None), ("C", None)]);

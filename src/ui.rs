@@ -1134,9 +1134,9 @@ impl eframe::App for Studio {
             let busy = self.recording();
             if let Some(t) = self.p.tracks.get_mut(pitch.track) {
                 let original = pitch.original;
-                let (keep, changed, toggle) = pitch.show(ctx, t, self.p.bpm, busy);
+                let crate::pitch::Said { open: keep, changed, toggle, hear } = pitch.show(ctx, t, self.p.bpm, busy);
                 if toggle && keep && !busy {
-                    if pitch.active() {
+                    if pitch.plays() {
                         pitch.silence()
                     } else {
                         self.stop();
@@ -1150,6 +1150,12 @@ impl eframe::App for Studio {
                     }
                 } else if changed || pitch.original != original {
                     pitch.refresh(&self.p);
+                }
+                // While the song plays, the note is heard in it.
+                if let Some(span) = hear.filter(|_| keep && !busy && !self.playing()) {
+                    if let Err(e) = pitch.listen(&self.p, &self.prefs.output, self.prefs.driver, span) {
+                        self.status = e;
+                    }
                 }
 
                 self.changed |= changed;

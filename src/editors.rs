@@ -1358,6 +1358,21 @@ impl Studio {
                 }
             }
         }
+        // Effects let go over a track, on its name or on its clips.
+        let at = ui.ctx().pointer_interact_pos().unwrap_or_default();
+        if r.contains(at) && at.y > body.top() {
+            let over = owners.get(((at.y - body.top() + oy) / row) as usize).copied().filter(|&j| j < n);
+            if let Some((j, from)) = over.and_then(|j| Some((j, crate::moves::fx_over(ui.ctx(), j)?))) {
+                let frame = boxr(o, 0., 26. + visual[j] * row - oy, r.width(), row);
+                let clip = Rect::from_min_max(o + vec2(0., 26.), r.max);
+                crate::moves::mark(&ui.painter_at(clip), frame, crate::moves::Spot::Into(j), false, ac);
+                if ui.input(|i| i.pointer.any_released()) {
+                    let whole = ui.input(|i| i.modifiers.alt);
+                    self.drop_fx(from, j, whole);
+                    return;
+                }
+            }
+        }
         self.co_lanes(
             ui,
             crate::co::Lanes {

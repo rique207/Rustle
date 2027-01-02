@@ -193,7 +193,7 @@ fn fader(
     resp.on_hover_text("Volume  ·  Double-click for 0 dB  ·  Right-click to automate");
     old != *v
 }
-use crate::moves::{dragged, ChainDrag, SlotDrag, Spot, TrackDrag};
+use crate::moves::{dragged, fx_over, ChainDrag, Spot, TrackDrag};
 impl Studio {
     pub fn console(&mut self, ui: &mut Ui) {
         let ac = self.accent();
@@ -216,8 +216,7 @@ impl Studio {
         let mut track_cmd = None;
         let mut marked = None;
         let mut place = None;
-        let mut slot_to = None;
-        let mut chain_to = None;
+        let mut fx_to = None;
         let mut preset = None;
         let mut route = None;
         ui.horizontal_top(|ui| {
@@ -370,18 +369,10 @@ impl Studio {
                                 if let Some(file) = file {
                                     preset = Some((file, own));
                                 }
-                                if let Some(d) = dragged::<ChainDrag>(ui.ctx()).filter(|d| d.0 != own) {
+                                if let Some(d) = fx_over(ui.ctx(), own) {
                                     marked = Some((r, Spot::Into(own), c));
                                     if done {
-                                        chain_to = Some((d.0, own, ui.input(|i| i.modifiers.alt)));
-                                    }
-                                }
-                                if let Some(d) = dragged::<SlotDrag>(ui.ctx()) {
-                                    if d.0 != own {
-                                        marked = Some((r, Spot::Into(own), c));
-                                        if done {
-                                            slot_to = Some((d.0, d.1, own));
-                                        }
+                                        fx_to = Some((d, own, ui.input(|i| i.modifiers.alt)));
                                     }
                                 }
                             }
@@ -719,12 +710,8 @@ impl Studio {
             self.place_track(i, spot);
             return;
         }
-        if let Some((i, j, dest)) = slot_to {
-            self.send_slot(i, j, dest);
-            return;
-        }
-        if let Some((i, dest, whole)) = chain_to {
-            self.send_chain(i, dest, whole);
+        if let Some((from, dest, whole)) = fx_to {
+            self.drop_fx(from, dest, whole);
             return;
         }
         if let Some((i, cmd)) = track_cmd {

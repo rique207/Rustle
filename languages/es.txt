@@ -320,6 +320,8 @@ Master effects  ·  Right-click for Auto Mix and Auto Master	Efectos del máster
 Drag to move, or onto another track to put it inside  ·  Double-click to rename	Arrastra para mover, o sobre otra pista para ponerla dentro  ·  Doble clic para renombrar
 Toggle channel effects  ·  Drag onto another channel to copy them all, with Alt to move them	Activa o desactiva los efectos del canal  ·  Arrastra a otro canal para copiarlos todos, con Alt para moverlos
 Effects moved	Efectos movidos
+Effect moved	Efecto movido
+Effect copied	Efecto copiado
 Effects copied	Efectos copiados
 Send {}% • Drag to adjust, click to disconnect	Envío {}% • Arrastra para ajustar, clic para desconectar
 Main output • right-click to route	Salida principal • clic derecho para enrutar
@@ -742,7 +744,7 @@ Reload from last snapshot	Recargar desde el último estado
 Parameters and automation	Parámetros y automatización
 Remove	Quitar
 Click to reactivate • Right-click for options	Clic para reactivar • Clic derecho para opciones
-Click to open  ·  Drag to move  ·  Right-click for options	Clic para abrir  ·  Arrastra para mover  ·  Clic derecho para opciones
+Click to open  ·  Right-click for options\nDrag to change the order, or onto another track to copy it (Alt moves it)	Clic para abrir  ·  Clic derecho para opciones\nArrastra para cambiar el orden, o a otra pista para copiarlo (con Alt, se mueve)
 Mix {}%  ·  Drag vertically  ·  Right-click to automate it	Mezcla {}%  ·  Arrastra en vertical  ·  Clic derecho para automatizar
 Enable effect	Activar efecto
 Old channel strip	Canal antiguo

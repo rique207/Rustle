@@ -17,6 +17,11 @@ pub enum Spot {
 pub fn dragged<T: Send + Sync + 'static>(ctx: &Context) -> Option<std::sync::Arc<T>> {
     DragAndDrop::payload::<T>(ctx)
 }
+// Effects held over the channel `dest`: where they come from, and which one (None: all of them).
+pub fn fx_over(ctx: &Context, dest: usize) -> Option<(usize, Option<usize>)> {
+    let held = dragged::<ChainDrag>(ctx).map(|d| (d.0, None)).or_else(|| dragged::<SlotDrag>(ctx).map(|d| (d.0, Some(d.1))));
+    held.filter(|d| d.0 != dest)
+}
 // A label that follows the pointer while something is dragged.
 pub fn ghost(ctx: &Context, text: &str, c: Color32) {
     let Some(pos) = ctx.pointer_interact_pos() else {
@@ -247,7 +252,8 @@ impl Studio {
         } else if let Some(d) = dragged::<SlotDrag>(ctx) {
             let slot = self.p.channel(d.0).and_then(|t| t.inserts.get(d.1));
             if let Some(s) = slot {
-                ghost(ctx, &s.name, self.accent());
+                let sign = if ctx.input(|i| i.modifiers.alt) { egui_phosphor::regular::ARROW_RIGHT } else { egui_phosphor::regular::COPY };
+                ghost(ctx, &format!("{sign}  {}", s.name), self.accent());
             }
         }
     }
@@ -279,6 +285,39 @@ impl Studio {
         }
         self.fx.editing = None;
         self.changed = true;
+    }
+    // Effects let go over another channel: copies, or with Alt the effects themselves.
+    pub fn drop_fx(&mut self, (i, slot): (usize, Option<usize>), dest: usize, whole: bool) {
+        match slot {
+            None => self.send_chain(i, dest, whole),
+            Some(j) if whole => {
+                self.send_slot(i, j, dest);
+                self.status = "Effect moved".into();
+            }
+            Some(j) => self.copy_slot(i, j, dest),
+        }
+    }
+    // A copy of one effect, with its settings, goes behind those of another channel.
+    pub fn copy_slot(&mut self, i: usize, j: usize, dest: usize) {
+        if i == dest || self.p.channel(dest).is_none() {
+            return;
+        }
+        let Some(x) = self.p.channel_mut(i).and_then(|t| t.inserts.get_mut(j)) else { return };
+        if x.path.as_os_str().is_empty() {
+            return;
+        }
+        // The copy starts with what the knobs say right now.
+        let failed = x.capture().err();
+        let mut fx = x.clone();
+        fx.part();
+        let list = &mut self.p.channel_mut(dest).unwrap().inserts;
+        match list.iter_mut().find(|x| x.path.as_os_str().is_empty()) {
+            Some(empty) => *empty = fx,
+            None => list.push(fx),
+        }
+        self.fx.wake = true;
+        self.changed = true;
+        self.status = failed.unwrap_or_else(|| "Effect copied".into());
     }
     // All effects of a channel go behind those of another one: copies, or the effects themselves.
     pub fn send_chain(&mut self, i: usize, dest: usize, whole: bool) {
@@ -412,6 +451,60 @@ mod tests {
             let count = [0, 1].map(|i| s.p.tracks[i].inserts.len());
             assert_eq!(count, if alt { [0, 2] } else { [2, 2] });
             assert!(!s.p.tracks[0].bypass && !s.p.tracks[1].bypass, "a drag is no click");
+        }
+    }
+    // One effect of the Inserter, let go over a channel of the Mixer and over a track of the Playlist.
+    #[test]
+    fn one_effect_is_dragged_to_another_track() {
+        for (alt, mixer) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mut s = studio(&[("Aa", None), ("Bb", None)]);
+            s.p.bus.inserts.clear();
+            let mut fx = crate::native::Kind::Delay.insert();
+            fx.wet = 0.3;
+            let name = fx.name.clone();
+            s.p.tracks[0].inserts = vec![crate::native::Kind::Reverb.insert(), fx];
+            s.p.tracks[1].inserts = vec![crate::native::Kind::Compressor.insert()];
+            s.select(0);
+            let ctx = Context::default();
+            let mut time = 0.;
+            let modifiers = Modifiers { alt, ..Default::default() };
+            let mut show = |s: &mut Studio, events: Vec<Event>| {
+                time += 0.05;
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1500., 460.)));
+                let out = ctx.run(RawInput { screen_rect, time: Some(time), events, modifiers, ..Default::default() }, |ctx| {
+                    // The Mixer has the Inserter beside its channels.
+                    if !mixer {
+                        SidePanel::right("fx").exact_width(300.).show(ctx, |ui| s.slots(ui, 280.));
+                    }
+                    CentralPanel::default().show(ctx, |ui| if mixer { s.console(ui) } else { s.playlist(ui) });
+                    s.carry(ctx);
+                });
+                out.shapes.into_iter().filter_map(|c| if let Shape::Text(t) = c.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())) } else { None }).collect::<Vec<_>>()
+            };
+            show(&mut s, vec![]);
+            let all = show(&mut s, vec![]);
+            let at = |want: &str, side: bool| all.iter().find(|t| t.0.contains(want) && (t.1.x > 900.) == side).unwrap_or_else(|| panic!("{want} {all:?}")).1;
+            let (from, to) = (at(&name, true), at("Bb", false));
+            let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            show(&mut s, vec![Event::PointerMoved(from)]);
+            // The hint finds its place.
+            (0..3).for_each(|_| drop(show(&mut s, vec![])));
+            show(&mut s, vec![press(from, true)]);
+            show(&mut s, vec![Event::PointerMoved(from - vec2(20., 0.))]);
+            show(&mut s, vec![Event::PointerMoved(to)]);
+            let sign = if alt { egui_phosphor::regular::ARROW_RIGHT } else { egui_phosphor::regular::COPY };
+            let held = show(&mut s, vec![]);
+            assert!(held.iter().any(|t| t.0 == format!("{sign}  {name}")), "{held:?}");
+            show(&mut s, vec![press(to, false)]);
+            show(&mut s, vec![]);
+            show(&mut s, vec![]);
+            let count = [0, 1].map(|i| s.p.tracks[i].inserts.iter().filter(|x| !x.path.as_os_str().is_empty()).count());
+            assert_eq!(count, if alt { [1, 2] } else { [2, 2] }, "alt {alt} mixer {mixer}");
+            let new = &s.p.tracks[1].inserts[1];
+            assert_eq!((&new.name, new.wet, s.p.tracks.len()), (&name, 0.3, 2));
+            if !alt {
+                assert!(!std::sync::Arc::ptr_eq(&s.p.tracks[0].inserts[1].scope, &new.scope));
+            }
         }
     }
     #[test]

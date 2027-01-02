@@ -727,7 +727,7 @@ impl Studio {
                                 } else if offline {
                                     "Click to reactivate • Right-click for options"
                                 } else {
-                                    "Click to open  ·  Drag to move  ·  Right-click for options"
+                                    "Click to open  ·  Right-click for options\nDrag to change the order, or onto another track to copy it (Alt moves it)"
                                 })
                                 .clicked()
                             {
